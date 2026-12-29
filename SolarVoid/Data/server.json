@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "notes": "Server settings (GAME_SPEC 3.2, 3.3, 3.4, 3.5, 9.3, 10, 10.1). Read by the server at start-up; change without a client update. Zone lifetimes and day length live ONLY here.",
+  "world_seed": 20261229,
+  "time_scale": 72.0,
+  "zone_size_m": 256.0,
+  "void_minutes": 30.0,
+  "fade_minutes": 10.0,
+  "fade_min_real_seconds": 60.0,
+  "zone_lifetime_hours": {
+    "wilderness": 48.0,
+    "rural": 36.0,
+    "town": 24.0,
+    "city": 12.0,
+    "industrial": 24.0,
+    "military": 8.0
+  },
+  "day_cycle_minutes": 120.0,
+  "day_minutes": 80.0,
+  "logout_body_seconds": 60.0,
+  "pvp_flag_seconds": 3600.0,
+  "plot_expiry_days": 3.0,
+  "max_players": 8,
+  "port": 7777
+}

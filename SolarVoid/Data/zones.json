@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "notes": "Zone types (GAME_SPEC 3.2, 3.3, 4.6). Lifetimes are in server.json. Dead-zone drain and Echo rules are [ASSUMPTION] values.",
+  "lifecycle": {
+    "settled_at": 0.15,
+    "overrun_at": 0.50,
+    "critical_at": 0.85
+  },
+  "types": [
+    { "id": "wilderness", "loot": "low",       "population_at_1000m": 60,   "prototype": true },
+    { "id": "rural",      "loot": "medium",    "population_at_1000m": 120,  "prototype": false },
+    { "id": "town",       "loot": "high",      "population_at_1000m": 400,  "prototype": true },
+    { "id": "city",       "loot": "very_high", "population_at_1000m": 1500, "prototype": false },
+    { "id": "industrial", "loot": "high",      "population_at_1000m": 250,  "prototype": true },
+    { "id": "military",   "loot": "extreme",   "population_at_1000m": 200,  "prototype": false },
+    { "id": "grey",   "loot": "none", "population_at_1000m": 0, "prototype": true, "dead_zone": true, "stability_drain_multiplier": 3.0,  "echoes_can_enter": true },
+    { "id": "black",  "loot": "none", "population_at_1000m": 0, "prototype": true, "dead_zone": true, "stability_drain_multiplier": 20.0, "echoes_can_enter": false },
+    { "id": "anchor", "loot": "none", "population_at_1000m": 0, "prototype": true, "permanent": true, "stability_drain_multiplier": 0.0 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "notes": "Player body and movement (GAME_SPEC 5.1, 13.1). Collision, eye height and movement size come from here, never from the model. walk_speed_mps is an [ASSUMPTION]; the spec gives only sprint.",
+  "capsule_radius_cm": 34.0,
+  "capsule_half_height_cm": 90.0,
+  "eye_height_cm": 165.0,
+  "walk_speed_mps": 4.0,
+  "sprint_speed_mps": 6.5,
+  "visual_id": "player"
+}

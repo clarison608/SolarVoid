@@ -1,0 +1,45 @@
+# Solar Void - Unreal Engine project lives in SolarVoid/.
+# Keep Source, Config, Content, Data, Scripts, the .uproject and docs. Everything else is generated.
+
+# Build output and caches
+**/Binaries/
+**/Intermediate/
+**/DerivedDataCache/
+**/Saved/
+**/Build/Receipts/
+**/Plugins/**/Binaries/
+**/Plugins/**/Intermediate/
+
+# IDE and generated project files (regenerate with "Generate Visual Studio project files")
+.vs/
+.vscode/
+.idea/
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.vcxproj*
+*.xcodeproj
+*.xcworkspace
+.vsconfig
+
+# Compiled / temporary files
+*.pdb
+*.obj
+*.o
+*.dll
+*.exe
+*.lib
+*.exp
+*.ilk
+*.pch
+*.tmp
+*.log
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store

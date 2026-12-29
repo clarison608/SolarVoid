@@ -1,0 +1,12 @@
+using UnrealBuildTool;
+
+// Echo actors, AI, Echo records, travel logic, turning. May depend on: Core, World (GAME_SPEC 11.1).
+public class SolarVoidCreatures : ModuleRules
+{
+	public SolarVoidCreatures(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "SolarVoidCore", "SolarVoidWorld" });
+	}
+}

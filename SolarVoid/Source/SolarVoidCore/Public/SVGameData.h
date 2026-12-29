@@ -1,0 +1,185 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+/**
+ * Balance data loaded at runtime from the JSON files in <Project>/Data (GAME_SPEC 12).
+ * Numbers live in those files, never in code. The server reads its own copy from disk,
+ * so settings change without a client update. Override the folder with -SVDataDir=<path>.
+ */
+
+struct SOLARVOIDCORE_API FSVServerSettings
+{
+	uint64 WorldSeed = 0;
+	double TimeScale = 0.0;
+	double ZoneSizeMeters = 0.0;
+	double VoidMinutes = 0.0;
+	double FadeMinutes = 0.0;
+	double FadeMinRealSeconds = 0.0;
+	TMap<FName, double> ZoneLifetimeHours;
+	double DayCycleMinutes = 0.0;
+	double DayMinutes = 0.0;
+	double LogoutBodySeconds = 0.0;
+	double PvpFlagSeconds = 0.0;
+	double PlotExpiryDays = 0.0;
+	int32 MaxPlayers = 0;
+	int32 Port = 0;
+};
+
+struct SOLARVOIDCORE_API FSVZoneTypeDef
+{
+	FName Id;
+	FName Loot;
+	int32 PopulationAt1000m = 0;
+	bool bPrototype = false;
+	bool bPermanent = false;
+	bool bDeadZone = false;
+	double StabilityDrainMultiplier = 1.0;
+	bool bEchoesCanEnter = true;
+};
+
+struct SOLARVOIDCORE_API FSVZoneData
+{
+	/** Fractions of zone lifetime where each state begins (GAME_SPEC 3.3). */
+	double SettledAt = 0.0;
+	double OverrunAt = 0.0;
+	double CriticalAt = 0.0;
+	TArray<FSVZoneTypeDef> Types;
+
+	const FSVZoneTypeDef* FindType(FName Id) const;
+};
+
+struct SOLARVOIDCORE_API FSVEchoStageDef
+{
+	int32 Stage = 0;
+	FString Name;
+	double Biomass = 0.0;
+	double HP = 0.0;
+	double Armour = 0.0;
+	double Damage = 0.0;
+	double SpeedMps = 0.0;
+	int32 Catalyst = 0;
+	FName VisualId;
+};
+
+struct SOLARVOIDCORE_API FSVEchoData
+{
+	double WeakPointMultiplier = 1.0;
+	/** Ordered by stage, ascending Biomass. */
+	TArray<FSVEchoStageDef> Stages;
+	TMap<FName, int32> HomeStageLimits;
+	int32 MaxWardensPerZone = 0;
+	int32 MaxApexPerZone = 0;
+};
+
+struct SOLARVOIDCORE_API FSVBiomassData
+{
+	TMap<FName, double> Sources;
+	double EchoFraction = 0.0;
+	double EchoMinimum = 0.0;
+};
+
+struct SOLARVOIDCORE_API FSVProgressionData
+{
+	int32 LivesStartRemaining = 0;
+	int32 LivesMaxRemaining = 0;
+	TArray<FName> Attributes;
+	int32 AttributeStart = 0;
+	int32 AttributeCap = 0;
+	int32 LevelDivisor = 0;
+	double CostCoefficient = 0.0;
+	double CostExponent = 0.0;
+	TArray<double> KillProgressByStage;
+	/** Stage -> attribute value at or above which kills of that stage give no progress. */
+	TMap<int32, int32> StageAttributeCutoff;
+	double RunningHitSprintDistanceMeters = 0.0;
+	double RunningHitWindowSeconds = 0.0;
+	/** Kill method -> attribute -> share of progress (shares sum to 1). */
+	TMap<FName, TMap<FName, double>> MethodSplits;
+};
+
+struct SOLARVOIDCORE_API FSVSunData
+{
+	double ExposureMax = 0.0;
+	double BaseMinutesToTurn = 0.0;
+	TMap<FName, double> ExposureRates;
+	double PersonRateVariance = 0.0;
+	double NightBiomassMultiplier = 0.0;
+};
+
+struct SOLARVOIDCORE_API FSVPlayerData
+{
+	double CapsuleRadiusCm = 0.0;
+	double CapsuleHalfHeightCm = 0.0;
+	double EyeHeightCm = 0.0;
+	double WalkSpeedMps = 0.0;
+	double SprintSpeedMps = 0.0;
+	FName VisualId;
+};
+
+struct SOLARVOIDCORE_API FSVVisualDef
+{
+	FName Id;
+	FString Mesh;
+	FString Material;
+	FLinearColor Color = FLinearColor::White;
+	bool bFitToCollision = false;
+	bool bShowLabel = false;
+};
+
+struct SOLARVOIDCORE_API FSVLootEntry
+{
+	FName Item;
+	double Weight = 0.0;
+};
+
+struct SOLARVOIDCORE_API FSVLootTable
+{
+	FName Id;
+	TArray<FSVLootEntry> Entries;
+};
+
+/** All balance data. Load with LoadFromDirectory / LoadFromStrings; the result is only usable if they return true. */
+class SOLARVOIDCORE_API FSVGameData
+{
+public:
+	FSVServerSettings Server;
+	FSVZoneData Zones;
+	FSVEchoData Echoes;
+	FSVBiomassData Biomass;
+	FSVProgressionData Progression;
+	FSVSunData Sun;
+	FSVPlayerData Player;
+	TArray<FSVVisualDef> Visuals;
+	/** Optional file; empty until loot_tables.json exists. */
+	TArray<FSVLootTable> LootTables;
+
+	/** Files that must exist (without the .json extension). */
+	static const TArray<FString>& RequiredFiles();
+	/** Files that are validated when present. */
+	static const TArray<FString>& OptionalFiles();
+
+	/** Default data folder: -SVDataDir=<path> if given, else <ProjectDir>/Data. */
+	static FString DefaultDataDirectory();
+
+	/** Reads every known file in Directory and validates them. Errors name the file and field. */
+	bool LoadFromDirectory(const FString& Directory, TArray<FString>& OutErrors);
+
+	/** Parses and validates file contents keyed by file name without extension (e.g. "server"). */
+	bool LoadFromStrings(const TMap<FString, FString>& FileContents, TArray<FString>& OutErrors);
+
+	const FSVVisualDef* FindVisual(FName Id) const;
+	const FSVEchoStageDef* FindEchoStage(int32 Stage) const;
+
+	/**
+	 * Process-wide data, loaded once from DefaultDataDirectory() on first use.
+	 * Check IsGlobalValid() before trusting it; errors are logged and kept in GlobalErrors().
+	 */
+	static const FSVGameData& Get();
+	static bool IsGlobalValid();
+	static const TArray<FString>& GlobalErrors();
+	/** Reloads the process-wide data from disk (development only). */
+	static bool ReloadGlobal();
+};
+
+DECLARE_LOG_CATEGORY_EXTERN(LogSolarVoidData, Log, All);

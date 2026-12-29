@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "notes": "Exposure and the Ringed Sun (GAME_SPEC 3.5). Day length is in server.json. Rates are multipliers of the base rate; at 1.0 a person turns in base_minutes_to_turn.",
+  "exposure_max": 100.0,
+  "base_minutes_to_turn": 20.0,
+  "exposure_rates": {
+    "day_outdoors": 1.0,
+    "day_indoors": 0.5,
+    "night": 0.1
+  },
+  "person_rate_variance": 0.3,
+  "night_biomass_multiplier": 0.25
+}

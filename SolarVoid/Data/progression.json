@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "notes": "Lives, attributes and kill progress (GAME_SPEC 6.3, 7.1, 7.2). Progress needed v->v+1 = round(cost_coefficient * v^cost_exponent).",
+  "lives_start_remaining": 99,
+  "lives_max_remaining": 99,
+  "attributes": ["strength", "endurance", "agility", "perception", "resolve"],
+  "attribute_start": 2,
+  "attribute_cap": 100,
+  "level_divisor": 10,
+  "cost_coefficient": 5.0,
+  "cost_exponent": 1.5,
+  "kill_progress_by_stage": [2, 5, 15, 50, 200, 1000],
+  "stage_attribute_cutoff": { "1": 20, "2": 40 },
+  "running_hit": { "sprint_distance_m": 5.0, "window_seconds": 3.0 },
+  "method_splits": {
+    "melee":            { "strength": 0.60, "endurance": 0.40 },
+    "melee_running":    { "strength": 0.45, "endurance": 0.30, "agility": 0.25 },
+    "stealth_kill":     { "agility": 0.60, "perception": 0.40 },
+    "bow":              { "strength": 0.30, "perception": 0.70 },
+    "firearm_standing": { "perception": 1.00 },
+    "firearm_moving":   { "agility": 0.25, "perception": 0.75 },
+    "explosive_trap":   { "perception": 1.00 },
+    "ability":          { "resolve": 1.00 }
+  }
+}

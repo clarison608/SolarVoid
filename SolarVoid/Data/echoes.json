@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "notes": "Echo stages (GAME_SPEC 5.1, 5.3). Armour is a fraction 0-1. home_stage_limits apply only inside the home zone.",
+  "weak_point_multiplier": 2.0,
+  "stages": [
+    { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1" },
+    { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2" },
+    { "stage": 3, "name": "Stalker", "biomass": 40,   "hp": 240,  "armour": 0.10, "damage": 24,  "speed_mps": 7.0, "catalyst": 8,   "visual_id": "echo_stage_3" },
+    { "stage": 4, "name": "Brute",   "biomass": 150,  "hp": 650,  "armour": 0.25, "damage": 45,  "speed_mps": 6.0, "catalyst": 25,  "visual_id": "echo_stage_4" },
+    { "stage": 5, "name": "Warden",  "biomass": 600,  "hp": 2200, "armour": 0.40, "damage": 70,  "speed_mps": 7.5, "catalyst": 90,  "visual_id": "echo_stage_5" },
+    { "stage": 6, "name": "Apex",    "biomass": 2500, "hp": 9000, "armour": 0.50, "damage": 120, "speed_mps": 9.0, "catalyst": 400, "visual_id": "echo_stage_6" }
+  ],
+  "home_stage_limits": {
+    "fresh": 2,
+    "settled": 3,
+    "overrun": 4,
+    "critical": 6
+  },
+  "max_wardens_per_zone": 3,
+  "max_apex_per_zone": 1
+}

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "notes": "Biomass gained by feeding (GAME_SPEC 5.2). Night multiplier is in sun.json.",
+  "sources": {
+    "animal": 5,
+    "survivor": 15,
+    "player_body": 20
+  },
+  "echo_fraction": 0.25,
+  "echo_minimum": 3
+}
