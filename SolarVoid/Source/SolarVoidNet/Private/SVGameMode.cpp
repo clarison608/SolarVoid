@@ -1,4 +1,4 @@
-#include "SVGameMode.h"
+﻿#include "SVGameMode.h"
 
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
@@ -7,6 +7,8 @@
 #include "SVCharacter.h"
 #include "SVGameData.h"
 #include "SVPlayerController.h"
+#include "SVZoneManagerSubsystem.h"
+#include "TimerManager.h"
 #include "SolarVoidNetLog.h"
 
 ASVGameMode::ASVGameMode()
@@ -61,5 +63,81 @@ void ASVGameMode::Logout(AController* Exiting)
 {
 	const APlayerState* PS = Exiting ? Exiting->GetPlayerState<APlayerState>() : nullptr;
 	UE_LOG(LogSolarVoidNet, Display, TEXT("Player left: %s"), PS ? *PS->GetPlayerName() : TEXT("?"));
+	WaitingForZone.Remove(Exiting);
 	Super::Logout(Exiting);
+}
+
+void ASVGameMode::BeginPlay()
+{
+	Super::BeginPlay();
+	if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
+	{
+		Zones->OnZoneCollapsed.AddUObject(this, &ASVGameMode::HandleZoneCollapsed);
+	}
+	GetWorldTimerManager().SetTimer(RetryTimer, this, &ASVGameMode::RetryWaitingPlayers, 0.5f, true);
+}
+
+void ASVGameMode::RestartPlayer(AController* NewPlayer)
+{
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (!NewPlayer || !Zones || !Zones->IsServerRunning())
+	{
+		Super::RestartPlayer(NewPlayer);
+		return;
+	}
+	FVector Ground;
+	if (!Zones->FindSpawnPoint(Ground))
+	{
+		// No Fresh zone has a world yet (start-up): wait; the HUD says so.
+		WaitingForZone.AddUnique(NewPlayer);
+		return;
+	}
+	WaitingForZone.Remove(NewPlayer);
+	const double HalfHeight = FSVGameData::Get().Player.CapsuleHalfHeightCm;
+	const FRotator Facing(0.0, FMath::FRandRange(0.0, 360.0), 0.0);
+	RestartPlayerAtTransform(NewPlayer, FTransform(Facing, Ground + FVector(0.0, 0.0, HalfHeight + 20.0)));
+	if (const APawn* Pawn = NewPlayer->GetPawn())
+	{
+		UE_LOG(LogSolarVoidNet, Log, TEXT("Spawned %s in zone %s at %s"), *GetNameSafe(NewPlayer->PlayerState.Get()),
+			*Zones->ZoneAt(Pawn->GetActorLocation()).ToString(), *Pawn->GetActorLocation().ToCompactString());
+	}
+}
+
+void ASVGameMode::RetryWaitingPlayers()
+{
+	const TArray<TObjectPtr<AController>> Waiting = WaitingForZone;
+	for (AController* Controller : Waiting)
+	{
+		if (IsValid(Controller) && !Controller->GetPawn())
+		{
+			RestartPlayer(Controller);
+		}
+		else
+		{
+			WaitingForZone.Remove(Controller);
+		}
+	}
+}
+
+void ASVGameMode::HandleZoneCollapsed(const FZoneCoord& Coord)
+{
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (!Zones)
+	{
+		return;
+	}
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* Controller = It->Get();
+		APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
+		if (!Pawn || Zones->ZoneAt(Pawn->GetActorLocation()) != Coord)
+		{
+			continue;
+		}
+		++CollapseDeaths;
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVCollapseDeath: %s died in the collapse of zone %s"), *GetNameSafe(Controller->PlayerState.Get()), *Coord.ToString());
+		Controller->UnPossess();
+		Pawn->Destroy();
+		RestartPlayer(Controller);
+	}
 }

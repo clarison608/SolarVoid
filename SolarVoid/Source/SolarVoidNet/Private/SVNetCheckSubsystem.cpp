@@ -1,4 +1,4 @@
-#include "SVNetCheckSubsystem.h"
+﻿#include "SVNetCheckSubsystem.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -7,6 +7,9 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "SVCharacter.h"
+#include "SVGameData.h"
+#include "SVZoneActor.h"
+#include "SVZoneGrid.h"
 #include "SolarVoidNetLog.h"
 #include "UnrealClient.h"
 
@@ -26,6 +29,9 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	FParse::Value(Cmd, TEXT("SVNetCheckTimeout="), TimeoutSeconds);
 	FParse::Value(Cmd, TEXT("SVNetCheckMinMoveCm="), MinMoveCm);
 	bScreenshot = FParse::Param(Cmd, TEXT("SVNetCheckShot"));
+	FParse::Value(Cmd, TEXT("SVNetCheckZones="), ExpectedZones);
+	FParse::Value(Cmd, TEXT("SVNetCheckCollapseAt="), CollapseAt);
+	bExpectRespawn = FParse::Param(Cmd, TEXT("SVNetCheckExpectRespawn"));
 }
 
 TStatId USVNetCheckSubsystem::GetStatId() const
@@ -53,6 +59,27 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 			Finish(false, FString::Printf(TEXT("no possessed pawn on a network client after %.0f s (netmode %d)"), WallSeconds, static_cast<int32>(World->GetNetMode())));
 		}
 		return;
+	}
+
+	if (!FirstPawn.IsValid() && !bRespawned && ActiveSeconds == 0.0)
+	{
+		FirstPawn = LocalPawn;
+	}
+	if (bExpectRespawn && !bRespawned && FirstPawn.Get() != LocalPawn)
+	{
+		bRespawned = true;
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: respawned after the collapse: new character %s at %s"), *LocalPawn->GetName(), *LocalPawn->GetActorLocation().ToCompactString());
+	}
+	if (CollapseAt >= 0.0 && !bCollapseSent && ActiveSeconds >= CollapseAt && FSVGameData::IsGlobalValid())
+	{
+		// Through the server's admin command, as a developer would: collapse after a full Fade.
+		bCollapseSent = true;
+		const FSVGameData& Data = FSVGameData::Get();
+		const FZoneCoord Here = FSVZoneGrid::FromSettings(Data.Server).WorldToZone(LocalPawn->GetActorLocation());
+		const double FadeSeconds = Data.Server.FadeMinutes * 60.0 / Data.Server.TimeScale;
+		const FString Command = FString::Printf(TEXT("SVAdmin sv.Zone.SetCollapseIn %d %d %.1f"), Here.X, Here.Y, FadeSeconds + 1.0);
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: %s"), *Command);
+		PC->ConsoleCommand(Command);
 	}
 
 	if (ActiveSeconds == 0.0)
@@ -109,7 +136,9 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	{
 		SeenMoving += Pair.Value >= MinMoveCm ? 1 : 0;
 	}
-	if (!bPassed && SeenMoving >= ExpectedRemotes)
+	CountZones();
+	const bool bZonesOk = ZonesVerified >= ExpectedZones && ZonesMismatched == 0;
+	if (!bPassed && SeenMoving >= ExpectedRemotes && bZonesOk)
 	{
 		bPassed = true;
 		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: saw %d remote player(s) move at least %.0f cm after %.1f s"), SeenMoving, MinMoveCm, ActiveSeconds);
@@ -123,7 +152,8 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		{
 			Remotes += FString::Printf(TEXT(" %s=%.0fcm"), Pair.Key.IsValid() ? *Cast<ASVCharacter>(Pair.Key.Get())->GetLabelText() : TEXT("(gone)"), Pair.Value);
 		}
-		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: t=%.0fs local moved %.0fcm; remote players %d:%s"), ActiveSeconds, LocalMaxMoved, RemoteMaxMoved.Num(), *Remotes);
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: t=%.0fs local moved %.0fcm; remote players %d:%s; zones verified %d/%d, mismatched %d"),
+			ActiveSeconds, LocalMaxMoved, RemoteMaxMoved.Num(), *Remotes, ZonesVerified, ExpectedZones, ZonesMismatched);
 	}
 
 	// Screenshot near the end, after a few seconds of standing still facing the other player.
@@ -137,9 +167,17 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 
 	if (ActiveSeconds >= DurationSeconds)
 	{
+		// At the end every zone must again match the server (collapsed zones rebuilt), and any expected respawn must have happened.
+		const bool bEndOk = ZonesVerified >= ExpectedZones && ZonesMismatched == 0 && (!bExpectRespawn || bRespawned);
+		if (bPassed && !bEndOk)
+		{
+			Finish(false, FString::Printf(TEXT("at the end: zones verified %d of %d, mismatched %d, respawned %s"), ZonesVerified, ExpectedZones, ZonesMismatched, bRespawned ? TEXT("yes") : TEXT("no")));
+			return;
+		}
 		Finish(bPassed, bPassed
-			? FString::Printf(TEXT("saw %d remote player(s) move; local moved %.0f cm"), SeenMoving, LocalMaxMoved)
-			: FString::Printf(TEXT("saw %d of %d remote player(s) move %.0f cm (local moved %.0f cm)"), SeenMoving, ExpectedRemotes, MinMoveCm, LocalMaxMoved));
+			? FString::Printf(TEXT("saw %d remote player(s) move; local moved %.0f cm; %d zones match the server"), SeenMoving, LocalMaxMoved, ZonesVerified)
+			: FString::Printf(TEXT("saw %d of %d remote player(s) move %.0f cm (local moved %.0f cm); zones verified %d of %d, mismatched %d"),
+				SeenMoving, ExpectedRemotes, MinMoveCm, LocalMaxMoved, ZonesVerified, ExpectedZones, ZonesMismatched));
 	}
 }
 
@@ -149,4 +187,26 @@ void USVNetCheckSubsystem::Finish(bool bInPassed, const FString& Reason)
 	UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck RESULT: %s - %s"), bInPassed ? TEXT("PASS") : TEXT("FAIL"), *Reason);
 	GLog->Flush();
 	FPlatformMisc::RequestExitWithStatus(false, bInPassed ? 0 : 1);
+}
+
+void USVNetCheckSubsystem::CountZones()
+{
+	ZonesVerified = 0;
+	ZonesMismatched = 0;
+	for (TActorIterator<ASVZoneActor> It(GetWorld()); It; ++It)
+	{
+		const TSharedPtr<const FSVZoneLayout> Layout = It->GetLayout();
+		if (!Layout.IsValid())
+		{
+			continue;
+		}
+		if (It->IsBuiltAndVerified())
+		{
+			++ZonesVerified;
+		}
+		else if (Layout->Generation == It->GetPublicState().Generation && int64(Layout->VisualHash) != It->GetPublicState().LayoutHash)
+		{
+			++ZonesMismatched;
+		}
+	}
 }

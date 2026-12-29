@@ -1,6 +1,17 @@
 {
-  "version": 1,
-  "notes": "Maps gameplay IDs to placeholder models (GAME_SPEC 13.1). Swap mesh/material here to replace art; gameplay code only uses the id. fit_to_collision scales the mesh to the gameplay collision size.",
+  "version": 2,
+  "notes": "Maps gameplay IDs to placeholder art (GAME_SPEC 13.1). Swap mesh/material/color here to replace art; gameplay code only uses the id. fit_to_collision scales the mesh to the gameplay collision size. mesh may be empty for surfaces that are drawn by generated geometry (ground, roads, water). lighting drives the global day/night sun and the Fade colour drain.",
+  "lighting": {
+    "sun_lux": 10.0,
+    "moon_lux": 0.3,
+    "sun_peak_elevation_deg": 60.0,
+    "night_depth_deg": 40.0,
+    "moon_elevation_deg": 35.0,
+    "fade_min_saturation": 0.0,
+    "fade_neighbour_drain": 0.4,
+    "void_height_m": 400.0,
+    "zone_label_height_m": 40.0
+  },
   "visuals": [
     { "id": "player",       "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.10, 0.30, 1.00], "fit_to_collision": true, "label": true },
     { "id": "echo_stage_1", "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.70, 0.70, 0.55], "fit_to_collision": true, "label": true },
@@ -8,6 +19,33 @@
     { "id": "echo_stage_3", "mesh": "/Engine/BasicShapes/Cone.Cone",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.90, 0.45, 0.10], "fit_to_collision": true, "label": true },
     { "id": "echo_stage_4", "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.75, 0.15, 0.10], "fit_to_collision": true, "label": true },
     { "id": "echo_stage_5", "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.50, 0.10, 0.45], "fit_to_collision": true, "label": true },
-    { "id": "echo_stage_6", "mesh": "/Engine/BasicShapes/Sphere.Sphere",     "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.10, 0.02, 0.02], "fit_to_collision": true, "label": true }
+    { "id": "echo_stage_6", "mesh": "/Engine/BasicShapes/Sphere.Sphere",     "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.10, 0.02, 0.02], "fit_to_collision": true, "label": true },
+
+    { "id": "ground_wilderness", "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.20, 0.32, 0.14] },
+    { "id": "ground_rural",      "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.42, 0.40, 0.18] },
+    { "id": "ground_town",       "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.45, 0.38, 0.30] },
+    { "id": "ground_city",       "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.35, 0.35, 0.37] },
+    { "id": "ground_industrial", "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.30, 0.27, 0.32] },
+    { "id": "ground_military",   "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.28, 0.30, 0.20] },
+    { "id": "ground_anchor",     "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.22, 0.30, 0.42] },
+    { "id": "ground_grey",       "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.55, 0.55, 0.53] },
+    { "id": "ground_black",      "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.003, 0.003, 0.003] },
+    { "id": "road",              "mesh": "", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.08, 0.08, 0.09] },
+    { "id": "water",             "mesh": "/Engine/BasicShapes/Plane.Plane", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.05, 0.18, 0.35] },
+    { "id": "void",              "mesh": "/Engine/BasicShapes/Cube.Cube",   "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.0, 0.0, 0.0] },
+
+    { "id": "building_wood",     "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.45, 0.28, 0.12] },
+    { "id": "building_brick",    "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.55, 0.20, 0.14] },
+    { "id": "building_concrete", "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.60, 0.60, 0.58] },
+    { "id": "building_steel",    "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.30, 0.36, 0.42] },
+    { "id": "rubble_blocker",    "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [1.0, 0.0, 1.0] },
+
+    { "id": "prop_vehicle",      "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.25, 0.25, 0.22] },
+    { "id": "prop_crate",        "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.40, 0.33, 0.20] },
+    { "id": "prop_tree",         "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.12, 0.22, 0.08] },
+    { "id": "prop_remains",      "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.85, 0.84, 0.80] },
+    { "id": "marker_loot",       "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [1.0, 0.75, 0.0] },
+    { "id": "marker_person",     "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [1.0, 1.0, 1.0] },
+    { "id": "marker_animal",     "mesh": "/Engine/BasicShapes/Sphere.Sphere",     "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.6, 0.5, 0.4] }
   ]
 }

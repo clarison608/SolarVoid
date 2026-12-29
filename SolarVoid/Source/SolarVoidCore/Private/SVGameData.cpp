@@ -1,4 +1,4 @@
-#include "SVGameData.h"
+﻿#include "SVGameData.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -119,6 +119,49 @@ namespace
 			return Value;
 		}
 
+		/** A two-number array [min, max] with min <= max. */
+		FSVIntRange Range(const FJsonObj& Obj, const TCHAR* Key, const FString& Context) const
+		{
+			FSVIntRange Result;
+			const FJsonArr* Values = Array(Obj, Key, Context);
+			if (!Values)
+			{
+				return Result;
+			}
+			double A = 0.0;
+			double B = 0.0;
+			if (Values->Num() != 2 || !(*Values)[0].IsValid() || !(*Values)[1].IsValid() || !(*Values)[0]->TryGetNumber(A) || !(*Values)[1]->TryGetNumber(B))
+			{
+				Error(Join(Context, Key), TEXT("must be [min, max]"));
+				return Result;
+			}
+			if (A < 0.0 || B < 0.0) { Error(Join(Context, Key), TEXT("negative value")); }
+			if (A > B) { Error(Join(Context, Key), TEXT("thresholds out of order: min greater than max")); }
+			Result.Min = static_cast<int32>(A);
+			Result.Max = static_cast<int32>(B);
+			return Result;
+		}
+
+		/** An array of non-empty strings. */
+		TArray<FName> NameArray(const FJsonObj& Obj, const TCHAR* Key, const FString& Context) const
+		{
+			TArray<FName> Result;
+			if (const FJsonArr* Values = Array(Obj, Key, Context))
+			{
+				for (int32 I = 0; I < Values->Num(); ++I)
+				{
+					FString Value;
+					if (!(*Values)[I].IsValid() || !(*Values)[I]->TryGetString(Value) || Value.IsEmpty())
+					{
+						Error(FString::Printf(TEXT("%s[%d]"), *Join(Context, Key), I), TEXT("not a string"));
+						continue;
+					}
+					Result.Add(FName(*Value));
+				}
+			}
+			return Result;
+		}
+
 		/** An object whose fields are all numbers, e.g. { "town": 24 }. */
 		TMap<FName, double> NumberMap(const FJsonObj& Obj, const TCHAR* Key, const FString& Context) const
 		{
@@ -214,6 +257,99 @@ namespace
 				R.Error(TEXT("lifecycle"), TEXT("thresholds out of order: need 0 < settled_at < overrun_at < critical_at < 1"));
 			}
 		}
+		if (const FJsonObj G = R.Object(Root, TEXT("generation"), FString()))
+		{
+			const FString C = TEXT("generation");
+			FSVGenerationSettings& S = Out.Generation;
+			S.CellSizeM = R.Number(G, TEXT("cell_size_m"), C);
+			S.SupportCellM = R.Number(G, TEXT("support_cell_m"), C);
+			S.FloorHeightM = R.Number(G, TEXT("floor_height_m"), C);
+			S.RegionBaseHeightM = R.Number(G, TEXT("region_base_height_m"), C);
+			S.BorderBaseVariationM = R.Number(G, TEXT("border_base_variation_m"), C);
+			S.BorderCliffMaxM = R.Number(G, TEXT("border_cliff_max_m"), C);
+			S.BorderBandM = R.Number(G, TEXT("border_band_m"), C);
+			S.CrossingHeightToleranceM = R.Number(G, TEXT("crossing_height_tolerance_m"), C);
+			S.CrossingWidthM = R.Number(G, TEXT("crossing_width_m"), C);
+			S.CrossingsMin = R.Int(G, TEXT("crossings_min"), C);
+			S.CrossingsMax = R.Int(G, TEXT("crossings_max"), C);
+			S.CrossingDepthM = R.Number(G, TEXT("crossing_depth_m"), C);
+			S.CrossingRampM = R.Number(G, TEXT("crossing_ramp_m"), C);
+			S.CrossingKeepoutM = R.Number(G, TEXT("crossing_keepout_m"), C);
+			S.CornerMarginM = R.Number(G, TEXT("corner_margin_m"), C);
+			S.NoiseBroadWavelengthM = R.Number(G, TEXT("noise_broad_wavelength_m"), C);
+			S.NoiseDetailWavelengthM = R.Number(G, TEXT("noise_detail_wavelength_m"), C);
+			S.DeadZoneNoiseM = R.Number(G, TEXT("dead_zone_noise_m"), C);
+			S.WaterDepthFraction = R.Number(G, TEXT("water_depth_fraction"), C);
+			S.WaterCrossingClearanceM = R.Number(G, TEXT("water_crossing_clearance_m"), C);
+			S.RoadWidthM = R.Number(G, TEXT("road_width_m"), C);
+			S.RoadBendM = R.Number(G, TEXT("road_bend_m"), C);
+			S.HubJitterFraction = R.Number(G, TEXT("hub_jitter_fraction"), C);
+			S.BuildingGapM = R.Number(G, TEXT("building_gap_m"), C);
+			S.BuildingEdgeMarginM = R.Number(G, TEXT("building_edge_margin_m"), C);
+			S.PlacementTries = R.Int(G, TEXT("placement_tries"), C);
+			S.TreeRadiusM = R.Number(G, TEXT("tree_radius_m"), C);
+			S.TreeHeightM = R.Range(G, TEXT("tree_height_m"), C);
+			S.TreeSpacingM = R.Number(G, TEXT("tree_spacing_m"), C);
+			if (const FJsonArr* V = R.Array(G, TEXT("vehicle_size_m"), C))
+			{
+				double W = 0.0, L = 0.0, H = 0.0;
+				if (V->Num() != 3 || !(*V)[0]->TryGetNumber(W) || !(*V)[1]->TryGetNumber(L) || !(*V)[2]->TryGetNumber(H) || W <= 0.0 || L <= 0.0 || H <= 0.0)
+				{
+					R.Error(C + TEXT(".vehicle_size_m"), TEXT("must be [width, length, height], all greater than 0"));
+				}
+				S.VehicleSizeM = FVector(W, L, H);
+			}
+			S.CrateSizeM = R.Number(G, TEXT("crate_size_m"), C);
+			S.DeadZoneShapeSizeM = R.Range(G, TEXT("dead_zone_shape_size_m"), C);
+			if (const FJsonArr* V = R.Array(G, TEXT("rubble_chunk_fraction"), C))
+			{
+				if (V->Num() != 2 || !(*V)[0]->TryGetNumber(S.RubbleChunkMin) || !(*V)[1]->TryGetNumber(S.RubbleChunkMax) || S.RubbleChunkMin <= 0.0 || S.RubbleChunkMin > S.RubbleChunkMax || S.RubbleChunkMax > 1.0)
+				{
+					R.Error(C + TEXT(".rubble_chunk_fraction"), TEXT("must be [min, max] with 0 < min <= max <= 1"));
+				}
+			}
+			S.RubbleTiltDeg = R.Number(G, TEXT("rubble_tilt_deg"), C);
+			S.GravityMps2 = R.Number(G, TEXT("gravity_mps2"), C);
+			if (S.NoiseBroadWavelengthM <= 0.0 || S.NoiseDetailWavelengthM <= 0.0) { R.Error(C + TEXT(".noise_*_wavelength_m"), TEXT("must be greater than 0")); }
+			if (S.GravityMps2 <= 0.0) { R.Error(C + TEXT(".gravity_mps2"), TEXT("must be greater than 0")); }
+			if (S.PlacementTries < 1) { R.Error(C + TEXT(".placement_tries"), TEXT("must be at least 1")); }
+			if (S.WaterDepthFraction > 1.0) { R.Error(C + TEXT(".water_depth_fraction"), TEXT("must be 0-1")); }
+			S.MaxWalkSlopeDeg = R.Number(G, TEXT("max_walk_slope_deg"), C);
+			S.MaxBuildingSlopeM = R.Number(G, TEXT("max_building_slope_m"), C);
+			S.LootReachableFraction = R.Number(G, TEXT("loot_reachable_fraction"), C);
+			S.FoundationBreakCells = R.Int(G, TEXT("foundation_break_cells"), C);
+			S.MaxCantileverCells = R.Int(G, TEXT("max_cantilever_cells"), C);
+			S.RubbleChunksPerCell = R.Int(G, TEXT("rubble_chunks_per_cell"), C);
+			S.RubbleScatterM = R.Number(G, TEXT("rubble_scatter_m"), C);
+			S.CollapseStaggerS = R.Number(G, TEXT("collapse_stagger_s"), C);
+			S.SwapFrameBudgetMs = R.Number(G, TEXT("swap_frame_budget_ms"), C);
+			S.SwapStepInstances = int32(R.Number(G, TEXT("swap_step_instances"), C));
+			if (S.SwapFrameBudgetMs <= 0.0 || S.SwapStepInstances < 1)
+			{
+				R.Error(FReader::Join(C, TEXT("swap_frame_budget_ms")), TEXT("swap_frame_budget_ms must be above 0 and swap_step_instances at least 1"));
+			}
+			S.CollapseViewDistanceM = R.Number(G, TEXT("collapse_view_distance_m"), C);
+			S.CollapseNoiseRadiusM = R.Number(G, TEXT("collapse_noise_radius_m"), C);
+			S.MaxAttempts = R.Int(G, TEXT("max_attempts"), C);
+			S.TimeBudgetS = R.Number(G, TEXT("time_budget_s"), C);
+			S.MemoryBudgetMB = R.Number(G, TEXT("memory_budget_mb"), C);
+			S.DeadZoneShapes = R.Int(G, TEXT("dead_zone_shapes"), C);
+
+			// GAME_SPEC 4.4 hard rules the data must allow.
+			if (S.CellSizeM <= 0.0) { R.Error(C + TEXT(".cell_size_m"), TEXT("must be greater than 0")); }
+			if (S.CellSizeM > 0.0 && (S.SupportCellM < S.CellSizeM || FMath::Frac(S.SupportCellM / S.CellSizeM) != 0.0)) { R.Error(C + TEXT(".support_cell_m"), TEXT("must be a whole multiple of cell_size_m")); }
+			if (S.FloorHeightM <= 0.0) { R.Error(C + TEXT(".floor_height_m"), TEXT("must be greater than 0")); }
+			if (S.CrossingsMin < 2) { R.Error(C + TEXT(".crossings_min"), TEXT("GAME_SPEC 4.4 needs at least 2 crossings per border")); }
+			if (S.CrossingsMax < S.CrossingsMin) { R.Error(C + TEXT(".crossings_max"), TEXT("thresholds out of order: below crossings_min")); }
+			if (S.CrossingWidthM < 8.0) { R.Error(C + TEXT(".crossing_width_m"), TEXT("GAME_SPEC 4.4 needs crossings at least 8 m wide")); }
+			if (S.CrossingHeightToleranceM > 0.5) { R.Error(C + TEXT(".crossing_height_tolerance_m"), TEXT("GAME_SPEC 4.4 allows at most 0.5 m")); }
+			if (S.BorderCliffMaxM > 15.0) { R.Error(C + TEXT(".border_cliff_max_m"), TEXT("GAME_SPEC 4.4 allows cliffs up to 15 m")); }
+			if (S.BorderBaseVariationM * 2.0 >= S.BorderCliffMaxM) { R.Error(C + TEXT(".border_base_variation_m"), TEXT("twice the variation must be below border_cliff_max_m, or zone corners cannot satisfy both borders")); }
+			if (S.CornerMarginM < S.CrossingWidthM * 0.5 + S.CrossingRampM) { R.Error(C + TEXT(".corner_margin_m"), TEXT("must be at least half the crossing width plus the crossing ramp")); }
+			if (S.MaxAttempts < 1) { R.Error(C + TEXT(".max_attempts"), TEXT("must be at least 1")); }
+			if (S.LootReachableFraction > 1.0) { R.Error(C + TEXT(".loot_reachable_fraction"), TEXT("must be 0-1")); }
+			if (S.RubbleChunksPerCell < 1) { R.Error(C + TEXT(".rubble_chunks_per_cell"), TEXT("must be at least 1")); }
+		}
 		if (const FJsonArr* Types = R.Array(Root, TEXT("types"), FString()))
 		{
 			TSet<FName> Seen;
@@ -230,6 +366,36 @@ namespace
 				Def.bDeadZone = FReader::OptionalBool(Obj, TEXT("dead_zone"), false);
 				Def.StabilityDrainMultiplier = R.OptionalNumber(Obj, TEXT("stability_drain_multiplier"), Ctx, 1.0);
 				Def.bEchoesCanEnter = FReader::OptionalBool(Obj, TEXT("echoes_can_enter"), true);
+				if (Obj.IsValid() && Obj->HasField(TEXT("generation")))
+				{
+					const FJsonObj G = R.Object(Obj, TEXT("generation"), Ctx);
+					const FString GCtx = Ctx + TEXT(".generation");
+					FSVZoneGenParams& P = Def.Gen;
+					Def.bHasGeneration = true;
+					P.TerrainBroadM = R.Number(G, TEXT("terrain_broad_m"), GCtx);
+					P.TerrainDetailM = R.Number(G, TEXT("terrain_detail_m"), GCtx);
+					P.WaterChance = R.Number(G, TEXT("water_chance"), GCtx);
+					P.Buildings = R.Range(G, TEXT("buildings"), GCtx);
+					P.Floors = R.Range(G, TEXT("floors"), GCtx);
+					P.FootprintCells = R.Range(G, TEXT("footprint_cells"), GCtx);
+					P.CutBuildingChance = R.Number(G, TEXT("cut_building_chance"), GCtx);
+					P.Materials = R.NameArray(G, TEXT("materials"), GCtx);
+					P.Streets = R.Range(G, TEXT("streets"), GCtx);
+					P.LootContainers = R.Range(G, TEXT("loot_containers"), GCtx);
+					P.Props = R.Range(G, TEXT("props"), GCtx);
+					P.Trees = R.Range(G, TEXT("trees"), GCtx);
+					P.AnimalShare = R.Number(G, TEXT("animal_share"), GCtx);
+					if (P.WaterChance > 1.0) { R.Error(GCtx + TEXT(".water_chance"), TEXT("must be 0-1")); }
+					if (P.CutBuildingChance > 1.0) { R.Error(GCtx + TEXT(".cut_building_chance"), TEXT("must be 0-1")); }
+					if (P.AnimalShare > 1.0) { R.Error(GCtx + TEXT(".animal_share"), TEXT("must be 0-1")); }
+					if (P.Floors.Min < 1) { R.Error(GCtx + TEXT(".floors"), TEXT("at least 1 floor")); }
+					if (P.FootprintCells.Min < 1) { R.Error(GCtx + TEXT(".footprint_cells"), TEXT("at least 1 cell")); }
+					if (P.Buildings.Max > 0 && P.Materials.IsEmpty()) { R.Error(GCtx + TEXT(".materials"), TEXT("needs at least one material")); }
+				}
+				else if (!Def.bDeadZone)
+				{
+					R.Error(Ctx, TEXT("missing generation block (only dead zones may omit it)"));
+				}
 				if (Seen.Contains(Def.Id)) { R.Error(Ctx, FString::Printf(TEXT("duplicate id '%s'"), *Def.Id.ToString())); }
 				Seen.Add(Def.Id);
 				Out.Types.Add(Def);
@@ -407,6 +573,80 @@ namespace
 		if (Out.SprintSpeedMps < Out.WalkSpeedMps) { R.Error(TEXT("sprint_speed_mps"), TEXT("must be at least walk_speed_mps")); }
 	}
 
+	void ParseRegion(const FJsonObj& Root, FSVRegionData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("zone_profiles"), Errors);
+		const FJsonObj Region = R.Object(Root, TEXT("region"), FString());
+		if (!Region.IsValid())
+		{
+			return;
+		}
+		Out.Name = FName(*R.String(Region, TEXT("name"), TEXT("region")));
+		Out.MapPath = R.String(Region, TEXT("map"), TEXT("region"));
+		if (const FJsonArr* Origin = R.Array(Region, TEXT("origin"), TEXT("region")))
+		{
+			double X = 0.0;
+			double Y = 0.0;
+			if (Origin->Num() != 2 || !(*Origin)[0]->TryGetNumber(X) || !(*Origin)[1]->TryGetNumber(Y))
+			{
+				R.Error(TEXT("region.origin"), TEXT("must be [x, y]"));
+			}
+			Out.OriginX = static_cast<int32>(X);
+			Out.OriginY = static_cast<int32>(Y);
+		}
+		const FJsonArr* Rows = R.Array(Region, TEXT("rows"), TEXT("region"));
+		if (!Rows)
+		{
+			return;
+		}
+		Out.Height = Rows->Num();
+		for (int32 RowIndex = 0; RowIndex < Rows->Num(); ++RowIndex)
+		{
+			const FJsonArr* Row = nullptr;
+			if (!(*Rows)[RowIndex].IsValid() || !(*Rows)[RowIndex]->TryGetArray(Row) || !Row)
+			{
+				R.Error(FString::Printf(TEXT("region.rows[%d]"), RowIndex), TEXT("not an array"));
+				continue;
+			}
+			if (RowIndex == 0) { Out.Width = Row->Num(); }
+			if (Row->Num() != Out.Width) { R.Error(FString::Printf(TEXT("region.rows[%d]"), RowIndex), TEXT("all rows must be the same length")); }
+			// Rows are written north (top) to south: the first row has the highest Y.
+			const int32 Y = Out.OriginY + (Rows->Num() - 1 - RowIndex);
+			for (int32 Col = 0; Col < Row->Num(); ++Col)
+			{
+				FString Type;
+				if (!(*Row)[Col].IsValid() || !(*Row)[Col]->TryGetString(Type) || Type.IsEmpty())
+				{
+					R.Error(FString::Printf(TEXT("region.rows[%d][%d]"), RowIndex, Col), TEXT("not a zone type id"));
+					continue;
+				}
+				Out.Types.Add(FZoneCoord(Out.OriginX + Col, Y), FName(*Type));
+			}
+		}
+		if (Out.Width < 1 || Out.Height < 1) { R.Error(TEXT("region.rows"), TEXT("region is empty")); }
+	}
+
+	void ParseLighting(const FJsonObj& Root, FSVLightingData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("visuals"), Errors);
+		const FString C = TEXT("lighting");
+		if (const FJsonObj L = R.Object(Root, TEXT("lighting"), FString()))
+		{
+			Out.SunLux = R.Number(L, TEXT("sun_lux"), C);
+			Out.MoonLux = R.Number(L, TEXT("moon_lux"), C);
+			Out.SunPeakElevationDeg = R.Number(L, TEXT("sun_peak_elevation_deg"), C);
+			Out.NightDepthDeg = R.Number(L, TEXT("night_depth_deg"), C);
+			Out.MoonElevationDeg = R.Number(L, TEXT("moon_elevation_deg"), C);
+			Out.FadeMinSaturation = R.Number(L, TEXT("fade_min_saturation"), C);
+			Out.FadeNeighbourDrain = R.Number(L, TEXT("fade_neighbour_drain"), C);
+			Out.VoidHeightM = R.Number(L, TEXT("void_height_m"), C);
+			Out.ZoneLabelHeightM = R.Number(L, TEXT("zone_label_height_m"), C);
+			if (Out.SunPeakElevationDeg <= 0.0 || Out.SunPeakElevationDeg > 90.0) { R.Error(C + TEXT(".sun_peak_elevation_deg"), TEXT("must be 0-90")); }
+			if (Out.FadeMinSaturation > 1.0) { R.Error(C + TEXT(".fade_min_saturation"), TEXT("must be 0-1")); }
+			if (Out.FadeNeighbourDrain > 1.0) { R.Error(C + TEXT(".fade_neighbour_drain"), TEXT("must be 0-1")); }
+		}
+	}
+
 	void ParseVisuals(const FJsonObj& Root, TArray<FSVVisualDef>& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("visuals"), Errors);
@@ -422,7 +662,11 @@ namespace
 			const FJsonObj Obj = (*Items)[I].IsValid() ? (*Items)[I]->AsObject() : nullptr;
 			FSVVisualDef Def;
 			Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
-			Def.Mesh = R.String(Obj, TEXT("mesh"), Ctx);
+			// mesh may be empty for surfaces drawn by generated geometry (ground, roads).
+			if (!Obj.IsValid() || !Obj->TryGetStringField(TEXT("mesh"), Def.Mesh))
+			{
+				R.Error(Ctx + TEXT(".mesh"), TEXT("missing (use \"\" for generated surfaces)"));
+			}
 			Def.Material = R.String(Obj, TEXT("material"), Ctx);
 			Def.bFitToCollision = FReader::OptionalBool(Obj, TEXT("fit_to_collision"), false);
 			Def.bShowLabel = FReader::OptionalBool(Obj, TEXT("label"), false);
@@ -517,6 +761,52 @@ namespace
 			Errors.Add(FString::Printf(TEXT("progression.json: kill_progress_by_stage has %d entries but echoes.json has %d stages"),
 				Data.Progression.KillProgressByStage.Num(), Data.Echoes.Stages.Num()));
 		}
+		for (const FSVZoneTypeDef& Type : Data.Zones.Types)
+		{
+			const FName Ground(*FString::Printf(TEXT("ground_%s"), *Type.Id.ToString()));
+			if (!Data.FindVisual(Ground))
+			{
+				Errors.Add(FString::Printf(TEXT("zones.json: type '%s': missing reference: no visual '%s' in visuals.json"), *Type.Id.ToString(), *Ground.ToString()));
+			}
+			for (const FName& Material : Type.Gen.Materials)
+			{
+				const FName Visual(*FString::Printf(TEXT("building_%s"), *Material.ToString()));
+				if (!Data.FindVisual(Visual))
+				{
+					Errors.Add(FString::Printf(TEXT("zones.json: type '%s' material '%s': missing reference: no visual '%s' in visuals.json"), *Type.Id.ToString(), *Material.ToString(), *Visual.ToString()));
+				}
+			}
+		}
+		bool bHasAnchor = false;
+		for (const TPair<FZoneCoord, FName>& Pair : Data.Region.Types)
+		{
+			const FSVZoneTypeDef* Type = Data.Zones.FindType(Pair.Value);
+			if (!Type)
+			{
+				Errors.Add(FString::Printf(TEXT("zone_profiles.json: zone %s type '%s': missing reference: not in zones.json"), *Pair.Key.ToString(), *Pair.Value.ToString()));
+			}
+			else if (Type->bDeadZone)
+			{
+				Errors.Add(FString::Printf(TEXT("zone_profiles.json: zone %s: '%s' is a dead zone; profiles must use a living type"), *Pair.Key.ToString(), *Pair.Value.ToString()));
+			}
+			bHasAnchor |= Type && Type->bPermanent;
+		}
+		if (!Data.Region.Types.IsEmpty() && !bHasAnchor)
+		{
+			Errors.Add(TEXT("zone_profiles.json: the region needs at least one Anchor (permanent) zone"));
+		}
+		const FSVGenerationSettings& Gen = Data.Zones.Generation;
+		if (Gen.CellSizeM > 0.0 && FMath::Frac(Data.Server.ZoneSizeMeters / Gen.CellSizeM) != 0.0)
+		{
+			Errors.Add(TEXT("zones.json: generation.cell_size_m must divide server.json zone_size_m exactly"));
+		}
+		for (const TCHAR* Needed : { TEXT("road"), TEXT("water"), TEXT("void"), TEXT("rubble_blocker"), TEXT("prop_vehicle"), TEXT("prop_crate"), TEXT("prop_tree"), TEXT("prop_remains") })
+		{
+			if (!Data.FindVisual(FName(Needed)))
+			{
+				Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: zones need visual '%s'"), Needed));
+			}
+		}
 		for (const TPair<int32, int32>& Pair : Data.Progression.StageAttributeCutoff)
 		{
 			if (!Data.FindEchoStage(Pair.Key))
@@ -546,10 +836,26 @@ const FSVZoneTypeDef* FSVZoneData::FindType(FName Id) const
 	return Types.FindByPredicate([Id](const FSVZoneTypeDef& Def) { return Def.Id == Id; });
 }
 
+TArray<FZoneCoord> FSVRegionData::Coords() const
+{
+	TArray<FZoneCoord> Result;
+	for (int32 Y = OriginY; Y < OriginY + Height; ++Y)
+	{
+		for (int32 X = OriginX; X < OriginX + Width; ++X)
+		{
+			if (Types.Contains(FZoneCoord(X, Y)))
+			{
+				Result.Add(FZoneCoord(X, Y));
+			}
+		}
+	}
+	return Result;
+}
+
 const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
-		TEXT("server"), TEXT("zones"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals")
+		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals")
 	};
 	return Files;
 }
@@ -619,7 +925,8 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 
 	if (const FJsonObj J = Root(TEXT("server"))) { ParseServer(J, Server, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("zones"))) { ParseZones(J, Zones, OutErrors); }
-	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("zone_profiles"))) { ParseRegion(J, Region, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); ParseLighting(J, Lighting, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("echoes"))) { ParseEchoes(J, Echoes, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("biomass"))) { ParseBiomass(J, Biomass, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("progression"))) { ParseProgression(J, Progression, OutErrors); }

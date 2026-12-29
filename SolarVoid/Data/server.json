@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notes": "Server settings (GAME_SPEC 3.2, 3.3, 3.4, 3.5, 9.3, 10, 10.1). Read by the server at start-up; change without a client update. Zone lifetimes and day length live ONLY here.",
+  "notes": "Server settings (GAME_SPEC 3.2, 3.3, 3.4, 3.5, 9.3, 10, 10.1). Read by the server at start-up; change without a client update. Zone lifetimes and day length live ONLY here. time_scale divides EVERY duration (lifetimes, Fade, Void, day cycle): 72 is the development value (a Town lifetime takes 20 minutes); production is 1.",
   "world_seed": 20261229,
   "time_scale": 72.0,
   "zone_size_m": 256.0,

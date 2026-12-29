@@ -1,13 +1,16 @@
-#include "SVPlayerController.h"
+﻿#include "SVPlayerController.h"
 
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/PlayerState.h"
 #include "InputAction.h"
 #include "InputActionValue.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "Engine/Engine.h"
+#include "Misc/StringOutputDevice.h"
 #include "SolarVoidPlayerLog.h"
 
 namespace
@@ -135,4 +138,33 @@ void ASVPlayerController::JumpCompleted(const FInputActionValue& Value)
 	{
 		C->StopJumping();
 	}
+}
+
+void ASVPlayerController::SVAdmin(const FString& Command)
+{
+	ServerAdmin(Command);
+}
+
+void ASVPlayerController::ServerAdmin_Implementation(const FString& Command)
+{
+#if UE_BUILD_SHIPPING
+	ClientAdminReply(TEXT("Admin commands are disabled in shipping builds."));
+#else
+	// Only Solar Void debug commands; nothing else on the server console.
+	if (!Command.StartsWith(TEXT("sv."), ESearchCase::IgnoreCase))
+	{
+		ClientAdminReply(TEXT("Only sv.* commands are allowed."));
+		return;
+	}
+	FStringOutputDevice Output;
+	GEngine->Exec(GetWorld(), *Command, Output);
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("Admin command from %s: %s"), *GetNameSafe(PlayerState.Get()), *Command);
+	ClientAdminReply(Output.IsEmpty() ? FString(TEXT("ok")) : FString(Output));
+#endif
+}
+
+void ASVPlayerController::ClientAdminReply_Implementation(const FString& Reply)
+{
+	UE_LOG(LogSolarVoidPlayer, Display, TEXT("SVAdmin: %s"), *Reply);
+	ClientMessage(Reply);
 }

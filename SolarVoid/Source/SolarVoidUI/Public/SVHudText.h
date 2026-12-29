@@ -1,7 +1,8 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "SVZoneCoord.h"
+#include "SVZoneTypes.h"
 
 /** Text shown on the HUD. Kept separate from drawing so it can be tested. */
 namespace SolarVoid::HudText
@@ -12,4 +13,10 @@ namespace SolarVoid::HudText
 	SOLARVOIDUI_API FString Zone(const FZoneCoord& Coord);
 
 	SOLARVOIDUI_API FString NetRole(ENetMode Mode);
+
+	/** "Zone 2, 3  Town  -  Settled", "... GREY ZONE"; profile ids are shown capitalised. */
+	SOLARVOIDUI_API FString ZoneStatus(const FZoneCoord& Coord, FName ProfileType, EZoneState State, EDeadZone Dead);
+
+	/** Fade countdown, whole seconds rounded up: "FADE - collapse in 0:08". */
+	SOLARVOIDUI_API FString FadeCountdown(double SecondsLeft);
 }

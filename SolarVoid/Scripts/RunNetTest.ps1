@@ -1,20 +1,37 @@
-# Milestone 0 network test: one dedicated server and two clients.
+﻿# Network test: one dedicated server and two clients.
 # Each client walks in a circle and must see the OTHER client's character move (via the server).
+# In the zone world (default) each client must also rebuild all zones with the server's layout hash.
 # Pass = both clients log "SVNetCheck RESULT: PASS".
-#   Scripts\RunNetTest.ps1            headless clients (-nullrhi), fastest
-#   Scripts\RunNetTest.ps1 -Rendered  visible windows + a screenshot from each client
-param([switch]$Rendered, [int]$Seconds = 40)
+#   Scripts\RunNetTest.ps1              zone world, headless clients (-nullrhi), fastest
+#   Scripts\RunNetTest.ps1 -Rendered    visible windows + a screenshot from each client
+#   Scripts\RunNetTest.ps1 -Map Dev     the flat Milestone 0 map
+#   Scripts\RunNetTest.ps1 -Collapse    both players start in a Town; client 0 has it collapse after a Fade;
+#                                       both must die, respawn in a Fresh zone, and see the zone rebuilt
+param([switch]$Rendered, [int]$Seconds = 0, [ValidateSet('World', 'Dev')][string]$Map = 'World', [switch]$Collapse)
+if ($Seconds -le 0) { $Seconds = if ($Collapse) { 80 } else { 40 } }
 . "$PSScriptRoot\Common.ps1"
+$MapPath = if ($Map -eq 'World') { $WorldMap } else { $DevMap }
+$ZoneCount = 0
+$ServerExtra = @()
+$ReadyPattern = 'SolarVoid server ready'
+if ($Map -eq 'World') {
+    $Profiles = Get-Content (Join-Path $ProjectDir 'Data\zone_profiles.json') -Raw | ConvertFrom-Json
+    $ZoneCount = ($Profiles.region.rows | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
+    # A fresh region each run, and both players start near the Anchor's centre so they are in sight of each other.
+    $SpawnZone = if ($Collapse) { '1,2' } else { '2,2' }
+    $ServerExtra = @('-SVZoneFresh', "-SVSpawnZone=$SpawnZone", "-SVZoneSave=$(Join-Path $LogDir 'NetTest_zones.json')")
+    $ReadyPattern = 'SolarVoid zones ready'
+}
 
 $Port = Get-ServerPort
 $ServerLog = Join-Path $LogDir 'NetTest_Server.log'
-$ServerArgs = @($UProject, $DevMap, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$ServerLog")
+$ServerArgs = @($UProject, $MapPath, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$ServerLog") + $ServerExtra
 Remove-Item $ServerLog -ErrorAction SilentlyContinue
 $ServerProc = Start-Process -FilePath $EditorCmd -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
 
 # Wait for the server to finish loading the map.
 $Deadline = (Get-Date).AddMinutes(4)
-while (-not ((Test-Path $ServerLog) -and (Select-String -Path $ServerLog -Pattern 'SolarVoid server ready' -Quiet))) {
+while (-not ((Test-Path $ServerLog) -and (Select-String -Path $ServerLog -Pattern $ReadyPattern -Quiet))) {
     if ($ServerProc.HasExited) { Write-Error "Server exited early (code $($ServerProc.ExitCode)). See $ServerLog"; exit 1 }
     if ((Get-Date) -gt $Deadline) { Stop-Process -Id $ServerProc.Id -Force; Write-Error "Server did not start. See $ServerLog"; exit 1 }
     Start-Sleep -Seconds 2
@@ -25,7 +42,11 @@ $Clients = @()
 foreach ($I in 0, 1) {
     $Log = Join-Path $LogDir "NetTest_Client$I.log"
     Remove-Item $Log -ErrorAction SilentlyContinue
-    $Common = @($UProject, "127.0.0.1:$Port", '-game', '-SVNetCheck', '-SVNetCheckRemotes=1', "-SVNetCheckSeconds=$Seconds", '-nosound', '-unattended', "-abslog=$Log")
+    $Common = @($UProject, "127.0.0.1:$Port", '-game', '-SVNetCheck', '-SVNetCheckRemotes=1', "-SVNetCheckSeconds=$Seconds", "-SVNetCheckZones=$ZoneCount", '-nosound', '-unattended', "-abslog=$Log")
+    if ($Collapse) {
+        $Common += @('-SVNetCheckExpectRespawn')
+        if ($I -eq 0) { $Common += @('-SVNetCheckCollapseAt=10') }
+    }
     if ($Rendered) {
         $ClientArgs = $Common + @('-windowed', '-ResX=960', '-ResY=540', "-WinX=$(20 + 980 * $I)", '-WinY=60', '-SVNetCheckShot')
         $Exe = $Editor
@@ -38,7 +59,7 @@ foreach ($I in 0, 1) {
 
 # Wait for both clients to finish (they quit themselves after the check).
 $Deadline = (Get-Date).AddMinutes(6)
-while (($Clients | Where-Object { -not $_.Proc.HasExited }).Count -gt 0) {
+while (@($Clients | Where-Object { -not $_.Proc.HasExited }).Count -gt 0) {
     if ((Get-Date) -gt $Deadline) { Write-Warning "Clients timed out."; break }
     Start-Sleep -Seconds 2
 }
@@ -52,8 +73,32 @@ foreach ($C in $Clients) {
     if ($Line -notmatch 'RESULT: PASS') { $AllPassed = $false }
 }
 
-$Joined = (Select-String -Path $ServerLog -Pattern 'Player joined' -ErrorAction SilentlyContinue).Count
+$Joined = @(Select-String -Path $ServerLog -Pattern 'Player joined' -ErrorAction SilentlyContinue).Count
 Write-Host "Server saw $Joined player join(s)."
+if ($Map -eq 'World') {
+    $Built = @(Select-String -Path $ServerLog -Pattern 'SVZone built' -ErrorAction SilentlyContinue).Count
+    $Spawned = Select-String -Path $ServerLog -Pattern 'Spawned .* in zone' -ErrorAction SilentlyContinue | ForEach-Object { $_.Line -replace '^.*Spawned', 'Spawned' }
+    Write-Host "Server built $Built zone(s)."
+    $Spawned | ForEach-Object { Write-Host "  $_" }
+    if ($Collapse) {
+        $Deaths = @(Select-String -Path $ServerLog -Pattern 'SVCollapseDeath' -ErrorAction SilentlyContinue)
+        $Collapsed = @(Select-String -Path $ServerLog -Pattern 'SVZone \(1, 2\) collapsed' -ErrorAction SilentlyContinue).Count
+        $Rebuilt = @(Select-String -Path $ServerLog -Pattern 'SVZone built \(1, 2\) town gen 2' -ErrorAction SilentlyContinue).Count
+        $Deaths | ForEach-Object { Write-Host ("  " + ($_.Line -replace '^.*SVCollapseDeath', 'SVCollapseDeath')) }
+        Write-Host "Zone (1,2): collapsed $Collapsed time(s), rebuilt as generation 2: $Rebuilt; collapse deaths: $($Deaths.Count)"
+        # After the collapse each player must come back in another zone at once (not wait out the Void in the same one).
+        $Respawns = @($Spawned | Select-Object -Skip 2)
+        $Elsewhere = @($Respawns | Where-Object { $_ -notmatch 'in zone \(1, 2\)' }).Count
+        Write-Host "Respawns outside the collapsed zone: $Elsewhere of $($Respawns.Count)"
+        if ($Deaths.Count -lt 2 -or $Collapsed -lt 1 -or $Rebuilt -lt 1 -or $Elsewhere -lt 2) { $AllPassed = $false }
+    }
+    foreach ($C in $Clients) {
+        $Match = @(Select-String -Path $C.Log -Pattern 'SVZone client built.* MATCH \(' -CaseSensitive -ErrorAction SilentlyContinue).Count
+        $Mismatch = @(Select-String -Path $C.Log -Pattern 'SVZone client built.* MISMATCH \(' -CaseSensitive -ErrorAction SilentlyContinue).Count
+        Write-Host ("Client {0}: {1} zone(s) rebuilt with matching hash, {2} mismatched" -f $C.Index, $Match, $Mismatch)
+        if ($Mismatch -gt 0) { $AllPassed = $false }
+    }
+}
 if (-not $ServerProc.HasExited) { Stop-Process -Id $ServerProc.Id -Force }
 
 if ($Rendered) {

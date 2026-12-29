@@ -20,7 +20,17 @@ class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController
 public:
 	ASVPlayerController();
 
+	/** Console: "SVAdmin sv.Zone.Collapse 1 2" runs a debug command on the server. Development builds only (GAME_SPEC 11.4). */
+	UFUNCTION(Exec)
+	void SVAdmin(const FString& Command);
+
 protected:
+	UFUNCTION(Server, Reliable)
+	void ServerAdmin(const FString& Command);
+
+	UFUNCTION(Client, Reliable)
+	void ClientAdminReply(const FString& Reply);
+
 	virtual void BeginPlay() override;
 	virtual void SetupInputComponent() override;
 

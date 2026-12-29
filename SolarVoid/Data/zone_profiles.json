@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "notes": "Permanent zone profiles (GAME_SPEC 3.1, 4.2). One Region of 5x5 zones; rows run north (top, highest Y) to south. The type is the permanent profile; terrain character, density and border crossings come from fixed hashes of the coordinate, so they survive resets.",
+  "region": {
+    "name": "Prototype",
+    "map": "/Game/Maps/L_World",
+    "origin": [0, 0],
+    "rows": [
+      ["wilderness", "town",       "wilderness", "industrial", "wilderness"],
+      ["town",       "industrial", "town",       "town",       "wilderness"],
+      ["wilderness", "town",       "anchor",     "industrial", "town"],
+      ["industrial", "town",       "wilderness", "town",       "wilderness"],
+      ["wilderness", "wilderness", "town",       "industrial", "wilderness"]
+    ]
+  }
+}

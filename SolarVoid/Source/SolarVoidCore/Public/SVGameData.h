@@ -1,6 +1,7 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
+#include "SVZoneCoord.h"
 
 /**
  * Balance data loaded at runtime from the JSON files in <Project>/Data (GAME_SPEC 12).
@@ -26,6 +27,31 @@ struct SOLARVOIDCORE_API FSVServerSettings
 	int32 Port = 0;
 };
 
+/** Inclusive integer range from data, e.g. "buildings": [4, 9]. */
+struct SOLARVOIDCORE_API FSVIntRange
+{
+	int32 Min = 0;
+	int32 Max = 0;
+};
+
+/** Per-type generation values (zones.json types[].generation). */
+struct SOLARVOIDCORE_API FSVZoneGenParams
+{
+	double TerrainBroadM = 0.0;
+	double TerrainDetailM = 0.0;
+	double WaterChance = 0.0;
+	FSVIntRange Buildings;
+	FSVIntRange Floors;
+	FSVIntRange FootprintCells;
+	double CutBuildingChance = 0.0;
+	TArray<FName> Materials;
+	FSVIntRange Streets;
+	FSVIntRange LootContainers;
+	FSVIntRange Props;
+	FSVIntRange Trees;
+	double AnimalShare = 0.0;
+};
+
 struct SOLARVOIDCORE_API FSVZoneTypeDef
 {
 	FName Id;
@@ -36,6 +62,68 @@ struct SOLARVOIDCORE_API FSVZoneTypeDef
 	bool bDeadZone = false;
 	double StabilityDrainMultiplier = 1.0;
 	bool bEchoesCanEnter = true;
+	/** Dead zones use the minimal generator and have no generation block. */
+	bool bHasGeneration = false;
+	FSVZoneGenParams Gen;
+};
+
+/** Global generation values (zones.json generation). */
+struct SOLARVOIDCORE_API FSVGenerationSettings
+{
+	double CellSizeM = 0.0;
+	double SupportCellM = 0.0;
+	double FloorHeightM = 0.0;
+	double RegionBaseHeightM = 0.0;
+	double BorderBaseVariationM = 0.0;
+	double BorderCliffMaxM = 0.0;
+	double BorderBandM = 0.0;
+	double CrossingHeightToleranceM = 0.0;
+	double CrossingWidthM = 0.0;
+	int32 CrossingsMin = 0;
+	int32 CrossingsMax = 0;
+	double CrossingDepthM = 0.0;
+	double CrossingRampM = 0.0;
+	double CrossingKeepoutM = 0.0;
+	double CornerMarginM = 0.0;
+	double NoiseBroadWavelengthM = 0.0;
+	double NoiseDetailWavelengthM = 0.0;
+	double DeadZoneNoiseM = 0.0;
+	double WaterDepthFraction = 0.0;
+	double WaterCrossingClearanceM = 0.0;
+	double RoadWidthM = 0.0;
+	double RoadBendM = 0.0;
+	double HubJitterFraction = 0.0;
+	double BuildingGapM = 0.0;
+	double BuildingEdgeMarginM = 0.0;
+	int32 PlacementTries = 0;
+	double TreeRadiusM = 0.0;
+	FSVIntRange TreeHeightM;
+	double TreeSpacingM = 0.0;
+	FVector VehicleSizeM = FVector::ZeroVector;
+	double CrateSizeM = 0.0;
+	FSVIntRange DeadZoneShapeSizeM;
+	double RubbleChunkMin = 0.0;
+	double RubbleChunkMax = 0.0;
+	double RubbleTiltDeg = 0.0;
+	double GravityMps2 = 0.0;
+	double MaxWalkSlopeDeg = 0.0;
+	double MaxBuildingSlopeM = 0.0;
+	double LootReachableFraction = 0.0;
+	int32 FoundationBreakCells = 0;
+	int32 MaxCantileverCells = 0;
+	int32 RubbleChunksPerCell = 0;
+	double RubbleScatterM = 0.0;
+	double CollapseStaggerS = 0.0;
+	/** Game-thread time per frame that building and clearing zones may use, shared by all zones (GAME_SPEC 11.5 hitch budget). */
+	double SwapFrameBudgetMs = 0.0;
+	/** Shapes added per build step; one step must fit in the frame budget. */
+	int32 SwapStepInstances = 0;
+	double CollapseViewDistanceM = 0.0;
+	double CollapseNoiseRadiusM = 0.0;
+	int32 MaxAttempts = 0;
+	double TimeBudgetS = 0.0;
+	double MemoryBudgetMB = 0.0;
+	int32 DeadZoneShapes = 0;
 };
 
 struct SOLARVOIDCORE_API FSVZoneData
@@ -44,9 +132,29 @@ struct SOLARVOIDCORE_API FSVZoneData
 	double SettledAt = 0.0;
 	double OverrunAt = 0.0;
 	double CriticalAt = 0.0;
+	FSVGenerationSettings Generation;
 	TArray<FSVZoneTypeDef> Types;
 
 	const FSVZoneTypeDef* FindType(FName Id) const;
+};
+
+/** One Region of zones with permanent profiles (zone_profiles.json). */
+struct SOLARVOIDCORE_API FSVRegionData
+{
+	FName Name;
+	/** Map the zone world runs in, e.g. /Game/Maps/L_World. */
+	FString MapPath;
+	int32 OriginX = 0;
+	int32 OriginY = 0;
+	int32 Width = 0;
+	int32 Height = 0;
+	/** Zone type per coordinate (X, Y). */
+	TMap<FZoneCoord, FName> Types;
+
+	bool Contains(const FZoneCoord& Coord) const { return Types.Contains(Coord); }
+	FName TypeAt(const FZoneCoord& Coord) const { const FName* T = Types.Find(Coord); return T ? *T : NAME_None; }
+	/** All coordinates, row by row from (OriginX, OriginY). */
+	TArray<FZoneCoord> Coords() const;
 };
 
 struct SOLARVOIDCORE_API FSVEchoStageDef
@@ -127,6 +235,20 @@ struct SOLARVOIDCORE_API FSVVisualDef
 	bool bShowLabel = false;
 };
 
+/** visuals.json lighting: day/night sun and Fade colour drain. */
+struct SOLARVOIDCORE_API FSVLightingData
+{
+	double SunLux = 0.0;
+	double MoonLux = 0.0;
+	double SunPeakElevationDeg = 0.0;
+	double NightDepthDeg = 0.0;
+	double MoonElevationDeg = 0.0;
+	double FadeMinSaturation = 0.0;
+	double FadeNeighbourDrain = 0.0;
+	double VoidHeightM = 0.0;
+	double ZoneLabelHeightM = 0.0;
+};
+
 struct SOLARVOIDCORE_API FSVLootEntry
 {
 	FName Item;
@@ -150,7 +272,9 @@ public:
 	FSVProgressionData Progression;
 	FSVSunData Sun;
 	FSVPlayerData Player;
+	FSVRegionData Region;
 	TArray<FSVVisualDef> Visuals;
+	FSVLightingData Lighting;
 	/** Optional file; empty until loot_tables.json exists. */
 	TArray<FSVLootTable> LootTables;
 

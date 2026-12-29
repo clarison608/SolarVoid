@@ -1,4 +1,4 @@
-# Shared paths for the Solar Void scripts. Dot-source it: . "$PSScriptRoot\Common.ps1"
+﻿# Shared paths for the Solar Void scripts. Dot-source it: . "$PSScriptRoot\Common.ps1"
 # Override the engine location with the UE_ROOT environment variable.
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +10,7 @@ $BuildBat    = Join-Path $EngineRoot 'Engine\Build\BatchFiles\Build.bat'
 $Editor      = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor.exe'
 $EditorCmd   = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $DevMap      = '/Game/Maps/L_Dev'
+$WorldMap    = '/Game/Maps/L_World'
 $LogDir      = Join-Path $ProjectDir 'Saved\Logs\Scripts'
 
 foreach ($Path in @($BuildBat, $Editor, $EditorCmd)) {

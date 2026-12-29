@@ -1,0 +1,841 @@
+﻿#include "SVZoneManagerSubsystem.h"
+
+#include "Dom/JsonObject.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/GameStateBase.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMemory.h"
+#include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
+#include "UObject/UObjectGlobals.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "SVGameData.h"
+#include "SVNoiseSubsystem.h"
+#include "SVRegionInfo.h"
+#include "SVSeed.h"
+#include "SVZoneActor.h"
+#include "SVZoneGenerator.h"
+#include "SolarVoidWorldLog.h"
+
+namespace
+{
+	constexpr double CmPerM = 100.0;
+
+	const TCHAR* DeadName(EDeadZone Dead)
+	{
+		return Dead == EDeadZone::Grey ? TEXT("grey") : Dead == EDeadZone::Black ? TEXT("black") : TEXT("none");
+	}
+
+	USVZoneManagerSubsystem* ManagerFor(UWorld* World, FOutputDevice& Ar)
+	{
+		USVZoneManagerSubsystem* Manager = World ? World->GetSubsystem<USVZoneManagerSubsystem>() : nullptr;
+		if (!Manager || !Manager->IsServerRunning())
+		{
+			Ar.Log(TEXT("No zone server is running in this world (run on the server, or use 'SVAdmin <command>' from a client)."));
+			return nullptr;
+		}
+		return Manager;
+	}
+
+	bool ParseCoord(const TArray<FString>& Args, int32 First, FZoneCoord& Out)
+	{
+		if (Args.Num() < First + 2)
+		{
+			return false;
+		}
+		Out = FZoneCoord(FCString::Atoi(*Args[First]), FCString::Atoi(*Args[First + 1]));
+		return true;
+	}
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdInfo(
+		TEXT("sv.Zone.Info"), TEXT("sv.Zone.Info [x y]: zone state, timers and generation details (all zones without arguments)."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			if (USVZoneManagerSubsystem* M = ManagerFor(World, Ar))
+			{
+				FZoneCoord Coord;
+				Ar.Log(ParseCoord(Args, 0, Coord) ? M->DebugInfo(Coord) : M->DebugList());
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdSetCollapseIn(
+		TEXT("sv.Zone.SetCollapseIn"), TEXT("sv.Zone.SetCollapseIn x y seconds: move the zone's collapse to this many real seconds from now."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FZoneCoord Coord;
+			if (USVZoneManagerSubsystem* M = ManagerFor(World, Ar))
+			{
+				Ar.Log(ParseCoord(Args, 0, Coord) && Args.Num() >= 3 ? M->DebugSetCollapseIn(Coord, FCString::Atod(*Args[2])) : FString(TEXT("usage: sv.Zone.SetCollapseIn x y seconds")));
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdCollapse(
+		TEXT("sv.Zone.Collapse"), TEXT("sv.Zone.Collapse x y: collapse the zone now."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FZoneCoord Coord;
+			if (USVZoneManagerSubsystem* M = ManagerFor(World, Ar))
+			{
+				Ar.Log(ParseCoord(Args, 0, Coord) ? M->DebugSetCollapseIn(Coord, 0.0) : FString(TEXT("usage: sv.Zone.Collapse x y")));
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdForceDead(
+		TEXT("sv.Zone.ForceDead"), TEXT("sv.Zone.ForceDead x y grey|black: collapse the zone now and rebuild it as that dead zone."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FZoneCoord Coord;
+			if (USVZoneManagerSubsystem* M = ManagerFor(World, Ar))
+			{
+				if (!ParseCoord(Args, 0, Coord) || Args.Num() < 3)
+				{
+					Ar.Log(TEXT("usage: sv.Zone.ForceDead x y grey|black"));
+					return;
+				}
+				Ar.Log(M->DebugForceDead(Coord, Args[2].Equals(TEXT("black"), ESearchCase::IgnoreCase) ? EDeadZone::Black : EDeadZone::Grey));
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdForceFail(
+		TEXT("sv.Zone.ForceFail"), TEXT("sv.Zone.ForceFail x y ground|buildings: collapse now; every generation attempt of the rebuild fails at that stage."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FZoneCoord Coord;
+			if (USVZoneManagerSubsystem* M = ManagerFor(World, Ar))
+			{
+				if (!ParseCoord(Args, 0, Coord) || Args.Num() < 3)
+				{
+					Ar.Log(TEXT("usage: sv.Zone.ForceFail x y ground|buildings"));
+					return;
+				}
+				Ar.Log(M->DebugForceFail(Coord, Args[2].Equals(TEXT("ground"), ESearchCase::IgnoreCase) ? ESVForceFail::Ground : ESVForceFail::Buildings));
+			}
+		}));
+}
+
+bool USVZoneManagerSubsystem::ShouldCreateSubsystem(UObject* Outer) const
+{
+	const UWorld* World = Cast<UWorld>(Outer);
+	return World && World->IsGameWorld() && Super::ShouldCreateSubsystem(Outer);
+}
+
+bool USVZoneManagerSubsystem::IsZoneWorld(const UWorld* World)
+{
+	if (!World || !FSVGameData::IsGlobalValid())
+	{
+		return false;
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("SVZones")))
+	{
+		return true;
+	}
+	const FString MapPath = FSVGameData::Get().Region.MapPath;
+	FString Package = World->GetOutermost()->GetName();
+	Package = UWorld::RemovePIEPrefix(Package);
+	return !MapPath.IsEmpty() && (Package == MapPath || Package.EndsWith(FPaths::GetBaseFilename(MapPath)));
+}
+
+TStatId USVZoneManagerSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(USVZoneManagerSubsystem, STATGROUP_Tickables);
+}
+
+void USVZoneManagerSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (FSVGameData::IsGlobalValid())
+	{
+		Grid = FSVZoneGrid::FromSettings(FSVGameData::Get().Server);
+	}
+	if (IsZoneWorld(&InWorld))
+	{
+		PreGCHandle = FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddUObject(this, &USVZoneManagerSubsystem::OnPreGC);
+		PostGCHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddUObject(this, &USVZoneManagerSubsystem::OnPostGC);
+		if (InWorld.GetNetMode() == NM_Client)
+		{
+			bClientStats = true;
+		}
+		else
+		{
+			StartServer(InWorld);
+		}
+	}
+}
+
+void USVZoneManagerSubsystem::OnPreGC()
+{
+	GCStartedAt = FPlatformTime::Seconds();
+}
+
+void USVZoneManagerSubsystem::OnPostGC()
+{
+	LastGCMs = (FPlatformTime::Seconds() - GCStartedAt) * 1000.0;
+	LastGCFrame = GFrameCounter;
+	for (FSVZoneStats* S : { &Stats, &MinuteStats })
+	{
+		S->LongestGCMs = FMath::Max(S->LongestGCMs, LastGCMs);
+	}
+}
+
+bool USVZoneManagerSubsystem::CanDoSwapWork() const
+{
+	return LastSwapFrame != GFrameCounter || SwapWorkMs < FSVGameData::Get().Zones.Generation.SwapFrameBudgetMs;
+}
+
+void USVZoneManagerSubsystem::OnZoneContentBuilt(const ASVZoneActor& Actor)
+{
+	if (!bServerRunning)
+	{
+		ClientBuilds += 1;
+		return;
+	}
+	for (FSVZoneStats* S : { &Stats, &MinuteStats })
+	{
+		S->LongestBuildMs = FMath::Max(S->LongestBuildMs, Actor.GetLastLongestStepMs());
+	}
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone content ready %s: game thread %.1f ms in steps, longest step %.1f ms"),
+		*Actor.GetPublicState().Coord.ToString(), Actor.GetLastBuildMs(), Actor.GetLastLongestStepMs());
+}
+
+void USVZoneManagerSubsystem::MarkSwapFrame(double WorkMs)
+{
+	if (LastSwapFrame != GFrameCounter)
+	{
+		SwapItems = 0;
+		SwapWorkMs = 0.0;
+	}
+	SwapItems += 1;
+	SwapWorkMs += WorkMs;
+	LastSwapFrame = GFrameCounter;
+}
+
+void USVZoneManagerSubsystem::Deinitialize()
+{
+	FCoreUObjectDelegates::GetPreGarbageCollectDelegate().Remove(PreGCHandle);
+	FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGCHandle);
+	for (FPendingBuild& Build : Pending)
+	{
+		Build.Task.Wait();
+	}
+	Pending.Reset();
+	if (bServerRunning)
+	{
+		SaveState();
+		bServerRunning = false;
+	}
+	Super::Deinitialize();
+}
+
+double USVZoneManagerSubsystem::ServerTimeNow() const
+{
+	const UWorld* World = GetWorld();
+	const AGameStateBase* GameState = World ? World->GetGameState() : nullptr;
+	return GameState ? GameState->GetServerWorldTimeSeconds() : (World ? World->GetTimeSeconds() : 0.0);
+}
+
+void USVZoneManagerSubsystem::StartServer(UWorld& World)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	FString Override;
+	SavePath = FParse::Value(FCommandLine::Get(), TEXT("SVZoneSave="), Override) ? Override : FPaths::ProjectSavedDir() / TEXT("SolarVoid/zones.json");
+
+	TMap<FZoneCoord, FSVZoneRuntimeState> Saved;
+	if (!FParse::Param(FCommandLine::Get(), TEXT("SVZoneFresh")))
+	{
+		LoadState(Saved);
+	}
+	if (SecretSeed == 0)
+	{
+		// Server-only secret for loot and spawns; never sent to clients (GAME_SPEC 10).
+		SecretSeed = (uint64(FMath::Rand32()) << 32) ^ uint64(FMath::Rand32()) ^ uint64(FDateTime::UtcNow().GetTicks());
+	}
+	Lifecycle.Init(Data, Saved);
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	RegionInfo = World.SpawnActor<ASVRegionInfo>(ASVRegionInfo::StaticClass(), FTransform::Identity, Params);
+	const double CycleSeconds = Data.Server.DayCycleMinutes * 60.0 / Data.Server.TimeScale;
+	const double DayFraction = Data.Server.DayMinutes / FMath::Max(Data.Server.DayCycleMinutes, 1e-6);
+	RegionInfo->ServerSetClock(SolarVoid::DayClock::Phase(Now(), CycleSeconds), CycleSeconds, DayFraction);
+
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+	{
+		ASVZoneActor* Actor = World.SpawnActor<ASVZoneActor>(ASVZoneActor::StaticClass(), FTransform(Grid.ZoneOrigin(Pair.Key)), Params);
+		Actors.Add(Pair.Key, Actor);
+	}
+	bServerRunning = true;
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SolarVoid zones starting: region %s, %d zones, time scale %.1f, save %s"),
+		*Data.Region.Name.ToString(), Lifecycle.GetZones().Num(), Data.Server.TimeScale, *SavePath);
+
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+	{
+		const FSVZoneRuntimeState& Zone = Pair.Value;
+		if (Zone.State == EZoneState::Rebuilding)
+		{
+			StartGeneration(Pair.Key, false);
+		}
+		else if (SolarVoid::ZoneClock::IsActive(Zone.State))
+		{
+			// Rebuild the saved generation exactly; timers carry on from the save.
+			StartGeneration(Pair.Key, true);
+		}
+		else
+		{
+			SyncActor(Pair.Key);
+		}
+	}
+}
+
+void USVZoneManagerSubsystem::StartGeneration(const FZoneCoord& Coord, bool bReplay)
+{
+	const FSVZoneRuntimeState* Zone = Lifecycle.Find(Coord);
+	if (!Zone)
+	{
+		return;
+	}
+	FSVGenRequest Request;
+	Request.WorldSeed = FSVGameData::Get().Server.WorldSeed;
+	Request.Coord = Coord;
+	Request.Generation = Zone->Generation;
+	Request.ProfileType = Zone->ProfileType;
+	Request.SecretSeed = SecretSeed;
+	Request.bServerContent = true;
+	if (bReplay)
+	{
+		Request.ReplayDead = Zone->DeadZone;
+		Request.ReplayAttempt = Zone->DeadZone == EDeadZone::None ? Zone->Attempt : INDEX_NONE;
+	}
+	else
+	{
+		Request.ForceFail = Zone->ForceFail;
+		Request.ForceDead = Zone->ForceDead;
+	}
+	FPendingBuild& Build = Pending.AddDefaulted_GetRef();
+	Build.Coord = Coord;
+	Build.Generation = Zone->Generation;
+	Build.bReplay = bReplay;
+	Build.StartedAt = FPlatformTime::Seconds();
+	Build.Task = UE::Tasks::Launch(TEXT("SVZoneGenerate"), [Request]() -> TSharedPtr<FSVZoneLayout>
+	{
+		return MakeShared<FSVZoneLayout>(FSVZoneGenerator::Generate(FSVGameData::Get(), Request));
+	});
+	if (ASVZoneActor* Actor = FindZoneActor(Coord))
+	{
+		if (!bReplay)
+		{
+			Actor->ServerSetState(EZoneState::Rebuilding, 0.0);
+		}
+	}
+}
+
+void USVZoneManagerSubsystem::FinishBuild(FPendingBuild& Build)
+{
+	TSharedPtr<FSVZoneLayout> Layout = Build.Task.GetResult();
+	FSVZoneRuntimeState* Zone = Lifecycle.Find(Build.Coord);
+	ASVZoneActor* Actor = FindZoneActor(Build.Coord);
+	if (!Layout.IsValid() || !Zone || !Actor || Zone->Generation != Build.Generation)
+	{
+		return;
+	}
+	const double WallMs = (FPlatformTime::Seconds() - Build.StartedAt) * 1000.0;
+	if (!Build.bReplay)
+	{
+		Lifecycle.FinishRebuild(Build.Coord, Layout->Attempt, Layout->DeadZone, Now());
+	}
+	Zone->GeneratorVersion = Layout->GeneratorVersion;
+
+	FSVZonePublicState State;
+	State.Coord = Build.Coord;
+	State.ProfileType = Zone->ProfileType;
+	State.WorldSeed = int64(FSVGameData::Get().Server.WorldSeed);
+	State.Generation = Zone->Generation;
+	State.GeneratorVersion = Layout->GeneratorVersion;
+	State.Attempt = Layout->Attempt;
+	State.DeadZone = Layout->DeadZone;
+	State.State = Zone->State;
+	// A restored zone keeps an old collapse animation finished; a new one starts it now.
+	State.BuiltAtServerTime = Build.bReplay ? ServerTimeNow() - 3600.0 : ServerTimeNow();
+	Actor->ServerApplyLayout(Layout, State);
+	SyncActor(Build.Coord);
+
+	Stats.Builds += 1;
+	Stats.DeadZones += Layout->DeadZone != EDeadZone::None ? 1 : 0;
+	for (FSVZoneStats* S : { &Stats, &MinuteStats })
+	{
+		S->LongestGenerationMs = FMath::Max(S->LongestGenerationMs, Layout->GenerationMs);
+	}
+
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone built %s %s gen %d attempt %d dead %s hash %016llx: generate %.1f ms (wall %.1f ms), %d buildings, %d rubble, %d loot, %d spawns%s"),
+		*Build.Coord.ToString(), *Zone->ProfileType.ToString(), Zone->Generation, Layout->Attempt, DeadName(Layout->DeadZone), Layout->VisualHash,
+		Layout->GenerationMs, WallMs, Layout->Buildings.Num(), Layout->Rubble.Num(), Layout->LootContainers.Num(), Layout->SpawnPoints.Num(),
+		Build.bReplay ? TEXT(" (restored)") : TEXT(""));
+	for (const FString& Failure : Layout->AttemptFailures)
+	{
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone %s gen %d %s"), *Build.Coord.ToString(), Zone->Generation, *Failure);
+	}
+	if (Layout->DeadZone != EDeadZone::None && !Build.bReplay)
+	{
+		UE_LOG(LogSolarVoidWorld, Warning, TEXT("SVZone %s gen %d became a %s zone"), *Build.Coord.ToString(), Zone->Generation, DeadName(Layout->DeadZone));
+	}
+
+	// Cut buildings collapse as the zone appears, and that is loud.
+	if (!Build.bReplay && !Layout->Rubble.IsEmpty())
+	{
+		if (USVNoiseSubsystem* Noise = GetWorld()->GetSubsystem<USVNoiseSubsystem>())
+		{
+			TSet<int32> Done;
+			for (const FSVRubblePiece& Piece : Layout->Rubble)
+			{
+				if (!Done.Contains(Piece.Building))
+				{
+					Done.Add(Piece.Building);
+					Noise->ReportNoise(Actor->GetActorLocation() + Piece.StartCenter * CmPerM, FSVGameData::Get().Zones.Generation.CollapseNoiseRadiusM * CmPerM, TEXT("building_collapse"));
+				}
+			}
+		}
+	}
+	SaveState();
+	OnZoneRebuilt.Broadcast(Build.Coord);
+}
+
+void USVZoneManagerSubsystem::SyncActor(const FZoneCoord& Coord)
+{
+	ASVZoneActor* Actor = FindZoneActor(Coord);
+	const FSVZoneRuntimeState* Zone = Lifecycle.Find(Coord);
+	if (!Actor || !Zone)
+	{
+		return;
+	}
+	double CollapseAt = 0.0;
+	if (Zone->State == EZoneState::Fade)
+	{
+		const double Wanted = ServerTimeNow() + (Zone->CollapseUtc - Now()).GetTotalSeconds();
+		const double* Sent = SentCollapseTime.Find(Coord);
+		CollapseAt = (Sent && FMath::Abs(*Sent - Wanted) < 0.5) ? *Sent : Wanted;
+		SentCollapseTime.Add(Coord, CollapseAt);
+	}
+	else
+	{
+		SentCollapseTime.Remove(Coord);
+	}
+	// Rebuilding with no task yet is shown as Void until the new world is ready.
+	Actor->ServerSetState(Zone->State, CollapseAt);
+}
+
+void USVZoneManagerSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	// DeltaTime is the length of the previous frame: charge it to what that frame did.
+	const double FrameMs = DeltaTime * 1000.0;
+	const uint64 PreviousFrame = GFrameCounter - 1;
+	const bool bSwapFrame = LastSwapFrame == PreviousFrame;
+	const bool bGCFrame = LastGCFrame == PreviousFrame;
+	PrevSwapItems = bSwapFrame ? SwapItems : 0;
+	PrevSwapWorkMs = bSwapFrame ? SwapWorkMs : 0.0;
+	for (FSVZoneStats* S : { &Stats, &MinuteStats })
+	{
+		S->LongestFrameMs = FMath::Max(S->LongestFrameMs, FrameMs);
+		if (bSwapFrame)
+		{
+			S->LongestSwapFrameMs = FMath::Max(S->LongestSwapFrameMs, FrameMs);
+			if (!bGCFrame)
+			{
+				S->LongestSwapFrameNoGCMs = FMath::Max(S->LongestSwapFrameNoGCMs, FrameMs);
+			}
+		}
+	}
+	if (FrameMs > 50.0 && (bSwapFrame || bGCFrame))
+	{
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVHitch frame %.1f ms: zone swap %s (%d items, %.1f ms timed), garbage collection %s"),
+			FrameMs, bSwapFrame ? TEXT("yes") : TEXT("no"), PrevSwapItems, PrevSwapWorkMs, bGCFrame ? *FString::Printf(TEXT("%.1f ms"), LastGCMs) : TEXT("no"));
+	}
+
+	if (!bServerRunning)
+	{
+		const double Wall = FPlatformTime::Seconds();
+		if (Wall >= NextStatsAt)
+		{
+			if (NextStatsAt > 0.0)
+			{
+				UE_LOG(LogSolarVoidWorld, Log, TEXT("SVClientSoak zone_builds=%d longest_frame_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f"),
+					ClientBuilds, MinuteStats.LongestFrameMs, MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs);
+				MinuteStats = FSVZoneStats();
+			}
+			NextStatsAt = Wall + 60.0;
+		}
+		return;
+	}
+
+	for (int32 K = Pending.Num() - 1; K >= 0; --K)
+	{
+		if (Pending[K].Task.IsCompleted())
+		{
+			FPendingBuild Build = MoveTemp(Pending[K]);
+			Pending.RemoveAt(K);
+			const double FinishStart = FPlatformTime::Seconds();
+			FinishBuild(Build);
+			MarkSwapFrame((FPlatformTime::Seconds() - FinishStart) * 1000.0);
+		}
+	}
+	if (bAnyFirstBuildPending)
+	{
+		bAnyFirstBuildPending = false;
+		for (const TPair<FZoneCoord, TWeakObjectPtr<ASVZoneActor>>& Pair : Actors)
+		{
+			bAnyFirstBuildPending |= !Pair.Value.IsValid() || !Pair.Value->HasWorld();
+		}
+		bAnyFirstBuildPending &= !Pending.IsEmpty();
+		if (!bAnyFirstBuildPending)
+		{
+			UE_LOG(LogSolarVoidWorld, Log, TEXT("SolarVoid zones ready: %d zones built"), Stats.Builds);
+		}
+	}
+
+	const FSVLifecycleEvents Events = Lifecycle.Step(Now());
+	for (const FZoneCoord& Coord : Events.FadeStarted)
+	{
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone %s entered Fade (%.1f s left)"), *Coord.ToString(), Lifecycle.FadeSecondsLeft(Coord, Now()));
+	}
+	for (const FZoneCoord& Coord : Events.Collapsed)
+	{
+		Stats.Collapses += 1;
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone %s collapsed (gen %d)"), *Coord.ToString(), Lifecycle.Find(Coord)->Generation);
+		const double CollapseStart = FPlatformTime::Seconds();
+		SyncActor(Coord);
+		OnZoneCollapsed.Broadcast(Coord);
+		MarkSwapFrame((FPlatformTime::Seconds() - CollapseStart) * 1000.0);
+	}
+	for (const FZoneCoord& Coord : Events.RebuildStarted)
+	{
+		StartGeneration(Coord, false);
+	}
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+	{
+		if (Pair.Value.State != EZoneState::Rebuilding)
+		{
+			SyncActor(Pair.Key);
+		}
+	}
+	if (!Events.Collapsed.IsEmpty() || !Events.RebuildStarted.IsEmpty())
+	{
+		SaveState();
+	}
+
+	const double Wall = FPlatformTime::Seconds();
+	if (Wall >= NextSaveAt)
+	{
+		NextSaveAt = Wall + 30.0;
+		SaveState();
+	}
+	if (Wall >= NextStatsAt)
+	{
+		if (NextStatsAt > 0.0)
+		{
+			LogStats();
+		}
+		NextStatsAt = Wall + 60.0;
+	}
+}
+
+void USVZoneManagerSubsystem::LogStats()
+{
+	const FPlatformMemoryStats Memory = FPlatformMemory::GetStats();
+	int32 Active = 0;
+	int32 Dead = 0;
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+	{
+		Active += SolarVoid::ZoneClock::IsActive(Pair.Value.State) ? 1 : 0;
+		Dead += Pair.Value.DeadZone != EDeadZone::None ? 1 : 0;
+	}
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVSoak mem_mb=%.1f builds=%d collapses=%d active=%d dead=%d longest_frame_ms=%.1f longest_generation_ms=%.1f longest_build_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f"),
+		Memory.UsedPhysical / (1024.0 * 1024.0), Stats.Builds, Stats.Collapses, Active, Dead,
+		MinuteStats.LongestFrameMs, MinuteStats.LongestGenerationMs, MinuteStats.LongestBuildMs,
+		MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs);
+	MinuteStats = FSVZoneStats();
+}
+
+ASVZoneActor* USVZoneManagerSubsystem::FindZoneActor(const FZoneCoord& Coord) const
+{
+	if (const TWeakObjectPtr<ASVZoneActor>* Found = Actors.Find(Coord))
+	{
+		return Found->Get();
+	}
+	// Clients find the replicated actors by coordinate.
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ASVZoneActor> It(World); It; ++It)
+		{
+			if (It->GetPublicState().Coord == Coord && It->GetPublicState().Generation > 0)
+			{
+				return *It;
+			}
+		}
+	}
+	return nullptr;
+}
+
+const FSVZoneRuntimeState* USVZoneManagerSubsystem::GetZoneState(const FZoneCoord& Coord) const
+{
+	return bServerRunning ? Lifecycle.Find(Coord) : nullptr;
+}
+
+bool USVZoneManagerSubsystem::IsWaitingForFirstBuild() const
+{
+	return bServerRunning && bAnyFirstBuildPending;
+}
+
+bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation) const
+{
+	if (!bServerRunning)
+	{
+		return false;
+	}
+	// Test option: -SVSpawnZone=x,y puts every player near that zone's centre (keeps test players in sight of each other).
+	FString SpawnZone;
+	FString XS, YS;
+	if (FParse::Value(FCommandLine::Get(), TEXT("SVSpawnZone="), SpawnZone, false) && SpawnZone.Split(TEXT(","), &XS, &YS))
+	{
+		const FZoneCoord Forced(FCString::Atoi(*XS), FCString::Atoi(*YS));
+		const ASVZoneActor* Actor = FindZoneActor(Forced);
+		const FSVZoneRuntimeState* ForcedState = Lifecycle.Find(Forced);
+		const bool bUsable = Actor && Actor->HasWorld() && ForcedState && ForcedState->State != EZoneState::Fade && ForcedState->DeadZone == EDeadZone::None;
+		const TSharedPtr<const FSVZoneLayout> Layout = bUsable ? Actor->GetLayout() : nullptr;
+		if (!Layout.IsValid() && ForcedState && ForcedState->Generation <= 1 && ForcedState->State == EZoneState::Rebuilding)
+		{
+			return false; // first build still running: wait for it
+		}
+		if (Layout.IsValid())
+		{
+			return SpawnNearCentre(*Actor, *Layout, OutLocation);
+		}
+		// The forced zone has collapsed or is fading: spawn normally (GAME_SPEC 6.4).
+	}
+	// Prefer Fresh living zones (GAME_SPEC 6.4); fall back to any living zone with a world.
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		TArray<const ASVZoneActor*> Candidates;
+		for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+		{
+			const ASVZoneActor* Actor = FindZoneActor(Pair.Key);
+			const bool bState = Pass == 0 ? Pair.Value.State == EZoneState::Fresh : SolarVoid::ZoneClock::IsActive(Pair.Value.State) && Pair.Value.State != EZoneState::Fade;
+			if (Actor && Actor->HasWorld() && bState && Pair.Value.DeadZone == EDeadZone::None)
+			{
+				Candidates.Add(Actor);
+			}
+		}
+		while (!Candidates.IsEmpty())
+		{
+			const int32 Pick = FMath::RandRange(0, Candidates.Num() - 1);
+			const TSharedPtr<const FSVZoneLayout> Layout = Candidates[Pick]->GetLayout();
+			for (int32 Try = 0; Try < 200 && Layout.IsValid(); ++Try)
+			{
+				const int32 Idx = FMath::RandRange(0, Layout->N * Layout->N - 1);
+				const int32 I = Idx % Layout->N;
+				const int32 J = Idx / Layout->N;
+				// Away from the zone edges so a new player starts inside, on open reachable ground.
+				if (I < 4 || J < 4 || I > Layout->N - 5 || J > Layout->N - 5 || !Layout->Reachable.IsValidIndex(Idx) || !Layout->Reachable[Idx] || Layout->IsWater(I, J))
+				{
+					continue;
+				}
+				OutLocation = Candidates[Pick]->GetActorLocation() + FVector(I * Layout->CellM, J * Layout->CellM, Layout->HeightAtVertex(I, J)) * CmPerM;
+				return true;
+			}
+			Candidates.RemoveAtSwap(Pick);
+		}
+	}
+	return false;
+}
+
+bool USVZoneManagerSubsystem::SpawnNearCentre(const ASVZoneActor& Actor, const FSVZoneLayout& Layout, FVector& OutLocation) const
+{
+	const int32 Mid = Layout.N / 2;
+	// Start a few metres out from the centre so players do not appear inside each other.
+	for (int32 Ring = 3; Ring < Mid; ++Ring)
+	{
+		for (int32 Try = 0; Try < 8; ++Try)
+		{
+			const int32 I = Mid + FMath::RandRange(-Ring, Ring);
+			const int32 J = Mid + FMath::RandRange(-Ring, Ring);
+			const int32 Idx = I + J * Layout.N;
+			if (Layout.Reachable.IsValidIndex(Idx) && Layout.Reachable[Idx] && !Layout.IsWater(I, J))
+			{
+				const FVector Candidate = Actor.GetActorLocation() + FVector(I * Layout.CellM, J * Layout.CellM, Layout.HeightAtVertex(I, J)) * CmPerM;
+				// Never on top of someone already standing there.
+				bool bFree = true;
+				for (TActorIterator<APawn> It(GetWorld()); It && bFree; ++It)
+				{
+					bFree = FVector::Dist2D(It->GetActorLocation(), Candidate) > Layout.CellM * 1.5 * CmPerM;
+				}
+				if (bFree)
+				{
+					OutLocation = Candidate;
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+FString USVZoneManagerSubsystem::DebugInfo(const FZoneCoord& Coord) const
+{
+	const FSVZoneRuntimeState* Zone = Lifecycle.Find(Coord);
+	if (!Zone)
+	{
+		return FString::Printf(TEXT("No zone %s in this region"), *Coord.ToString());
+	}
+	const FDateTime T = Now();
+	const FSVZoneTiming Timing = Lifecycle.TimingFor(Coord);
+	const ASVZoneActor* Actor = FindZoneActor(Coord);
+	const TSharedPtr<const FSVZoneLayout> Layout = Actor ? Actor->GetLayout() : nullptr;
+	FString Out = FString::Printf(TEXT("Zone %s %s: %s, gen %d, attempt %d, dead %s, age %.0f%%"),
+		*Coord.ToString(), *Zone->ProfileType.ToString(), SolarVoid::ZoneClock::StateName(Zone->State), Zone->Generation, Zone->Attempt,
+		DeadName(Zone->DeadZone), SolarVoid::ZoneClock::AgeFraction(*Zone, Timing, T) * 100.0);
+	if (!Zone->bPermanent)
+	{
+		Out += FString::Printf(TEXT(", collapse in %.1f s, rebuild in %.1f s (lifetime %.1f s, fade %.1f s, void %.1f s)"),
+			(Zone->CollapseUtc - T).GetTotalSeconds(), (Zone->RebuildUtc - T).GetTotalSeconds(), Timing.LifetimeSeconds, Timing.FadeSeconds, Timing.VoidSeconds);
+	}
+	if (Layout.IsValid())
+	{
+		Out += FString::Printf(TEXT(", hash %016llx, %d buildings, %d rubble, %d props, %d loot, %d spawns, %.1f ms"),
+			Layout->VisualHash, Layout->Buildings.Num(), Layout->Rubble.Num(), Layout->Props.Num(), Layout->LootContainers.Num(), Layout->SpawnPoints.Num(), Layout->GenerationMs);
+	}
+	return Out;
+}
+
+FString USVZoneManagerSubsystem::DebugList() const
+{
+	FString Out;
+	for (const FZoneCoord& Coord : FSVGameData::Get().Region.Coords())
+	{
+		Out += DebugInfo(Coord) + TEXT("\n");
+	}
+	return Out;
+}
+
+FString USVZoneManagerSubsystem::DebugSetCollapseIn(const FZoneCoord& Coord, double Seconds)
+{
+	if (!Lifecycle.SetCollapseIn(Coord, Seconds, Now()))
+	{
+		return FString::Printf(TEXT("Zone %s cannot collapse now (missing, permanent, or without a world)"), *Coord.ToString());
+	}
+	SaveState();
+	return FString::Printf(TEXT("Zone %s collapses in %.1f s"), *Coord.ToString(), Seconds);
+}
+
+FString USVZoneManagerSubsystem::DebugForceDead(const FZoneCoord& Coord, EDeadZone Kind)
+{
+	if (FSVZoneRuntimeState* Zone = Lifecycle.Find(Coord))
+	{
+		Zone->ForceDead = Kind;
+	}
+	return DebugSetCollapseIn(Coord, 0.0) + FString::Printf(TEXT("; it will rebuild as a %s zone"), DeadName(Kind));
+}
+
+FString USVZoneManagerSubsystem::DebugForceFail(const FZoneCoord& Coord, ESVForceFail Stage)
+{
+	if (FSVZoneRuntimeState* Zone = Lifecycle.Find(Coord))
+	{
+		Zone->ForceFail = Stage;
+	}
+	return DebugSetCollapseIn(Coord, 0.0) + (Stage == ESVForceFail::Ground ? TEXT("; every attempt will fail on the ground") : TEXT("; every attempt will fail on buildings"));
+}
+
+void USVZoneManagerSubsystem::LoadState(TMap<FZoneCoord, FSVZoneRuntimeState>& OutZones)
+{
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *SavePath))
+	{
+		return;
+	}
+	TSharedPtr<FJsonObject> Root;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+	{
+		UE_LOG(LogSolarVoidWorld, Warning, TEXT("Zone save %s is not valid JSON; starting fresh"), *SavePath);
+		return;
+	}
+	if (Root->GetStringField(TEXT("world_seed")) != FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed))
+	{
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("Zone save %s is for another world seed; starting fresh"), *SavePath);
+		return;
+	}
+	SecretSeed = FCString::Strtoui64(*Root->GetStringField(TEXT("secret_seed")), nullptr, 10);
+	const TArray<TSharedPtr<FJsonValue>>* Zones = nullptr;
+	if (!Root->TryGetArrayField(TEXT("zones"), Zones))
+	{
+		return;
+	}
+	auto Ticks = [](const TSharedPtr<FJsonObject>& Obj, const TCHAR* Key) { return FDateTime(FCString::Strtoi64(*Obj->GetStringField(Key), nullptr, 10)); };
+	for (const TSharedPtr<FJsonValue>& Value : *Zones)
+	{
+		const TSharedPtr<FJsonObject> Obj = Value->AsObject();
+		if (!Obj.IsValid())
+		{
+			continue;
+		}
+		FSVZoneRuntimeState Zone;
+		Zone.Coord = FZoneCoord(Obj->GetIntegerField(TEXT("x")), Obj->GetIntegerField(TEXT("y")));
+		Zone.ProfileType = FName(*Obj->GetStringField(TEXT("profile")));
+		Zone.Generation = Obj->GetIntegerField(TEXT("generation"));
+		Zone.Attempt = Obj->GetIntegerField(TEXT("attempt"));
+		Zone.GeneratorVersion = Obj->GetIntegerField(TEXT("generator_version"));
+		Zone.DeadZone = EDeadZone(Obj->GetIntegerField(TEXT("dead")));
+		Zone.State = EZoneState(Obj->GetIntegerField(TEXT("state")));
+		Zone.CreatedUtc = Ticks(Obj, TEXT("created_ticks"));
+		Zone.CollapseUtc = Ticks(Obj, TEXT("collapse_ticks"));
+		Zone.RebuildUtc = Ticks(Obj, TEXT("rebuild_ticks"));
+		if (Zone.GeneratorVersion != FSVZoneGenerator::Version && SolarVoid::ZoneClock::IsActive(Zone.State))
+		{
+			// The saved layout cannot be rebuilt exactly with a different generator: start the next generation.
+			Zone.State = EZoneState::Rebuilding;
+			Zone.Generation += 1;
+		}
+		OutZones.Add(Zone.Coord, Zone);
+	}
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("Loaded %d zone states from %s"), OutZones.Num(), *SavePath);
+}
+
+void USVZoneManagerSubsystem::SaveState() const
+{
+	if (SavePath.IsEmpty())
+	{
+		return;
+	}
+	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetNumberField(TEXT("version"), 1);
+	Root->SetStringField(TEXT("notes"), TEXT("Zone states written by the server (GAME_SPEC 11.2). Times are UTC ticks. Delete to reset the region."));
+	Root->SetStringField(TEXT("world_seed"), FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed));
+	Root->SetStringField(TEXT("secret_seed"), FString::Printf(TEXT("%llu"), SecretSeed));
+	TArray<TSharedPtr<FJsonValue>> Zones;
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
+	{
+		const FSVZoneRuntimeState& Zone = Pair.Value;
+		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetNumberField(TEXT("x"), Zone.Coord.X);
+		Obj->SetNumberField(TEXT("y"), Zone.Coord.Y);
+		Obj->SetStringField(TEXT("profile"), Zone.ProfileType.ToString());
+		Obj->SetNumberField(TEXT("generation"), Zone.Generation);
+		Obj->SetNumberField(TEXT("attempt"), Zone.Attempt);
+		Obj->SetNumberField(TEXT("generator_version"), Zone.GeneratorVersion);
+		Obj->SetNumberField(TEXT("dead"), int32(Zone.DeadZone));
+		Obj->SetNumberField(TEXT("state"), int32(Zone.State));
+		Obj->SetStringField(TEXT("state_name"), SolarVoid::ZoneClock::StateName(Zone.State));
+		Obj->SetStringField(TEXT("created_ticks"), FString::Printf(TEXT("%lld"), Zone.CreatedUtc.GetTicks()));
+		Obj->SetStringField(TEXT("collapse_ticks"), FString::Printf(TEXT("%lld"), Zone.CollapseUtc.GetTicks()));
+		Obj->SetStringField(TEXT("rebuild_ticks"), FString::Printf(TEXT("%lld"), Zone.RebuildUtc.GetTicks()));
+		Zones.Add(MakeShared<FJsonValueObject>(Obj));
+	}
+	Root->SetArrayField(TEXT("zones"), Zones);
+	FString Text;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
+	FJsonSerializer::Serialize(Root, Writer);
+	FFileHelper::SaveStringToFile(Text, *SavePath);
+}

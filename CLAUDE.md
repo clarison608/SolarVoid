@@ -1,10 +1,10 @@
-# Solar Void
+﻿# Solar Void
 
 Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) is the source of truth** for design and build order: read it before working, build one milestone (section 14) at a time, propose a plan first, finish with the milestone's acceptance tests.
 
 - Repo root: `D:\SolarVoid` (GitHub: clarison608/SolarVoid). Unreal project: `SolarVoid/SolarVoid.uproject`.
 - Engine: UE 5.8.4 launcher build at `D:\Epic Games\UE_5.8` (override with env `UE_ROOT`). Check engine APIs against its source in `Engine/Source`, not memory.
-- Milestone status: **M0 (project setup) done** 2026-12-29. Next: M1 world prototype.
+- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** built 2026-12-29 (see the acceptance report in the M1 commit). Next: M2 Echoes. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
 
 ## Commands (PowerShell, from `SolarVoid/`)
 
@@ -12,24 +12,28 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 |---|---|---|
 | Build | `Scripts\Build.ps1` | Builds `SolarVoidEditor Win64 Development`. **Close the editor first.** |
 | Tests | `Scripts\RunTests.ps1 [-Filter SolarVoid.Core]` | Headless automation tests; prints pass/fail per test. Report in `Saved/Logs/Scripts/TestReport`. |
-| Net test | `Scripts\RunNetTest.ps1 [-Rendered]` | Dedicated server + 2 clients; each must see the other move. `-Rendered` shows windows and saves a screenshot per client. |
-| Server | `Scripts\RunServer.ps1` | Dedicated server on `Data/server.json` port (7777). |
+| Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move and rebuild all 25 zones with the server's layout hash. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Rendered` shows windows and saves screenshots. |
+| Soak | `Scripts\RunSoak.ps1 [-Minutes 60] [-TimeScale 720]` | Server + 2 idle clients while zones swap; memory per minute in `Soak_Memory.csv`; fails on a crash, a hash mismatch or >10% memory growth. |
+| Server | `Scripts\RunServer.ps1 [-Map ...] [-Extra '-SVZoneFresh']` | Dedicated server on `Data/server.json` port (7777), default map `L_World`. Zone states persist in `Saved/SolarVoid/zones.json` (delete or `-SVZoneFresh` to reset). |
 | Client | `Scripts\RunClient.ps1 -Index 0` / `-Index 1` | Windowed client connecting to 127.0.0.1. |
-| Test map | `Scripts\BuildDevMap.ps1` | Regenerates `/Game/Maps/L_Dev` from `Scripts/BuildDevMap.py`. Editor closed. |
+| Maps | `Scripts\BuildWorldMap.ps1` / `Scripts\BuildDevMap.ps1` | Regenerate `/Game/Maps/L_World` (zone world: light and sky only; zones are generated at runtime) / `L_Dev` (flat M0 map). Editor closed. |
 
 Logs: `SolarVoid/Saved/Logs/Scripts/`.
 
 ## Dedicated server: editor-hosted for now
 
-The launcher engine **cannot build a Server target** (no Server entry in its installed-platform list; UBT error "Server targets are not currently supported from this engine distribution"). Owner decision (2026-12-29): run the server as `UnrealEditor(-Cmd).exe SolarVoid.uproject /Game/Maps/L_Dev -server` (a real headless dedicated server, uncooked). `Source/SolarVoidServer.Target.cs` exists for when the engine is built from source (needed before M4). Keep gameplay code independent of this.
+The launcher engine **cannot build a Server target** (no Server entry in its installed-platform list; UBT error "Server targets are not currently supported from this engine distribution"). Owner decision (2026-12-29): run the server as `UnrealEditor(-Cmd).exe SolarVoid.uproject /Game/Maps/L_World -server` (a real headless dedicated server, uncooked). `Source/SolarVoidServer.Target.cs` exists for when the engine is built from source (needed before M4). Keep gameplay code independent of this.
 
 ## Layout
 
 ```
 SolarVoid/
   Data/*.json        balance data, read at RUNTIME (owner decision) - never hard-code numbers
-  Source/SolarVoidCore       pure rules, seeds, data loader/validator (no Engine module)
+  Source/SolarVoidCore       pure rules, seeds, data loader/validator, zone clock, support graph (no Engine module)
   Source/SolarVoidWorld      zones, generation, borders      (Core)
+                             FSVZoneGenerator (pure, deterministic, any thread) -> FSVZoneLayout (metres)
+                             FSVRegionLifecycle (pure state machine) driven by USVZoneManagerSubsystem (server)
+                             ASVZoneActor (replicated; clients regenerate from seeds), ASVRegionInfo (day/night)
   Source/SolarVoidCreatures  Echoes                          (Core, World)
   Source/SolarVoidPlayer     character, controller, stats    (Core)
   Source/SolarVoidBuild      building, support graph         (Core, World)
@@ -37,6 +41,7 @@ SolarVoid/
   Source/SolarVoidUI         HUD; reads state only           (Core, World, Player)
   Source/SolarVoid           primary module: ASolarVoidGameMode (Net mode + HUD). Keep logic out.
   Scripts/           build/test/run scripts, editor Python
+  Content/Maps/L_World.umap  generated by Scripts/BuildWorldMap.py (default map)
   Content/Maps/L_Dev.umap    generated by Scripts/BuildDevMap.py
 ```
 Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that table.
@@ -52,10 +57,20 @@ Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that 
 - **Originality (GAME_SPEC 2):** no names, terms or lore from existing works.
 - Items marked [ASSUMPTION] in the spec need owner confirmation before the milestone that builds them.
 
+## Zones (M1)
+
+- **Generator determinism:** `FSVZoneGenerator::Generate` must give the same `VisualHash` for the same request on every machine. Use only `FSVRandom` streams; never iterate a `TMap`/`TSet` to make layout choices. **Bump `FSVZoneGenerator::Version` for any change that alters layouts** (saved zones then start a new generation).
+- **Hitch budget:** zone actors build and clear their components as queued steps (`ASVZoneActor::BeginBuild`/`RetireContent`), run within `zones.json` `swap_frame_budget_ms` per frame across all zones. New per-zone game-thread work goes into a step, never one big call. `RunSoak.ps1` reports the longest swap frame; `SVHitch`/`SVSlowStep` log lines show the cause.
+- **Server-only content:** loot and spawn points come from the server's secret seed (`bServerContent`); they must never influence the visible layout or be replicated.
+- **Debug commands** (server console, or `SVAdmin <cmd>` from a client): `sv.Zone.Info [x y]`, `sv.Zone.SetCollapseIn x y s`, `sv.Zone.Collapse x y`, `sv.Zone.ForceDead x y grey|black`, `sv.Zone.ForceFail x y ground|buildings`; client-side `sv.Zone.Labels 1`.
+- **Test options:** `-SVZones` (zones in any map), `-SVZoneFresh`, `-SVZoneSave=<file>`, `-SVSpawnZone=x,y`; net check `-SVNetCheckZones=N`, `-SVNetCheckCollapseAt=s`, `-SVNetCheckExpectRespawn`.
+
 ## Gotchas
 
 - Never pass `-NoShaderCompile` to the headless editor: it crashes on its first frame ("Null assigned to TNotNull").
 - PowerShell 5.1 `Start-Process -ArgumentList` does not quote array items with spaces; quote them yourself (see `RunTests.ps1`).
+- PowerShell 5.1: `.Count` of a single `[pscustomobject]` is `$null`; wrap pipelines in `@(...)` before counting.
+- `FParse::Value` stops at commas unless you pass `bShouldStopOnSeparator = false` (e.g. `-SVSpawnZone=2,2`).
 - `EditorToolset` logs harmless Python `AttributeError` tracebacks in `-server`/`-game` runs.
 - Headless editor runs: ExecCmds separator is a comma; use `QUIT_EDITOR` to exit (plain `quit` only in `-game`).
 - The MCP server (`unreal`, http://127.0.0.1:8000/mcp) runs only while the editor is open (`Config/DefaultEditorPerProjectUserSettings.ini`).

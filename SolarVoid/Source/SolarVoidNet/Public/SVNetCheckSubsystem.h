@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -9,6 +9,9 @@
  * The local character walks in a circle through normal input; the subsystem watches the OTHER players'
  * characters and logs "SVNetCheck RESULT: PASS" once it has seen each expected remote player move.
  * Options: -SVNetCheckRemotes=1 -SVNetCheckSeconds=40 -SVNetCheckMinMoveCm=300 -SVNetCheckShot
+ * -SVNetCheckZones=25 also requires that many zones rebuilt on this client with the server's layout hash (also at the end).
+ * -SVNetCheckCollapseAt=10 asks the server (admin command) to collapse this player's zone after 10 s, through a full Fade.
+ * -SVNetCheckExpectRespawn requires that this player is killed by a collapse and respawned with a new character.
  */
 UCLASS()
 class SOLARVOIDNET_API USVNetCheckSubsystem : public UTickableWorldSubsystem
@@ -23,12 +26,21 @@ public:
 
 private:
 	void Finish(bool bPassed, const FString& Reason);
+	void CountZones();
 
 	int32 ExpectedRemotes = 1;
 	double DurationSeconds = 40.0;
 	double TimeoutSeconds = 180.0;
 	double MinMoveCm = 300.0;
 	bool bScreenshot = false;
+	int32 ExpectedZones = 0;
+	int32 ZonesVerified = 0;
+	int32 ZonesMismatched = 0;
+	double CollapseAt = -1.0;
+	bool bExpectRespawn = false;
+	bool bCollapseSent = false;
+	bool bRespawned = false;
+	TWeakObjectPtr<APawn> FirstPawn;
 
 	double WallSeconds = 0.0;
 	double ActiveSeconds = 0.0;

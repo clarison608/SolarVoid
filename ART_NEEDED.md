@@ -1,4 +1,4 @@
-# Art needed
+﻿# Art needed
 
 Every placeholder in the game, for the artist (GAME_SPEC 13.1). Placeholders are mapped by id in `SolarVoid/Data/visuals.json`; replacing art means changing that file only. Gameplay sizes come from data (`player.json`, later `echoes.json`), never from the model: final models should fit the sizes below.
 
@@ -12,4 +12,24 @@ Every placeholder in the game, for the artist (GAME_SPEC 13.1). Placeholders are
 | `echo_stage_5` | Echo, Stage 5 "Warden" | Purple cube (not spawned yet) | TBD in M6 | Command gesture, attack | |
 | `echo_stage_6` | Echo, Stage 6 "Apex" | Dark sphere (not spawned yet) | TBD in M6 | Building destruction, attack | Zone boss. |
 
-Test map `/Game/Maps/L_Dev` uses engine basic shapes and a default sky; the Ringed Sun sky (GAME_SPEC 13) is still to come.
+### Zones (Milestone 1)
+
+Zones are generated at runtime, so these are surface looks and modular pieces, not hand-built levels. Grey-box sizes come from `zones.json` `generation`.
+
+| Id | Object | Placeholder now | Gameplay size | Animations needed | Purpose / notes |
+|---|---|---|---|---|---|
+| `ground_wilderness` ... `ground_anchor` | Ground surface per zone type | One flat colour per type on generated terrain | 2 m height grid, 256 m zone | None | Zone types must be told apart at a glance (GAME_SPEC 13.1). Needs a tiling material that works on any slope. |
+| `ground_grey` | Grey Zone ground | Pale grey | as above | None | Bleached, lifeless failed zone. |
+| `ground_black` | Black Zone ground | Near black | as above | None | Darkness; should feel dangerous. |
+| `road` | Road surface | Dark grey on whole ground quads (stepped edges) | 6 m wide | None | Needs a decal or spline mesh with clean edges. |
+| `water` | Water surface | Flat dark blue plane | Whole zone at water level | Gentle waves | Echoes avoid water (M2). |
+| `void` | The Void after a collapse | Black box, 256 x 256 x 400 m, blocks movement | Zone size | Shimmer at the edge | Seams between zones should be visible (art direction, GAME_SPEC 13). |
+| `building_wood` / `_brick` / `_concrete` / `_steel` | Building cell (one material each) | Coloured cube per 4 x 4 m cell, 3.5 m per floor | 4 x 4 x 3.5 m modules | None (collapse is procedural) | Needs modular wall/floor/corner pieces fitting the 4 m grid; interiors later. |
+| `rubble_blocker` | Rubble collision | Hidden; never rendered | Rubble chunk size | None | Collision only; keep. |
+| `prop_tree` | Tree | Dark green cylinder | Trunk radius 0.45 m, 6-12 m tall | Sway | Blocks movement at the trunk. |
+| `prop_vehicle` | Abandoned vehicle | Grey box | 2.0 x 4.6 x 1.6 m | None | On and beside roads. |
+| `prop_crate` | Crate / clutter | Brown cube | 1.2 m | None | Beside buildings. |
+| `prop_remains` | Grey Zone remains | Bleached tilted boxes; players walk through them | 1-4 m | None | Ghostly outlines of what was there. |
+| `marker_loot` / `marker_person` / `marker_animal` | Debug markers | Not shown yet (server-only data) | - | - | Loot containers and spawns arrive with M2/M3. |
+
+Light: `/Game/Maps/L_World` has a movable directional light that the day/night clock turns (`visuals.json` `lighting`). The Ringed Sun sky (GAME_SPEC 13) is still to come. Test map `/Game/Maps/L_Dev` uses engine basic shapes and a default sky.
