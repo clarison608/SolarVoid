@@ -6,6 +6,7 @@
 
 class AActor;
 class ASVCharacter;
+struct FSVItemDef;
 
 /** One inventory stack as the owning client sees it (the server owns the real FSVInventory). */
 USTRUCT()
@@ -138,6 +139,14 @@ enum class ESVGroupOp : uint8
  * What a player body needs from the rest of the game. The Player module depends only on Core (GAME_SPEC 11.1), so the
  * game mode (SolarVoidNet) fills these in when it spawns a character. All are called on the server.
  */
+/** Requests on a built piece in front of the player (GAME_SPEC 9.1). */
+UENUM()
+enum class ESVStructureOp : uint8
+{
+	Salvage,
+	Repair,
+};
+
 struct SOLARVOIDPLAYER_API FSVPlayerServices
 {
 	/** zones.json stability_drain_multiplier where the body stands (0 in an Anchor). */
@@ -157,4 +166,14 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<void(ASVCharacter& Body, ESVGroupOp Op, const FString& Arg, ASVCharacter* Target)> GroupRequest;
 	/** A validated marker request. */
 	TFunction<void(ASVCharacter& Body, const FVector& Location)> PlaceMarker;
+	/** M5: build Piece where the view meets the world (AimCm), turned YawDeg. The game mode pays and places, and tells the player. */
+	TFunction<void(ASVCharacter& Body, FName Piece, const FVector& AimCm, double YawDeg)> BuildPiece;
+	/** M5: salvage or repair the piece seen from EyeCm along Dir. */
+	TFunction<void(ASVCharacter& Body, ESVStructureOp Op, const FVector& EyeCm, const FVector& Dir)> StructureOp;
+	/** M5: place an explosive from the inventory where the view meets the world. True if placed (the game mode took the item). */
+	TFunction<bool(ASVCharacter& Body, const FSVItemDef& Item, const FVector& EyeCm, const FVector& Dir)> PlaceExplosive;
+	/** M5: may this player open this chest (Anchor plots: only the owner)? */
+	TFunction<bool(ASVCharacter& Body, AActor& Chest)> CanOpenChest;
+	/** M5: a chest's contents changed (for its save). */
+	TFunction<void(AActor& Chest)> ChestChanged;
 };

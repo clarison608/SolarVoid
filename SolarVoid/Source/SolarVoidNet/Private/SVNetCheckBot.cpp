@@ -192,6 +192,7 @@ void USVNetCheckSubsystem::TickBot(APlayerController* PC, ASVCharacter* Body, fl
 		{
 			Body->SetSprinting(false);
 			Admin(PC, TEXT("sv.Admin.Teleport me 2 2"));
+			Admin(PC, TEXT("sv.Admin.Place me bank 4 once")); // M5: Banks exist only where built
 			BotActivity(BotCycle % 2 == 0 ? BankTrip : Social);
 		}
 		return;

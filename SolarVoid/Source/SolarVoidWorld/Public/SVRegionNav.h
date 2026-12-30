@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "SVZoneCoord.h"
@@ -25,6 +25,12 @@ public:
 	/** A zone's walkable state changed. Layout null, or bOpen false, closes the zone. */
 	void SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayout> Layout, bool bOpen);
 	bool IsZoneOpen(const FZoneCoord& Coord) const;
+	/**
+	 * Structures changed in an open zone (GAME_SPEC 9.2: navigation follows built and destroyed structures). Boxes are
+	 * zone-local metres. Cleared boxes (broken ground-floor cells) become walkable where the ground allows; blocked boxes
+	 * (built pieces on the ground) are closed. Both replace the previous lists; SetZone keeps them for the same layout.
+	 */
+	void SetZoneObstacles(const FZoneCoord& Coord, const TArray<FBox2D>& BlockedM, const TArray<FBox2D>& ClearedM);
 	TSharedPtr<const FSVZoneLayout> GetLayout(const FZoneCoord& Coord) const;
 
 	/** Increases whenever the walkable area changes (routes older than this may cross a closed zone). */
@@ -63,6 +69,12 @@ private:
 	{
 		TSharedPtr<const FSVZoneLayout> Layout;
 		TArray<uint8> Passable;
+		/** Walkable before structures changed. */
+		TArray<uint8> BasePassable;
+		/** Ground shallow enough to walk, ignoring buildings (for cleared cells). */
+		TArray<uint8> GroundOk;
+		TArray<FBox2D> Blocked;
+		TArray<FBox2D> Cleared;
 		bool bOpen = false;
 	};
 
@@ -72,6 +84,7 @@ private:
 	FVector VertexWorld(int32 GX, int32 GY, double HeightM) const;
 	bool WorldToVertex(const FVector& WorldCm, int32& OutGX, int32& OutGY) const;
 	void RebuildCoarse(int32 MinCX, int32 MinCY, int32 MaxCX, int32 MaxCY);
+	void ApplyObstacles(FZoneSlot& S) const;
 	bool CoarseEdge(int32 CX, int32 CY, int32 Dir) const;
 	int32 NearestCoarse(const FVector& WorldCm, bool bNeedLine) const;
 	/** Labels each coarse node with its connected area (recomputed lazily after the walkable area changes). */

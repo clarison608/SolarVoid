@@ -68,6 +68,14 @@ public:
 	const FSVLifeSim& GetSim() const { return Sim; }
 	FSVLifeSim& GetSim() { return Sim; }
 	const FSVRegionNav& GetNav() const { return Nav; }
+	/** M5: structures changed in a zone (zone-local metres); Echoes route around built walls and through broken buildings. */
+	void SetZoneObstacles(const FZoneCoord& Coord, const TArray<FBox2D>& BlockedM, const TArray<FBox2D>& ClearedM) { Nav.SetZoneObstacles(Coord, BlockedM, ClearedM); }
+	/**
+	 * M5: an Echo that hunts or investigates and is held up by a structure attacks it (GAME_SPEC 9.3: natural attacks only).
+	 * Feet, the way it wants to go, its reach and its stage damage. True if a structure part was hit. Set by the game mode.
+	 */
+	TFunction<bool(const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)> AttackStructure;
+	int32 GetStructureHits() const { return StructureHits; }
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
 	/** Server: write the life save now (admin save, clean shutdown). */
@@ -134,7 +142,10 @@ private:
 		uint64 OriginId = 0;
 		FZoneCoord Home;
 		int32 HomeGeneration = 0;
+		/** Since when it has been pushing without moving (0 = moving freely). */
+		double StuckSince = 0.0;
 	};
+	int32 StructureHits = 0;
 
 	FSVRegionNav Nav;
 	FSVLifeSim Sim;

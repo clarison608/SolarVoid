@@ -98,7 +98,17 @@ public:
 	void RequestRankUp(int32 Slot);
 	void RequestBank(ESVBankOp Op, FName Item, int32 Count);
 	void SetSprinting(bool bWant);
-	void CloseBank() { bBankOpen = false; }
+	void CloseBank();
+	/** M5: build the piece where the view meets the world. */
+	void RequestBuild(FName Piece, double YawDeg);
+	/** M5: salvage or repair the piece in view. */
+	void RequestStructure(ESVStructureOp Op);
+	/** Server: takes all of these items or none. */
+	bool ServerTakeItems(const TArray<FSVItemCost>& Items);
+	/** Server: the chest this player has open, if any. */
+	class ASVLootContainer* GetOpenChest() const { return OpenChest.Get(); }
+	/** Server: the eye point and view direction (for requests the server traces itself). */
+	FVector GetServerEye() const { return EyeLocation(); }
 	/** Group: Invite with an empty name invites the player in front of the camera. */
 	void RequestGroup(ESVGroupOp Op, const FString& Name);
 	/** Places this player's marker where the camera points. */
@@ -115,6 +125,8 @@ public:
 	const TArray<FSVNetAbility>& GetAbilities() const { return NetAbilities; }
 	const TArray<FName>& GetAbilityChoices() const { return NetChoices; }
 	bool IsBankOpen() const { return bBankOpen; }
+	/** The open panel is a chest, not the Bank. */
+	bool IsChestOpen() const { return bBankOpen && bChestOpen; }
 	bool IsSprinting() const { return bSprinting; }
 	float GetReloadUntil() const { return ReloadUntil; }
 	/** Timesense: exact seconds left in the zone, while the ability lasts. */
@@ -163,9 +175,15 @@ private:
 	UFUNCTION(Server, Reliable) void ServerSetSprint(bool bWant);
 	UFUNCTION(Server, Reliable) void ServerGroup(ESVGroupOp Op, const FString& Name, ASVCharacter* Target);
 	UFUNCTION(Server, Reliable) void ServerMarker(FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION(Server, Reliable) void ServerBuild(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION(Server, Reliable) void ServerStructure(ESVStructureOp Op, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION(Server, Reliable) void ServerCloseStorage();
+	/** Checks a claimed view origin against the eyes; returns the one to use. */
+	FVector CheckedOrigin(const FVector& Origin, const TCHAR* What);
 	UFUNCTION() void OnRep_AlignmentTier();
 
 	UFUNCTION(Client, Reliable) void ClientOpenBank(bool bOpen);
+	UFUNCTION(Client, Reliable) void ClientOpenChest(bool bOpen);
 	UFUNCTION(Client, Reliable) void ClientTimesense(float SecondsLeft, float Duration, const FString& Zone);
 	UFUNCTION(Client, Unreliable) void ClientHitConfirm(bool bWeakPoint, bool bKilled);
 
@@ -183,7 +201,7 @@ private:
 	FVector EyeLocation() const;
 	void MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin, const FVector& Direction);
 	void FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, const FVector& Origin, const FVector& Direction);
-	void LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS);
+	void LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS, const FHitResult* Struck = nullptr);
 	void MakeNoise(double RadiusM);
 	void FinishReload();
 	AActor* FindFocus() const;
@@ -255,6 +273,9 @@ private:
 
 	// Owning client state.
 	bool bBankOpen = false;
+	bool bChestOpen = false;
+	/** Server: the chest whose contents the storage panel shows (instead of the Bank). */
+	TWeakObjectPtr<class ASVLootContainer> OpenChest;
 	double TimesenseUntil = 0.0;
 	double TimesenseSecondsAt = 0.0;
 	double TimesenseReceivedAt = 0.0;

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notes": "Items (GAME_SPEC 8). Inventory uses weight and slots; base carry weight is in player.json. stack = most of one item in one slot. Catalyst is carried and banked like an item, but only Echoes drop it (owner ruling M3): no loot table may contain it. Weights, stacks and food/drink amounts are [ASSUMPTION]s. Durability comes later. world_objects sizes the placeholder boxes in the world.",
+  "notes": "Items (GAME_SPEC 8). Inventory uses weight and slots; base carry weight is in player.json. stack = most of one item in one slot. Catalyst is carried and banked like an item, but only Echoes drop it (owner ruling M3): no loot table may contain it. Weights, stacks and food/drink amounts are [ASSUMPTION]s. Durability comes later. Materials (M5) pay for building pieces until crafting exists (M6). An explosive is placed where the player aims and goes off after its fuse (weapons.json explosives). world_objects sizes the placeholder boxes in the world.",
   "catalyst_item": "catalyst",
   "items": [
     { "id": "catalyst",       "name": "Catalyst",      "kind": "catalyst", "tier": "common",   "weight_kg": 0.05,  "stack": 999 },
@@ -10,12 +10,21 @@
     { "id": "rifle_ammo",     "name": "Rifle rounds",  "kind": "ammo",     "tier": "military", "weight_kg": 0.012, "stack": 120 },
     { "id": "ration",         "name": "Ration",        "kind": "food",     "tier": "scrap",    "weight_kg": 0.4,   "stack": 10, "restores": 40.0 },
     { "id": "water",          "name": "Water",         "kind": "drink",    "tier": "scrap",    "weight_kg": 0.5,   "stack": 10, "restores": 40.0 },
-    { "id": "basic_clothing", "name": "Basic clothing","kind": "clothing", "tier": "scrap",    "weight_kg": 1.0,   "stack": 1 }
+    { "id": "basic_clothing", "name": "Basic clothing","kind": "clothing", "tier": "scrap",    "weight_kg": 1.0,   "stack": 1 },
+    { "id": "wood",           "name": "Wood",          "kind": "material", "tier": "scrap",    "weight_kg": 0.5,   "stack": 100 },
+    { "id": "brick",          "name": "Bricks",        "kind": "material", "tier": "scrap",    "weight_kg": 0.8,   "stack": 100 },
+    { "id": "concrete",       "name": "Concrete",      "kind": "material", "tier": "common",   "weight_kg": 1.0,   "stack": 100 },
+    { "id": "steel",          "name": "Steel",         "kind": "material", "tier": "common",   "weight_kg": 0.8,   "stack": 100 },
+    { "id": "military_parts", "name": "Military parts","kind": "material", "tier": "military", "weight_kg": 0.3,   "stack": 50 },
+    { "id": "explosive_charge","name": "Explosive charge","kind": "explosive","tier": "military", "weight_kg": 1.5, "stack": 5, "explosive": "charge" }
   ],
   "world_objects": {
     "loot_box":      { "size_cm": [60.0, 45.0, 45.0],    "visual_id": "loot_box" },
     "player_body":   { "size_cm": [180.0, 60.0, 30.0],   "visual_id": "player_body" },
     "catalyst_drop": { "size_cm": [25.0, 25.0, 25.0],    "visual_id": "catalyst_drop" },
-    "bank":          { "size_cm": [140.0, 90.0, 210.0],  "visual_id": "bank" }
+    "bank":          { "size_cm": [140.0, 90.0, 210.0],  "visual_id": "bank" },
+    "loose_items":   { "size_cm": [40.0, 40.0, 20.0],    "visual_id": "loose_items" },
+    "chest":         { "size_cm": [120.0, 70.0, 80.0],   "visual_id": "chest" },
+    "explosive":     { "size_cm": [30.0, 20.0, 15.0],    "visual_id": "explosive" }
   }
 }

@@ -109,6 +109,8 @@ void USVNetCheckSubsystem::TickRestart(APlayerController* PC, ASVCharacter* Body
 			Admin(PC, FString::Printf(TEXT("sv.Admin.Give me %s 3"), *Catalyst.ToString()));
 			Admin(PC, TEXT("sv.Admin.SetAlignment me 120"));
 			Admin(PC, TEXT("sv.Admin.Teleport me 2 2"));
+			// M5: Banks exist only where built. 12 m off, so it never stands between A and B (A's knife would hit it).
+			Admin(PC, TEXT("sv.Admin.Place me bank 12 once"));
 			LoopStep(1, FString());
 			return;
 		case 1: // Invite B by name once B is here.

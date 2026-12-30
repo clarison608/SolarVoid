@@ -16,7 +16,7 @@ Every placeholder in the game, for the artist (GAME_SPEC 13.1). Placeholders are
 | `loot_box` | Loot box (debug stand-in for shelves, safes, bodies and stores) | Brown cube | 60 x 45 x 45 cm (`items.json` `world_objects`) | Open lid | Goes dark when emptied. Later replaced by loot placed on shelves, in safes and stores (owner ruling). |
 | `player_body` | Dead player's body holding their items | Dark blue flat box | 180 x 60 x 30 cm | Ragdoll / death pose | Echoes eat it; disappears when emptied. |
 | `catalyst_drop` | Catalyst dropped by a killed Echo | Glowing cyan sphere | 25 cm | Pulse / glow | Only Echoes drop Catalyst (owner ruling). Must be easy to spot at night. |
-| `bank` | The Anchor's Bank | Gold box with a "BANK" label | 140 x 90 x 210 cm | Open / close | Solid; players stand at it to deposit and withdraw. |
+| `bank` | A Bank (built by players since M5) | Gold box with a "BANK" label | 140 x 90 x 210 cm (`building.json` piece `bank`) | Open / close, uplink to the Orbital Station | Built only under open sky. Players stand at it to deposit and withdraw. |
 | (none) | Weapons in hand: knife, heavy melee, rifle | Not shown (first person shows no weapon yet) | - | Swing, stab, aim, fire, reload | M3 has no weapon models; the HUD names the weapon. |
 | (none) | HUD | Canvas text and bars | - | - | Health, Stamina, Stability, Hunger, Thirst bars; abilities; bank and character screens. |
 
@@ -52,3 +52,17 @@ Zones are generated at runtime, so these are surface looks and modular pieces, n
 | `nametag_tier` | Name tag with alignment tier | Text "Name [Trusted/Neutral/Hostile]" above the head | - | None | Tier needs an icon as well as the word. |
 
 Light: `/Game/Maps/L_World` has a movable directional light that the day/night clock turns (`visuals.json` `lighting`). The Ringed Sun sky (GAME_SPEC 13) is still to come. Test map `/Game/Maps/L_Dev` uses engine basic shapes and a default sky.
+
+### Building and destruction (Milestone 5)
+
+Player pieces reuse the building material looks (`building_wood` ... `building_steel`); sizes come from `building.json` `pieces` (4 m grid, walls 4 x 0.3 x 3 m, floors and foundations 4 x 4 m).
+
+| Id | Object | Placeholder now | Gameplay size | Animations needed | Purpose / notes |
+|---|---|---|---|---|---|
+| `building_*` (pieces) | Player-built foundation, wall, doorway, floor, roof, stairs | Coloured boxes per material, one box per shape | See `building.json` | None | Needs modular kits per material that fit the 4 m grid and read as player-made (rougher than generated buildings). Damage states would help: health is replicated per piece (0-255). |
+| `building_*` (debris) | Falling chunks when a cell or piece breaks | Small boxes of the material colour that fall and sink, client only, no collision | 3 per cell, 300 at most on screen | Fall, tumble, dust | Purely visual; blocking geometry never depends on it. Dust and sound wanted. |
+| `chest` | Storage chest | Brown box with a label | 120 x 70 x 80 cm | Open lid | 20 slots. Breaks under damage and spills its contents as a loose pile. |
+| `claim_marker` | Claim Marker on an Anchor plot | Cyan cylinder with the owner's name | 60 x 60 x 200 cm | Idle glow | Must be easy to spot across a plot; shows the plot is taken. |
+| `loose_items` | Pile of loose items on the ground | Pale box, tinted as the sun damages it (fresh, fading at 50%, cracking at 80% of its time) | Scales with the pile | Fade, crack, crumble | Needs three visible wear states (GAME_SPEC 9.4). |
+| `explosive` | Placed explosive charge | Red box | 30 x 20 x 15 cm | Blinking fuse light | Goes off after 5 s; must be readable as dangerous. |
+| `build_preview` / `build_preview_bad` | Ghost of the piece about to be placed | Green (or red) box | Piece size | None | Translucent material wanted. |

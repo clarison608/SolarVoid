@@ -6,6 +6,7 @@
 #include "HAL/PlatformMisc.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
+#include "SVBuildSubsystem.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
 #include "SVLifeSubsystem.h"
@@ -138,6 +139,7 @@ void ASVGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 	BuildServices();
+	BindBuild();
 	if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
 	{
 		Zones->OnZoneCollapsed.AddUObject(this, &ASVGameMode::HandleZoneCollapsed);
@@ -363,6 +365,10 @@ void ASVGameMode::SaveAll()
 		Store.Save(Pair.Value);
 	}
 	SaveSocial();
+	if (const USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>(); Build && Build->IsRunning())
+	{
+		Build->SaveNow();
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -571,6 +577,10 @@ void ASVGameMode::SpawnBody(APlayerController* Controller, const FTransform& Whe
 	UE_LOG(LogSolarVoidNet, Log, TEXT("SVSpawn: %s (%s) %s in zone %s at %s, remaining %d, level %d"), *PS->CharacterKey, *Record->Name,
 		bRespawn ? TEXT("respawned") : Record->Deaths == 0 && Record->SecondsSurvived < 1.0 ? TEXT("spawned") : TEXT("woke"), *ZoneText,
 		*Body->GetActorLocation().ToCompactString(), Record->LivesRemaining, Record->Level(FSVGameData::Get()));
+	if (!bRespawn)
+	{
+		WarnPlots(PS->CharacterKey);
+	}
 }
 
 void ASVGameMode::UpdatePlayerState(APlayerController* Controller)

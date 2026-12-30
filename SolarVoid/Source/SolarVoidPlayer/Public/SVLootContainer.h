@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "SVInventory.h"
+#include "SVZoneCoord.h"
 #include "SVLootContainer.generated.h"
 
 class UStaticMeshComponent;
@@ -31,6 +32,8 @@ public:
 	void ServerContentsChanged();
 
 	FName GetObjectKind() const { return ObjectKind; }
+	/** Object kind of a player-built chest (M5): opened like the Bank, never emptied by one click. */
+	static const FName ChestKind;
 	bool IsEmpty() const { return bEmpty; }
 	/** Half size of the box, for reach checks. */
 	FVector GetHalfExtent() const;
@@ -40,6 +43,14 @@ public:
 	FString SaveZoneKey;
 	/** Server: the body Echoes can eat, if this is a player body. */
 	uint64 BodyFoodId = 0;
+	/** Server (M5): the built chest piece this is (zone and piece id), or INDEX_NONE. */
+	FZoneCoord ChestZone;
+	int32 ChestPieceId = INDEX_NONE;
+	/** Server (M5, loose items): seconds spent in the sun, not under a roof (GAME_SPEC 9.4). */
+	double SunExposedS = 0.0;
+	/** Server: 0 fresh, 1 fading, 2 cracking (replicated for the look). */
+	void ServerSetSunLook(uint8 Look);
+	uint8 GetSunLook() const { return SunLook; }
 
 private:
 	UFUNCTION()
@@ -54,6 +65,9 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Look)
 	bool bEmpty = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Look)
+	uint8 SunLook = 0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> Material;

@@ -1,4 +1,4 @@
-﻿#include "SVRegionNav.h"
+#include "SVRegionNav.h"
 #include "SVGameData.h"
 #include "SVSeed.h"
 
@@ -61,6 +61,11 @@ void FSVRegionNav::SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayo
 	const int32 ZX = Coord.X - MinZone.X;
 	const int32 ZY = Coord.Y - MinZone.Y;
 	FZoneSlot& S = Zones[ZX + ZY * ZonesW];
+	if (S.Layout != Layout)
+	{
+		S.Blocked.Reset();
+		S.Cleared.Reset();
+	}
 	S.Layout = Layout;
 	S.bOpen = bOpen && Layout.IsValid() && Layout->N == N && Layout->DeadZone != EDeadZone::Black;
 	S.Passable.Reset();
@@ -74,8 +79,68 @@ void FSVRegionNav::SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayo
 			const double Depth = L.bHasWater ? L.WaterLevelM - L.Heights[Idx] : -1.0;
 			S.Passable[Idx] = bReach && Depth <= MaxWaterDepthM ? 1 : 0;
 		}
+		S.BasePassable = S.Passable;
+		S.GroundOk.SetNumZeroed(N * N);
+		for (int32 Idx = 0; Idx < N * N; ++Idx)
+		{
+			const double Depth = L.bHasWater ? L.WaterLevelM - L.Heights[Idx] : -1.0;
+			S.GroundOk[Idx] = Depth <= MaxWaterDepthM ? 1 : 0;
+		}
+		ApplyObstacles(S);
 	}
 	// Coarse nodes of this zone and one ring around it (its borders are shared).
+	const int32 PerZone = (N - 1) / K;
+	RebuildCoarse(ZX * PerZone - 1, ZY * PerZone - 1, (ZX + 1) * PerZone + 1, (ZY + 1) * PerZone + 1);
+	++Version;
+}
+
+void FSVRegionNav::ApplyObstacles(FZoneSlot& S) const
+{
+	if (!S.bOpen || S.BasePassable.Num() != N * N)
+	{
+		return;
+	}
+	S.Passable = S.BasePassable;
+	auto ForVertices = [this](const FBox2D& Box, TFunctionRef<void(int32)> Fn)
+	{
+		const int32 I0 = FMath::Clamp(FMath::CeilToInt(Box.Min.X / CellM), 0, N - 1);
+		const int32 I1 = FMath::Clamp(FMath::FloorToInt(Box.Max.X / CellM), 0, N - 1);
+		const int32 J0 = FMath::Clamp(FMath::CeilToInt(Box.Min.Y / CellM), 0, N - 1);
+		const int32 J1 = FMath::Clamp(FMath::FloorToInt(Box.Max.Y / CellM), 0, N - 1);
+		for (int32 J = J0; J <= J1; ++J)
+		{
+			for (int32 I = I0; I <= I1; ++I)
+			{
+				Fn(I + J * N);
+			}
+		}
+	};
+	for (const FBox2D& Box : S.Cleared)
+	{
+		ForVertices(Box, [&S](int32 Idx) { S.Passable[Idx] = S.GroundOk[Idx]; });
+	}
+	for (const FBox2D& Box : S.Blocked)
+	{
+		ForVertices(Box, [&S](int32 Idx) { S.Passable[Idx] = 0; });
+	}
+}
+
+void FSVRegionNav::SetZoneObstacles(const FZoneCoord& Coord, const TArray<FBox2D>& BlockedM, const TArray<FBox2D>& ClearedM)
+{
+	if (!InRegion(Coord))
+	{
+		return;
+	}
+	const int32 ZX = Coord.X - MinZone.X;
+	const int32 ZY = Coord.Y - MinZone.Y;
+	FZoneSlot& S = Zones[ZX + ZY * ZonesW];
+	S.Blocked = BlockedM;
+	S.Cleared = ClearedM;
+	if (!S.bOpen)
+	{
+		return;
+	}
+	ApplyObstacles(S);
 	const int32 PerZone = (N - 1) / K;
 	RebuildCoarse(ZX * PerZone - 1, ZY * PerZone - 1, (ZX + 1) * PerZone + 1, (ZY + 1) * PerZone + 1);
 	++Version;

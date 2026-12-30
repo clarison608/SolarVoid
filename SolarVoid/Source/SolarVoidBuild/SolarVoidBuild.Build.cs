@@ -7,6 +7,7 @@ public class SolarVoidBuild : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "SolarVoidCore", "SolarVoidWorld" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "NetCore", "SolarVoidCore", "SolarVoidWorld" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Json" });
 	}
 }

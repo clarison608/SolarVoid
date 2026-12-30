@@ -1,4 +1,4 @@
-﻿#include "SVZoneActor.h"
+#include "SVZoneActor.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -9,6 +9,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Hash/CityHash.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "ProceduralMeshComponent.h"
@@ -87,6 +88,7 @@ void ASVZoneActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ASVZoneActor, PublicState);
+	DOREPLIFETIME(ASVZoneActor, BrokenCells);
 }
 
 bool ASVZoneActor::AreLabelsEnabled()
@@ -125,6 +127,8 @@ void ASVZoneActor::ServerApplyLayout(TSharedPtr<const FSVZoneLayout> InLayout, c
 	check(HasAuthority());
 	PublicState = NewState;
 	PublicState.LayoutHash = int64(InLayout->VisualHash);
+	BrokenCells.Generation = NewState.Generation;
+	BrokenCells.Cells.Reset();
 	Layout = InLayout;
 	BuiltKey = KeyOf(PublicState);
 	BeginBuild(InLayout, true);
@@ -230,6 +234,10 @@ void ASVZoneActor::Tick(float DeltaSeconds)
 	if (bRubbleAnimating && Layout.IsValid())
 	{
 		UpdateRubble(ServerTimeNow() - PublicState.BuiltAtServerTime);
+	}
+	if (!Debris.IsEmpty())
+	{
+		TickDebris(DeltaSeconds);
 	}
 	UpdateLabel();
 }
@@ -479,6 +487,11 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 {
 	check(InLayout.IsValid());
 	RetireContent(false);
+	PendingCellSlots.Reset();
+	PendingBatchMade.Reset();
+	CellSlots.Reset();
+	SlotCells.Reset();
+	AppliedBroken.Reset();
 	bBuildQueued = true;
 	BuildStepMs = 0.0;
 	LongestStepMs = 0.0;
@@ -499,17 +512,20 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 		{
 			BatchOrder.Add(Key);
 		}
-		Batches.FindOrAdd(Key).Add(ToWorldUnits(Metres));
 		BatchInfo.Add(Key, TPair<FName, bool>(Visual, bBlocking));
+		return TPair<FString, int32>(Key, Batches.FindOrAdd(Key).Add(ToWorldUnits(Metres)));
 	};
-	for (const FSVBuilding& Building : InLayout->Buildings)
+	for (int32 B = 0; B < InLayout->Buildings.Num(); ++B)
 	{
+		const FSVBuilding& Building = InLayout->Buildings[B];
 		const FName Visual(*FString::Printf(TEXT("building_%s"), *Building.Material.ToString()));
-		for (const FSVBuildingCell& Cell : Building.Cells)
+		for (int32 C = 0; C < Building.Cells.Num(); ++C)
 		{
+			const FSVBuildingCell& Cell = Building.Cells[C];
 			if (Cell.bStanding)
 			{
-				AddShape(Visual, true, FTransform(FRotator::ZeroRotator, Cell.Center, InLayout->BuildingCellHalf * 2.0));
+				// Remember where each cell's shape goes, so a broken cell can be taken away alone (GAME_SPEC 9.2).
+				PendingCellSlots.Add(PackCell(B, C), AddShape(Visual, true, FTransform(FRotator::ZeroRotator, Cell.Center, InLayout->BuildingCellHalf * 2.0)));
 			}
 		}
 	}
@@ -538,6 +554,7 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 		TSharedRef<TArray<FTransform>> All = MakeShared<TArray<FTransform>>(MoveTemp(Batches[Key]));
 		// The component is made by the first chunk's step and found again by the later ones.
 		TSharedRef<TWeakObjectPtr<UInstancedStaticMeshComponent>> Made = MakeShared<TWeakObjectPtr<UInstancedStaticMeshComponent>>();
+		PendingBatchMade.Add(Key, Made);
 		AddChunkSteps(All, [this, Info, Made, bDedicated]()
 		{
 			if (!Made->IsValid())
@@ -623,6 +640,17 @@ void ASVZoneActor::OnBuildStepsDone()
 	bBuildQueued = false;
 	bContentReady = true;
 	LastBuildMs = BuildStepMs;
+	for (const TPair<int32, TPair<FString, int32>>& Slot : PendingCellSlots)
+	{
+		if (const TSharedRef<TWeakObjectPtr<UInstancedStaticMeshComponent>>* Made = PendingBatchMade.Find(Slot.Value.Key))
+		{
+			CellSlots.Add(Slot.Key, TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>((*Made).Get(), Slot.Value.Value));
+			SlotCells.Add(TPair<const UPrimitiveComponent*, int32>((*Made).Get().Get(), Slot.Value.Value), Slot.Key);
+		}
+	}
+	PendingCellSlots.Reset();
+	PendingBatchMade.Reset();
+	ApplyBrokenCells(false); // cells broken before this machine built the zone just are not there
 	LastLongestStepMs = LongestStepMs;
 	SetVoidVisible(!SolarVoid::ZoneClock::IsActive(PublicState.State));
 	if (!HasAuthority() && Layout.IsValid())
@@ -756,4 +784,230 @@ void ASVZoneActor::UpdateLabel()
 		const FVector ToView = ViewLocation - Label->GetComponentLocation();
 		Label->SetWorldRotation(FRotator(0.0, ToView.Rotation().Yaw, 0.0));
 	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Destruction of generated buildings (GAME_SPEC 9.2): the server decides, the broken list replicates, debris is cosmetic.
+
+namespace
+{
+	/** Where a broken cell's instance goes: far below the world and tiny, so it neither draws nor blocks. */
+	const FTransform ParkedTransform(FRotator::ZeroRotator, FVector(0.0, 0.0, -1.0e7), FVector(0.001));
+	constexpr double ParkedBelowZ = -1.0e6;
+}
+
+TFunction<void(ASVZoneActor&, int32, const FSVHit&)> ASVZoneActor::OnCellHit;
+
+int32 ASVZoneActor::CellAt(const UPrimitiveComponent* Component, int32 Item) const
+{
+	const int32* Packed = Component ? SlotCells.Find(TPair<const UPrimitiveComponent*, int32>(Component, Item)) : nullptr;
+	return Packed && !AppliedBroken.Contains(*Packed) ? *Packed : INDEX_NONE;
+}
+
+void ASVZoneActor::SVApplyHit(const FSVHit& Hit)
+{
+	const int32 Packed = CellAt(Hit.Component.Get(), Hit.Item);
+	if (HasAuthority() && Packed != INDEX_NONE && OnCellHit)
+	{
+		OnCellHit(*this, Packed, Hit);
+	}
+}
+
+void ASVZoneActor::ServerBreakCells(const TArray<int32>& Packed)
+{
+	check(HasAuthority());
+	BrokenCells.Generation = PublicState.Generation;
+	bool bAny = false;
+	for (const int32 P : Packed)
+	{
+		if (!BrokenCells.Cells.Contains(P))
+		{
+			BrokenCells.Cells.Add(P);
+			bAny = true;
+		}
+	}
+	if (bAny)
+	{
+		ApplyBrokenCells(GetNetMode() != NM_DedicatedServer);
+		ForceNetUpdate();
+	}
+}
+
+void ASVZoneActor::ServerRestoreBrokenCells(int32 Generation, const TArray<int32>& Packed)
+{
+	check(HasAuthority());
+	if (Generation != PublicState.Generation)
+	{
+		return;
+	}
+	BrokenCells.Generation = Generation;
+	BrokenCells.Cells = Packed;
+	ApplyBrokenCells(false);
+	ForceNetUpdate();
+}
+
+void ASVZoneActor::OnRep_BrokenCells()
+{
+	ApplyBrokenCells(true);
+}
+
+void ASVZoneActor::ApplyBrokenCells(bool bDebris)
+{
+	if (!bContentReady || !Layout.IsValid() || BrokenCells.Generation != PublicState.Generation || BrokenCells.Generation != Layout->Generation)
+	{
+		return; // applied when this generation's build finishes
+	}
+	for (const int32 Packed : BrokenCells.Cells)
+	{
+		if (AppliedBroken.Contains(Packed))
+		{
+			continue;
+		}
+		AppliedBroken.Add(Packed);
+		const TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>* Slot = CellSlots.Find(Packed);
+		UInstancedStaticMeshComponent* Ism = Slot ? Slot->Key.Get() : nullptr;
+		if (!Ism || !Ism->IsValidInstance(Slot->Value))
+		{
+			continue;
+		}
+		FTransform Was;
+		Ism->GetInstanceTransform(Slot->Value, Was, true);
+		Ism->UpdateInstanceTransform(Slot->Value, ParkedTransform, false, true, true);
+		if (bDebris)
+		{
+			int32 B = 0;
+			int32 C = 0;
+			UnpackCell(Packed, B, C);
+			if (Layout->Buildings.IsValidIndex(B))
+			{
+				const FName Visual(*FString::Printf(TEXT("building_%s"), *Layout->Buildings[B].Material.ToString()));
+				SpawnDebris(Visual, FBox(FVector(-50.0), FVector(50.0)).TransformBy(Was));
+			}
+		}
+	}
+}
+
+void ASVZoneActor::SpawnDebris(FName Visual, const FBox& WorldBox)
+{
+	if (GetNetMode() == NM_DedicatedServer || !WorldBox.IsValid)
+	{
+		return;
+	}
+	const FSVBuildingData& B = FSVGameData::Get().Building;
+	const int32 Chunks = FMath::Max(1, B.DebrisChunksPerCell);
+	const FVector Size = WorldBox.GetSize();
+	const FVector ChunkScale = Size / 100.0 * (0.8 / FMath::Pow(double(Chunks), 1.0 / 3.0));
+	// Cosmetic only, so a local random stream is fine; the cap keeps a big collapse within the client's budget.
+	FRandomStream Rng(GetTypeHash(WorldBox.GetCenter()));
+	for (int32 I = 0; I < Chunks; ++I)
+	{
+		if (B.ClientMaxDebris > 0 && Debris.Num() >= B.ClientMaxDebris)
+		{
+			Debris.RemoveAt(0, EAllowShrinking::No); // oldest chunk makes room
+		}
+		FDebrisChunk D;
+		D.Location = FVector(Rng.FRandRange(WorldBox.Min.X, WorldBox.Max.X), Rng.FRandRange(WorldBox.Min.Y, WorldBox.Max.Y), Rng.FRandRange(WorldBox.Min.Z, WorldBox.Max.Z));
+		D.Velocity = FVector(Rng.FRandRange(-250.0, 250.0), Rng.FRandRange(-250.0, 250.0), Rng.FRandRange(0.0, 150.0));
+		D.Rotation = FRotator(Rng.FRandRange(-30.0, 30.0), Rng.FRandRange(0.0, 360.0), Rng.FRandRange(-30.0, 30.0));
+		D.Spin = FRotator(Rng.FRandRange(-120.0, 120.0), Rng.FRandRange(-120.0, 120.0), Rng.FRandRange(-120.0, 120.0));
+		D.Scale = ChunkScale;
+		D.Visual = Visual;
+		D.GroundZ = float(GetActorLocation().Z);
+		if (Layout.IsValid())
+		{
+			const FVector Local = (D.Location - GetActorLocation()) / CmPerM;
+			D.GroundZ = float(GetActorLocation().Z + Layout->HeightAt(Local.X, Local.Y) * CmPerM);
+		}
+		Debris.Add(D);
+	}
+}
+
+void ASVZoneActor::TickDebris(float DeltaSeconds)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const double Gravity = Data.Zones.Generation.GravityMps2 * CmPerM;
+	const float Life = float(Data.Building.DebrisSeconds);
+	TMap<FName, TArray<FTransform>> ByVisual;
+	for (int32 I = Debris.Num() - 1; I >= 0; --I)
+	{
+		FDebrisChunk& D = Debris[I];
+		D.Age += DeltaSeconds;
+		if (D.Age > Life)
+		{
+			Debris.RemoveAtSwap(I, EAllowShrinking::No);
+			continue;
+		}
+		const double Half = D.Scale.Z * 50.0;
+		if (D.Location.Z - Half > D.GroundZ)
+		{
+			D.Velocity.Z -= Gravity * DeltaSeconds;
+			D.Location += D.Velocity * DeltaSeconds;
+			D.Rotation += D.Spin * DeltaSeconds;
+		}
+		D.Location.Z = FMath::Max(D.Location.Z, D.GroundZ + Half);
+		// Sink into the ground over the last second.
+		const double Sink = FMath::Clamp(D.Age - (Life - 1.0f), 0.0f, 1.0f);
+		ByVisual.FindOrAdd(D.Visual).Add(FTransform(D.Rotation, D.Location - FVector(0.0, 0.0, Sink * Half * 2.0), D.Scale));
+	}
+	for (TPair<FName, TObjectPtr<UInstancedStaticMeshComponent>>& Pair : DebrisIsms)
+	{
+		if (!ByVisual.Contains(Pair.Key) && Pair.Value && Pair.Value->GetInstanceCount() > 0)
+		{
+			Pair.Value->ClearInstances();
+		}
+	}
+	for (TPair<FName, TArray<FTransform>>& Pair : ByVisual)
+	{
+		TObjectPtr<UInstancedStaticMeshComponent>& Ism = DebrisIsms.FindOrAdd(Pair.Key);
+		if (!Ism)
+		{
+			Ism = NewInstances(Pair.Key, false, true, TEXT("Debris_"));
+		}
+		if (Ism->GetInstanceCount() == Pair.Value.Num())
+		{
+			Ism->BatchUpdateInstancesTransforms(0, Pair.Value, true, true, false);
+		}
+		else
+		{
+			Ism->ClearInstances();
+			Ism->AddInstances(Pair.Value, false, true);
+		}
+	}
+}
+
+uint64 ASVZoneActor::BlockingHash(int32* OutShapes) const
+{
+	TArray<FIntVector4> Shapes;
+	auto Gather = [&Shapes](const UInstancedStaticMeshComponent* Ism)
+	{
+		if (!Ism || Ism->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+		{
+			return;
+		}
+		for (int32 I = 0; I < Ism->GetInstanceCount(); ++I)
+		{
+			FTransform T;
+			if (!Ism->GetInstanceTransform(I, T, true) || T.GetLocation().Z < ParkedBelowZ)
+			{
+				continue;
+			}
+			const FVector L = T.GetLocation();
+			const FVector S = T.GetScale3D() * 100.0;
+			Shapes.Add(FIntVector4(FMath::RoundToInt(L.X), FMath::RoundToInt(L.Y), FMath::RoundToInt(L.Z), FMath::RoundToInt(S.X) * 1000003 + FMath::RoundToInt(S.Y) * 1009 + FMath::RoundToInt(S.Z)));
+		}
+	};
+	for (const TObjectPtr<UInstancedStaticMeshComponent>& Ism : ContentInstances)
+	{
+		Gather(Ism.Get());
+	}
+	Gather(RubbleBlockers.Get());
+	Shapes.Sort([](const FIntVector4& A, const FIntVector4& B)
+	{
+		return A.X != B.X ? A.X < B.X : A.Y != B.Y ? A.Y < B.Y : A.Z != B.Z ? A.Z < B.Z : A.W < B.W;
+	});
+	if (OutShapes)
+	{
+		*OutShapes = Shapes.Num();
+	}
+	return Shapes.IsEmpty() ? 0 : CityHash64(reinterpret_cast<const char*>(Shapes.GetData()), Shapes.Num() * sizeof(FIntVector4));
 }

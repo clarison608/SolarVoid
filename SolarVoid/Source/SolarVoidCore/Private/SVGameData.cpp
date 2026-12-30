@@ -885,6 +885,24 @@ namespace
 				Out.Weapons.Add(W);
 			}
 		}
+		if (const FJsonArr* List = R.Array(Root, TEXT("explosives"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("explosives"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVExplosiveDef E;
+				E.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				E.Damage = R.Number(Obj, TEXT("damage"), Ctx);
+				E.RadiusM = R.Number(Obj, TEXT("radius_m"), Ctx);
+				E.FuseS = R.Number(Obj, TEXT("fuse_s"), Ctx);
+				E.NoiseM = R.Number(Obj, TEXT("noise_m"), Ctx);
+				E.PlaceReachM = R.Number(Obj, TEXT("place_reach_m"), Ctx);
+				if (E.Damage <= 0.0 || E.RadiusM <= 0.0 || E.PlaceReachM <= 0.0) { R.Error(Ctx, TEXT("damage, radius_m and place_reach_m must be greater than 0")); }
+				if (Out.FindExplosive(E.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate explosive")); }
+				Out.Explosives.Add(E);
+			}
+		}
 	}
 
 	void ParseItems(const FJsonObj& Root, FSVItemData& Out, TArray<FString>& Errors)
@@ -892,7 +910,8 @@ namespace
 		const FReader R(TEXT("items"), Errors);
 		Out.CatalystItem = FName(*R.String(Root, TEXT("catalyst_item"), FString()));
 		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
-			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing } };
+			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing },
+			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("items"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -910,6 +929,7 @@ namespace
 				Def.Stack = R.Int(Obj, TEXT("stack"), Ctx);
 				if (Def.Stack < 1) { R.Error(Ctx + TEXT(".stack"), TEXT("must be at least 1")); }
 				if (Def.Kind == ESVItemKind::Weapon) { Def.Weapon = FName(*R.String(Obj, TEXT("weapon"), Ctx)); }
+				if (Def.Kind == ESVItemKind::Explosive) { Def.Explosive = FName(*R.String(Obj, TEXT("explosive"), Ctx)); }
 				if (Def.Kind == ESVItemKind::Food || Def.Kind == ESVItemKind::Drink) { Def.Restores = R.Number(Obj, TEXT("restores"), Ctx); }
 				if (Out.Find(Def.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate item")); }
 				Out.Items.Add(Def);
@@ -1164,9 +1184,205 @@ namespace
 		}
 	}
 
+	/** [x, y, z] of numbers. */
+	FVector Vec3(const FReader& R, const FJsonObj& Obj, const TCHAR* Key, const FString& Ctx)
+	{
+		const FJsonArr* A = R.Array(Obj, Key, Ctx);
+		TArray<double> V;
+		if (A) { for (const TSharedPtr<FJsonValue>& E : *A) { double D = 0.0; if (E.IsValid() && E->TryGetNumber(D)) { V.Add(D); } } }
+		if (V.Num() != 3) { if (A) { R.Error(FReader::Join(Ctx, Key), TEXT("must be [x, y, z]")); } return FVector::ZeroVector; }
+		return FVector(V[0], V[1], V[2]);
+	}
+
+	TArray<FSVItemCost> Costs(const FReader& R, const FJsonObj& Obj, const TCHAR* Key, const FString& Ctx)
+	{
+		TArray<FSVItemCost> Out;
+		if (const FJsonArr* List = R.Array(Obj, Key, Ctx))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString C = FString::Printf(TEXT("%s[%d]"), *FReader::Join(Ctx, Key), I);
+				const FJsonObj E = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVItemCost Cost;
+				Cost.Item = FName(*R.String(E, TEXT("item"), C));
+				Cost.Count = R.Int(E, TEXT("count"), C);
+				if (Cost.Count < 1) { R.Error(C + TEXT(".count"), TEXT("must be at least 1")); }
+				Out.Add(Cost);
+			}
+		}
+		return Out;
+	}
+
+	void ParseBuilding(const FJsonObj& Root, FSVBuildingData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("building"), Errors);
+		Out.ConnectToleranceCm = R.Number(Root, TEXT("connect_tolerance_cm"), FString());
+		Out.CornerOverlapCm = R.Number(Root, TEXT("corner_overlap_cm"), FString());
+		Out.GroundToleranceCm = R.Number(Root, TEXT("ground_tolerance_cm"), FString());
+		Out.GridM = R.Number(Root, TEXT("grid_m"), FString());
+		Out.DecayPercentPerHour = R.Number(Root, TEXT("decay_percent_per_hour"), FString());
+		Out.AnchorDecayPercentPerDay = R.Number(Root, TEXT("anchor_decay_percent_per_day"), FString());
+		Out.DecayIntervalS = R.Number(Root, TEXT("decay_interval_s"), FString());
+		Out.AnchorDamageMultiplier = R.Number(Root, TEXT("anchor_damage_multiplier"), FString());
+		Out.SalvageFraction = R.Number(Root, TEXT("salvage_fraction"), FString());
+		Out.BuildReachM = R.Number(Root, TEXT("build_reach_m"), FString());
+		Out.RoofCheckM = R.Number(Root, TEXT("roof_check_m"), FString());
+		Out.EchoStuckS = R.Number(Root, TEXT("echo_stuck_s"), FString());
+		Out.EchoStuckSpeedFraction = R.Number(Root, TEXT("echo_stuck_speed_fraction"), FString());
+		if (Out.GridM <= 0.0) { R.Error(TEXT("grid_m"), TEXT("must be greater than 0")); }
+		if (Out.SalvageFraction > 1.0) { R.Error(TEXT("salvage_fraction"), TEXT("must be at most 1")); }
+		if (Out.AnchorDamageMultiplier > 1.0) { R.Error(TEXT("anchor_damage_multiplier"), TEXT("must be at most 1")); }
+		if (Out.DecayIntervalS <= 0.0) { R.Error(TEXT("decay_interval_s"), TEXT("must be greater than 0")); }
+		if (const FJsonObj M = R.Object(Root, TEXT("damage_multipliers"), FString()))
+		{
+			for (const TCHAR* Source : { TEXT("melee"), TEXT("firearm"), TEXT("explosive"), TEXT("echo") })
+			{
+				Out.DamageMultipliers.Add(FName(Source), R.Number(M, Source, TEXT("damage_multipliers")));
+			}
+		}
+		if (const FJsonObj C = R.Object(Root, TEXT("collapse"), FString()))
+		{
+			Out.CollapseWaveS = R.Number(C, TEXT("wave_s"), TEXT("collapse"));
+			Out.MaxBreaksPerWave = R.Int(C, TEXT("max_breaks_per_wave"), TEXT("collapse"));
+			Out.ClientMaxDebris = R.Int(C, TEXT("client_max_debris"), TEXT("collapse"));
+			Out.DebrisSeconds = R.Number(C, TEXT("debris_seconds"), TEXT("collapse"));
+			Out.DebrisChunksPerCell = R.Int(C, TEXT("debris_chunks_per_cell"), TEXT("collapse"));
+			Out.CollapseNoiseRadiusM = R.Number(C, TEXT("noise_radius_m"), TEXT("collapse"));
+			if (Out.CollapseWaveS <= 0.0 || Out.MaxBreaksPerWave < 1) { R.Error(TEXT("collapse"), TEXT("wave_s and max_breaks_per_wave must be greater than 0")); }
+		}
+		if (const FJsonObj P = R.Object(Root, TEXT("plots"), FString()))
+		{
+			Out.PlotSizeM = R.Number(P, TEXT("size_m"), TEXT("plots"));
+			Out.PlotGapM = R.Number(P, TEXT("gap_m"), TEXT("plots"));
+			Out.PlotMarginM = R.Number(P, TEXT("margin_m"), TEXT("plots"));
+			if (Out.PlotSizeM <= 0.0) { R.Error(TEXT("plots.size_m"), TEXT("must be greater than 0")); }
+		}
+		Out.ClaimCost = Costs(R, Root, TEXT("claim_cost"), FString());
+		if (const FJsonArr* List = R.Array(Root, TEXT("materials"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("materials"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVMaterialDef M;
+				M.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				M.Item = FName(*R.String(Obj, TEXT("item"), Ctx));
+				M.Health = R.Number(Obj, TEXT("health"), Ctx);
+				M.Weight = R.Number(Obj, TEXT("weight"), Ctx);
+				M.Capacity = R.Number(Obj, TEXT("capacity"), Ctx);
+				M.Span = R.Int(Obj, TEXT("span"), Ctx);
+				if (M.Health <= 0.0 || M.Weight <= 0.0 || M.Capacity <= 0.0) { R.Error(Ctx, TEXT("health, weight and capacity must be greater than 0")); }
+				if (Out.FindMaterial(M.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate material")); }
+				Out.Materials.Add(M);
+			}
+		}
+		if (const FJsonObj G = R.Object(Root, TEXT("generated_cell"), FString()))
+		{
+			Out.CellHealthMultiplier = R.Number(G, TEXT("health_multiplier"), TEXT("generated_cell"));
+			Out.CellWeightMultiplier = R.Number(G, TEXT("weight_multiplier"), TEXT("generated_cell"));
+			Out.CellCapacityMultiplier = R.Number(G, TEXT("capacity_multiplier"), TEXT("generated_cell"));
+		}
+		static const TMap<FString, ESVPieceKind> Kinds = { { TEXT("foundation"), ESVPieceKind::Foundation }, { TEXT("wall"), ESVPieceKind::Wall },
+			{ TEXT("door"), ESVPieceKind::Door }, { TEXT("floor"), ESVPieceKind::Floor }, { TEXT("roof"), ESVPieceKind::Roof }, { TEXT("stairs"), ESVPieceKind::Stairs },
+			{ TEXT("chest"), ESVPieceKind::Chest }, { TEXT("bank"), ESVPieceKind::Bank }, { TEXT("claim_marker"), ESVPieceKind::ClaimMarker } };
+		if (const FJsonArr* List = R.Array(Root, TEXT("pieces"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("pieces"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVPieceDef P;
+				P.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				P.Name = R.String(Obj, TEXT("name"), Ctx);
+				const FString Kind = R.String(Obj, TEXT("kind"), Ctx);
+				if (const ESVPieceKind* K = Kinds.Find(Kind)) { P.Kind = *K; }
+				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s'"), *Kind)); }
+				P.Material = FName(*R.String(Obj, TEXT("material"), Ctx));
+				if (!Out.FindMaterial(P.Material)) { R.Error(Ctx + TEXT(".material"), FString::Printf(TEXT("missing reference: no material '%s'"), *P.Material.ToString())); }
+				P.Cost = Costs(R, Obj, TEXT("cost"), Ctx);
+				P.HealthMultiplier = R.Number(Obj, TEXT("health_multiplier"), Ctx);
+				P.WeightMultiplier = R.Number(Obj, TEXT("weight_multiplier"), Ctx);
+				if (P.HealthMultiplier <= 0.0 || P.WeightMultiplier <= 0.0) { R.Error(Ctx, TEXT("health_multiplier and weight_multiplier must be greater than 0")); }
+				P.bFree = FReader::OptionalBool(Obj, TEXT("free"), false);
+				P.Slots = static_cast<int32>(R.OptionalNumber(Obj, TEXT("slots"), Ctx, 0.0));
+				if (P.Kind == ESVPieceKind::Chest && P.Slots < 1) { R.Error(Ctx + TEXT(".slots"), TEXT("a chest needs at least 1 slot")); }
+				if (const FJsonArr* Shapes = R.Array(Obj, TEXT("shapes"), Ctx))
+				{
+					for (int32 S = 0; S < Shapes->Num(); ++S)
+					{
+						const FString SC = FString::Printf(TEXT("%s.shapes[%d]"), *Ctx, S);
+						const FJsonObj SO = (*Shapes)[S].IsValid() ? (*Shapes)[S]->AsObject() : nullptr;
+						FSVPieceShape Shape;
+						Shape.OffsetM = Vec3(R, SO, TEXT("offset_m"), SC);
+						Shape.SizeM = Vec3(R, SO, TEXT("size_m"), SC);
+						Shape.PitchDeg = R.OptionalNumber(SO, TEXT("pitch_deg"), SC, 0.0);
+						if (Shape.SizeM.GetMin() <= 0.0) { R.Error(SC + TEXT(".size_m"), TEXT("sizes must be greater than 0")); }
+						P.Shapes.Add(Shape);
+					}
+					if (Shapes->IsEmpty()) { R.Error(Ctx + TEXT(".shapes"), TEXT("needs at least one shape")); }
+				}
+				if (Out.FindPiece(P.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate piece")); }
+				Out.Pieces.Add(P);
+			}
+		}
+		for (ESVPieceKind Needed : { ESVPieceKind::Bank, ESVPieceKind::Chest, ESVPieceKind::ClaimMarker })
+		{
+			if (!Out.FirstOfKind(Needed)) { R.Error(TEXT("pieces"), TEXT("needs a bank, a chest and a claim_marker piece")); break; }
+		}
+	}
+
+	void ParseSunDamage(const FJsonObj& Root, FSVSunDamageData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("sun_damage"), Errors);
+		Out.BaseHours = R.Number(Root, TEXT("base_hours"), FString());
+		Out.TierHours = R.Number(Root, TEXT("tier_hours"), FString());
+		Out.DurabilityHours = R.Number(Root, TEXT("durability_hours"), FString());
+		Out.FadeAt = R.Number(Root, TEXT("fade_at"), FString());
+		Out.CrackAt = R.Number(Root, TEXT("crack_at"), FString());
+		Out.CheckIntervalS = R.Number(Root, TEXT("check_interval_s"), FString());
+		if (Out.BaseHours <= 0.0) { R.Error(TEXT("base_hours"), TEXT("must be greater than 0")); }
+		if (Out.CheckIntervalS <= 0.0) { R.Error(TEXT("check_interval_s"), TEXT("must be greater than 0")); }
+		if (!(Out.FadeAt < Out.CrackAt && Out.CrackAt < 1.0)) { R.Error(TEXT("fade_at"), TEXT("thresholds out of order: need fade_at < crack_at < 1")); }
+		if (const FJsonObj T = R.Object(Root, TEXT("tiers"), FString()))
+		{
+			for (const auto& Pair : T->Values)
+			{
+				const FString Name = KeyToString(Pair.Key);
+				const int32 Value = R.Int(T, *Name, TEXT("tiers"));
+				Out.Tiers.Add(FName(*Name), Value);
+				Out.MaxTier = FMath::Max(Out.MaxTier, Value);
+			}
+			if (Out.MaxTier < 1) { R.Error(TEXT("tiers"), TEXT("needs tiers above 0")); }
+		}
+	}
+
 	/** Checks references between files (missing references). */
 	void CrossValidate(const FSVGameData& Data, TArray<FString>& Errors)
 	{
+		// M5: building costs, materials and explosives name real items; every item tier has a sun-damage time.
+		auto CheckItem = [&](FName Item, const FString& Where)
+		{
+			if (!Data.Items.Find(Item)) { Errors.Add(FString::Printf(TEXT("%s: missing reference: no item '%s' in items.json"), *Where, *Item.ToString())); }
+		};
+		for (const FSVMaterialDef& M : Data.Building.Materials) { CheckItem(M.Item, FString::Printf(TEXT("building.json: material '%s'"), *M.Id.ToString())); }
+		for (const FSVPieceDef& P : Data.Building.Pieces)
+		{
+			for (const FSVItemCost& C : P.Cost) { CheckItem(C.Item, FString::Printf(TEXT("building.json: piece '%s' cost"), *P.Id.ToString())); }
+			const FName Visual(*FString::Printf(TEXT("building_%s"), *P.Material.ToString()));
+			if (!Data.FindVisual(Visual)) { Errors.Add(FString::Printf(TEXT("building.json: piece '%s': missing reference: no visual '%s'"), *P.Id.ToString(), *Visual.ToString())); }
+		}
+		for (const FSVItemCost& C : Data.Building.ClaimCost) { CheckItem(C.Item, TEXT("building.json: claim_cost")); }
+		for (const FSVItemDef& Item : Data.Items.Items)
+		{
+			if (Item.Kind == ESVItemKind::Explosive && !Data.Weapons.FindExplosive(Item.Explosive))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s': missing reference: no explosive '%s' in weapons.json"), *Item.Id.ToString(), *Item.Explosive.ToString()));
+			}
+			if (!Data.SunDamage.Tiers.IsEmpty() && !Data.SunDamage.Tiers.Contains(Item.Tier))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s' tier '%s': missing reference: not in sun_damage.json tiers"), *Item.Id.ToString(), *Item.Tier.ToString()));
+			}
+		}
 		for (const TPair<FName, double>& Pair : Data.Server.ZoneLifetimeHours)
 		{
 			if (!Data.Zones.FindType(Pair.Key))
@@ -1385,7 +1601,7 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
 		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
-		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment")
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage")
 	};
 	return Files;
 }
@@ -1467,9 +1683,22 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("items"))) { ParseItems(J, Items, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("abilities"))) { ParseAbilities(J, Abilities, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("alignment"))) { ParseAlignment(J, Alignment, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("building"))) { ParseBuilding(J, Building, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("sun_damage"))) { ParseSunDamage(J, SunDamage, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+FBox FSVPieceDef::LocalBoundsM() const
+{
+	FBox Box(ForceInit);
+	for (const FSVPieceShape& S : Shapes)
+	{
+		const FTransform T(FRotator(S.PitchDeg, 0.0, 0.0), S.OffsetM);
+		Box += FBox(-S.SizeM * 0.5, S.SizeM * 0.5).TransformBy(T);
+	}
+	return Box;
 }
 
 const FSVLootTable* FSVGameData::FindLootTable(FName Id) const

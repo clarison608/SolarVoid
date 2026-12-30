@@ -16,6 +16,12 @@ class ASVPlayerState;
 struct FSVEchoKill;
 struct FSVPersonKill;
 struct FSVPlayerServices;
+struct FSVPlacedPiece;
+struct FSVPieceDef;
+struct FSVItemDef;
+struct FSVItemCost;
+enum class ESVPieceGone : uint8;
+enum class ESVStructureOp : uint8;
 
 /** Running numbers for tests and logs. */
 struct SOLARVOIDNET_API FSVPlayerStats
@@ -88,6 +94,22 @@ public:
 	FString AdminList() const;
 	FString AdminSetAlignment(const FString& Target, double Value);
 	FString PvpInfo() const;
+	/** M5: place a piece in front of the player, free and without plot or reach rules (tests, admins). once: not if one stands within 50 m. */
+	FString AdminPlace(const FString& Target, FName Piece, double ForwardM, bool bOnce);
+	FString AdminBuildInfo() const;
+	/** Test builder: a Width x Width (4 m tiles) box of Storeys, through the real placement rules (admin: no plot or reach rules).
+	 *  Options: "roof", "chests" (ground chests outside three walls), "open_east" (no east wall on the ground floor). */
+	FString AdminBuildBox(const FString& Target, FName Material, int32 Storeys, int32 Width, double ForwardM, const FString& Options);
+	/** Puts Count, Count+1, ... of Item into every chest within RadiusM of the player (each chest gets a different count). */
+	FString AdminFillChests(const FString& Target, FName Item, int32 Count, double RadiusM);
+	/** Drops a loose pile of Item ForwardM ahead of the player (sun damage tests). */
+	/** Sets off a charge (weapons.json) at every ground-floor cell of the generated building nearest the player, Passes times. */
+	FString AdminBlastBuilding(const FString& Target, int32 Passes);
+	/** Moves the player to the first clear plot of their Anchor, counted from the east edge, OffsetXM east of its centre (test). */
+	FString AdminGoToPlot(const FString& Target, double OffsetXM);
+	/** Builds a closed ring of chests with a Bank in it around the player (Anchor wipe test). */
+	FString AdminBuildRing(const FString& Target);
+	FString AdminDropAt(const FString& Target, double ForwardM, FName Item, int32 Count);
 	FString GroupInfo() const;
 	/** Saves everything (characters, social, loot, zones, life), then logs one "SVSnap: <tag> ..." line per zone, character,
 	 *  flag and group: what a restart must bring back (RunRestartTest.ps1). */
@@ -148,6 +170,20 @@ private:
 	bool HandleLeavingGame(APlayerController* PC);
 	bool HandleLeavingGame(ASVPlayerController& Controller);
 	void HandleEchoKilled(const FSVEchoKill& Kill);
+	// M5 building (SVGameModeBuild.cpp).
+	void BindBuild();
+	void HandleBuildPiece(ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw);
+	void HandleStructureOp(ASVCharacter& Body, ESVStructureOp Op, const FVector& Eye, const FVector& Dir);
+	bool HandlePlaceExplosive(ASVCharacter& Body, const FSVItemDef& Item, const FVector& Eye, const FVector& Dir);
+	bool CanOpenChest(ASVCharacter& Body, AActor& Chest) const;
+	void HandlePieceAdded(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
+	void HandlePieceRemoved(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
+	void HandlePlotTimer(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double SecondsLeft);
+	void HandlePlotLost(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double Unused);
+	void WarnPlots(const FString& Key);
+	void GiveOrDrop(ASVCharacter& Body, const TArray<FSVItemCost>& Items);
+	/** Bank and chest actors standing for built pieces. */
+	TMap<TPair<FZoneCoord, int32>, TWeakObjectPtr<AActor>> PieceActors;
 	/** Owner ruling 2026-12-29: players inside a collapsing zone die and respawn at a random ground point in a Fresh zone. */
 	void HandleZoneCollapsed(const FZoneCoord& Coord);
 	void RetryWaitingPlayers();

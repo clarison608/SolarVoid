@@ -5,6 +5,8 @@
 #include "SVPlayerRules.h"
 #include "SVCombat.generated.h"
 
+class UPrimitiveComponent;
+
 /**
  * One hit, from a player on an Echo or from an Echo on a player. Lives in Core so the Player and Creatures modules
  * can hurt each other without depending on each other (GAME_SPEC 11.1). The server builds and applies every hit.
@@ -25,6 +27,11 @@ struct SOLARVOIDCORE_API FSVHit
 	FString InstigatorKey;
 	/** For a death report: "Echo, stage 2". */
 	FString Cause;
+	/** What exactly was struck (structures: the instanced shape and its instance), when known. */
+	TWeakObjectPtr<const UPrimitiveComponent> Component;
+	int32 Item = INDEX_NONE;
+	/** Structures (M5): melee, firearm, explosive or echo; picks building.json damage_multipliers. */
+	FName StructureSource;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
@@ -49,4 +56,6 @@ public:
 	virtual bool SVIsAlive() const { return true; }
 	/** Multiplies this body's movement noise (Agility lowers it, Hush silences it). */
 	virtual double SVNoiseMultiplier() const { return 1.0; }
+	/** Structures (M5): whether this part (component and instance) can take a hit; terrain and props cannot. */
+	virtual bool SVIsHittablePart(const UPrimitiveComponent* Component, int32 Item) const { return true; }
 };

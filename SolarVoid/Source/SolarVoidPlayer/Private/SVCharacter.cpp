@@ -473,7 +473,7 @@ void ASVCharacter::PublishToOwner()
 void ASVCharacter::PublishInventory()
 {
 	NetInventory = FSVNetItem::From(Inventory);
-	NetBank = FSVNetItem::From(Bank);
+	NetBank = OpenChest.IsValid() ? FSVNetItem::From(OpenChest->GetContents()) : FSVNetItem::From(Bank);
 	if (!Equipped.IsNone() && Inventory.Find(Equipped) == INDEX_NONE)
 	{
 		Equipped = NAME_None;
@@ -731,15 +731,18 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	Hits.Sort([](const FHitResult& A, const FHitResult& B) { return A.Distance < B.Distance; });
 	AActor* Target = nullptr;
 	FVector Where = FVector::ZeroVector;
+	const FHitResult* Struck = nullptr;
 	for (const FHitResult& Hit : Hits)
 	{
 		AActor* Actor = Hit.GetActor();
 		const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
 		// Players too (M4): whether a hit on a player does damage is the game mode's call (GAME_SPEC 10.1).
-		if (Hittable && Hittable->SVIsAlive())
+		// Structures too (M5): only their breakable parts, never the ground under them.
+		if (Hittable && Hittable->SVIsAlive() && Hittable->SVIsHittablePart(Hit.GetComponent(), Hit.Item))
 		{
 			Target = Actor;
 			Where = Hit.ImpactPoint;
+			Struck = &Hit;
 			break;
 		}
 		if (Hit.Component.IsValid() && Hit.Component->GetCollisionObjectType() == ECC_WorldStatic)
@@ -784,7 +787,7 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	{
 		Method = ESVHitMethod::MeleeRunning;
 	}
-	LandHit(Target, Where, Damage, Method, Weapon.StaggerS);
+	LandHit(Target, Where, Damage, Method, Weapon.StaggerS, Struck);
 }
 
 void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, const FVector& Origin, const FVector& Direction)
@@ -811,15 +814,15 @@ void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, c
 	}
 	AActor* Actor = Hit.GetActor();
 	const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
-	if (!Hittable || !Hittable->SVIsAlive())
+	if (!Hittable || !Hittable->SVIsAlive() || !Hittable->SVIsHittablePart(Hit.GetComponent(), Hit.Item))
 	{
 		return;
 	}
 	const bool bMoving = GetVelocity().Size2D() > Data.Weapons.MovingShotSpeedMps * CmPerM;
-	LandHit(Actor, Hit.ImpactPoint, Weapon.Damage, bMoving ? ESVHitMethod::FirearmMoving : ESVHitMethod::FirearmStanding, 0.0);
+	LandHit(Actor, Hit.ImpactPoint, Weapon.Damage, bMoving ? ESVHitMethod::FirearmMoving : ESVHitMethod::FirearmStanding, 0.0, &Hit);
 }
 
-void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS)
+void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS, const FHitResult* Struck)
 {
 	ISVHittable* Hittable = Cast<ISVHittable>(Target);
 	if (!Hittable)
@@ -844,6 +847,13 @@ void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, 
 	Hit.Instigator = GetController();
 	Hit.InstigatorKey = PlayerKey;
 	Hit.Cause = FString::Printf(TEXT("Killed by %s"), *GetLabelText());
+	if (Struck)
+	{
+		Hit.Component = Struck->GetComponent();
+		Hit.Item = Struck->Item;
+	}
+	const bool bFirearm = Method == ESVHitMethod::FirearmMoving || Method == ESVHitMethod::FirearmStanding;
+	Hit.StructureSource = bFirearm ? FName(TEXT("firearm")) : FName(TEXT("melee"));
 	Hittable->SVApplyHit(Hit);
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVHit: %s %s %.1f%s on %s"), *PlayerKey, *HitMethodName(Method).ToString(), Damage, Hit.bWeakPoint ? TEXT(" weak point") : TEXT(""), *Target->GetName());
 	ClientHitConfirm(Hit.bWeakPoint, !Hittable->SVIsAlive());
@@ -970,6 +980,13 @@ void ASVCharacter::ServerUseItem_Implementation(FName Item)
 		Inventory.Remove(Item, 1);
 		Vitals.Thirst = FMath::Min(Data.Player.Survival.ThirstMax, Vitals.Thirst + Def->Restores);
 		break;
+	case ESVItemKind::Explosive:
+		// The game mode places it where this body looks and takes the item (GAME_SPEC 9.2).
+		if (!Services || !Services->PlaceExplosive || !Services->PlaceExplosive(*this, *Def, EyeLocation(), GetBaseAimRotation().Vector()))
+		{
+			return;
+		}
+		break;
 	default:
 		Refuse(FString::Printf(TEXT("tried to use %s, which cannot be used"), *Item.ToString()));
 		return;
@@ -1004,6 +1021,14 @@ FString ASVCharacter::GetFocusText() const
 	if (const ASVLootContainer* Container = Cast<ASVLootContainer>(Focus))
 	{
 		const FName Kind = Container->GetObjectKind();
+		if (Kind == ASVLootContainer::ChestKind)
+		{
+			return TEXT("[E] Open chest");
+		}
+		if (Kind == TEXT("loose_items"))
+		{
+			return TEXT("[E] Pick up");
+		}
 		if (Container->IsEmpty())
 		{
 			return TEXT("Empty");
@@ -1021,7 +1046,7 @@ void ASVCharacter::RequestInteract()
 {
 	if (bBankOpen)
 	{
-		bBankOpen = false;
+		CloseBank();
 		return;
 	}
 	if (AActor* Focus = FindFocus())
@@ -1053,6 +1078,20 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 		Refuse(FString::Printf(TEXT("tried to use %s from too far away"), *Target->GetName()));
 		return;
 	}
+	if (ASVLootContainer* Chest = Cast<ASVLootContainer>(Target); Chest && Chest->GetObjectKind() == ASVLootContainer::ChestKind)
+	{
+		// M5: a built chest opens like the Bank, with its own contents (GAME_SPEC 9.1).
+		if (Services && Services->CanOpenChest && !Services->CanOpenChest(*this, *Chest))
+		{
+			ClientNotice(TEXT("This chest is not yours"));
+			return;
+		}
+		OpenChest = Chest;
+		PublishInventory();
+		ClientOpenChest(true);
+		ClientOpenBank(true);
+		return;
+	}
 	if (ASVLootContainer* Container = Cast<ASVLootContainer>(Target))
 	{
 		const int32 Moved = FSVInventory::MoveAll(Data, Container->GetContents(), Inventory, Data.Player.Slots, SolarVoid::PlayerRules::CarryKg(Data, Attributes));
@@ -1064,7 +1103,9 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 	}
 	else if (Cast<ASVBank>(Target))
 	{
+		OpenChest = nullptr;
 		PublishInventory();
+		ClientOpenChest(false);
 		ClientOpenBank(true);
 	}
 }
@@ -1093,7 +1134,19 @@ void ASVCharacter::ServerBank_Implementation(ESVBankOp Op, FName Item, int32 Cou
 	{
 		return;
 	}
-	if (!IsNearBank())
+	ASVLootContainer* Chest = OpenChest.Get();
+	if (Chest)
+	{
+		const double Reach = FSVGameData::Get().Player.InteractReachM * CmPerM + FSVGameData::Get().Player.CapsuleHalfHeightCm;
+		if (FVector::Dist2D(Chest->GetActorLocation(), GetActorLocation()) > Reach + Chest->GetHalfExtent().Size2D() || (Services && Services->CanOpenChest && !Services->CanOpenChest(*this, *Chest)))
+		{
+			OpenChest = nullptr;
+			Refuse(TEXT("used a chest from too far away or without the right"));
+			PublishInventory();
+			return;
+		}
+	}
+	else if (!IsNearBank())
 	{
 		Refuse(TEXT("used a bank from too far away"));
 		return;
@@ -1110,9 +1163,12 @@ void ASVCharacter::ServerBank_Implementation(ESVBankOp Op, FName Item, int32 Cou
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
-	FSVInventory& From = Op == ESVBankOp::Deposit ? Inventory : Bank;
-	FSVInventory& To = Op == ESVBankOp::Deposit ? Bank : Inventory;
-	const int32 ToSlots = Op == ESVBankOp::Deposit ? -1 : Data.Player.Slots;
+	FSVInventory& Store = Chest ? Chest->GetContents() : Bank;
+	FSVInventory& From = Op == ESVBankOp::Deposit ? Inventory : Store;
+	FSVInventory& To = Op == ESVBankOp::Deposit ? Store : Inventory;
+	const FSVPieceDef* ChestDef = Data.Building.FirstOfKind(ESVPieceKind::Chest);
+	const int32 StoreSlots = Chest ? (ChestDef ? ChestDef->Slots : 0) : -1;
+	const int32 ToSlots = Op == ESVBankOp::Deposit ? StoreSlots : Data.Player.Slots;
 	const double ToKg = Op == ESVBankOp::Deposit ? -1.0 : SolarVoid::PlayerRules::CarryKg(Data, Attributes);
 	const int32 Moved = Item.IsNone() ? FSVInventory::MoveAll(Data, From, To, ToSlots, ToKg)
 		: FSVInventory::Move(Data, From, To, Item, Count < 0 ? From.Count(Item) : Count, ToSlots, ToKg);
@@ -1120,6 +1176,18 @@ void ASVCharacter::ServerBank_Implementation(ESVBankOp Op, FName Item, int32 Cou
 	if (AppliedTransfers.Num() > MaxRememberedTransfers)
 	{
 		AppliedTransfers.RemoveAt(0, AppliedTransfers.Num() - MaxRememberedTransfers);
+	}
+	if (Chest)
+	{
+		Chest->ServerContentsChanged();
+		if (Services && Services->ChestChanged)
+		{
+			Services->ChestChanged(*Chest);
+		}
+		UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVChest: %s %s %s moved %d; chest holds %d stack(s)"), *PlayerKey, Op == ESVBankOp::Deposit ? TEXT("deposit") : TEXT("withdraw"),
+			Item.IsNone() ? TEXT("everything") : *Item.ToString(), Moved, Chest->GetContents().Stacks.Num());
+		PublishInventory();
+		return;
 	}
 	BankTransfers += 1;
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVBank: %s %s %s moved %d; bank holds %d Catalyst, carried %d"), *PlayerKey,
@@ -1131,6 +1199,132 @@ void ASVCharacter::ServerBank_Implementation(ESVBankOp Op, FName Item, int32 Cou
 void ASVCharacter::ClientOpenBank_Implementation(bool bOpen)
 {
 	bBankOpen = bOpen;
+}
+
+void ASVCharacter::ClientOpenChest_Implementation(bool bOpen)
+{
+	bChestOpen = bOpen;
+}
+
+void ASVCharacter::CloseBank()
+{
+	if (bBankOpen && bChestOpen)
+	{
+		ServerCloseStorage();
+	}
+	bBankOpen = false;
+	bChestOpen = false;
+}
+
+void ASVCharacter::ServerCloseStorage_Implementation()
+{
+	if (OpenChest.IsValid())
+	{
+		OpenChest = nullptr;
+		PublishInventory();
+	}
+}
+
+bool ASVCharacter::ServerTakeItems(const TArray<FSVItemCost>& Items)
+{
+	TMap<FName, int32> Need;
+	for (const FSVItemCost& C : Items)
+	{
+		Need.FindOrAdd(C.Item) += C.Count;
+	}
+	for (const TPair<FName, int32>& N : Need)
+	{
+		if (Inventory.Count(N.Key) < N.Value)
+		{
+			return false;
+		}
+	}
+	for (const TPair<FName, int32>& N : Need)
+	{
+		Inventory.Remove(N.Key, N.Value);
+	}
+	PublishInventory();
+	return true;
+}
+
+FVector ASVCharacter::CheckedOrigin(const FVector& Origin, const TCHAR* What)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	if (FVector::Dist(Origin, EyeLocation()) > Data.Player.AimOriginToleranceCm)
+	{
+		Refuse(FString::Printf(TEXT("claimed a %s origin %.1f m from its eyes (the eyes are used)"), What, FVector::Dist(Origin, EyeLocation()) / CmPerM));
+		return EyeLocation();
+	}
+	return Origin;
+}
+
+void ASVCharacter::RequestBuild(FName Piece, double YawDeg)
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+	FVector Origin;
+	FRotator Rotation;
+	PC->GetPlayerViewPoint(Origin, Rotation);
+	ServerBuild(Piece, float(YawDeg), Origin, Rotation.Vector());
+}
+
+void ASVCharacter::ServerBuild_Implementation(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction)
+{
+	if (!ConsumeRequest() || bDead)
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero() || !Data.Building.FindPiece(Piece))
+	{
+		Refuse(FString::Printf(TEXT("asked to build %s in no direction or an unknown piece"), *Piece.ToString().Left(64)));
+		return;
+	}
+	const FVector From = CheckedOrigin(Origin, TEXT("build"));
+	// The piece goes where the view meets the world, never further than build_reach_m (the Build rules check reach again).
+	const FVector To = From + Dir * Data.Building.BuildReachM * CmPerM;
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBuildAim), false, this);
+	const FVector Where = GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) ? Hit.ImpactPoint : To;
+	if (Services && Services->BuildPiece)
+	{
+		Services->BuildPiece(*this, Piece, Where, YawDeg);
+	}
+}
+
+void ASVCharacter::RequestStructure(ESVStructureOp Op)
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+	FVector Origin;
+	FRotator Rotation;
+	PC->GetPlayerViewPoint(Origin, Rotation);
+	ServerStructure(Op, Origin, Rotation.Vector());
+}
+
+void ASVCharacter::ServerStructure_Implementation(ESVStructureOp Op, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction)
+{
+	if (!ConsumeRequest() || bDead)
+	{
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero() || uint8(Op) > uint8(ESVStructureOp::Repair))
+	{
+		Refuse(TEXT("sent a malformed salvage or repair request"));
+		return;
+	}
+	if (Services && Services->StructureOp)
+	{
+		Services->StructureOp(*this, Op, CheckedOrigin(Origin, TEXT("salvage/repair")), Dir);
+	}
 }
 
 void ASVCharacter::ClientNotice_Implementation(const FString& Text)

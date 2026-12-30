@@ -322,16 +322,38 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 
 	DrawSocial(Body, ServerNow);
 
+	// Build mode (M5): the piece, what it costs, and the keys.
+	if (PC && PC->IsBuildMode() && FSVGameData::IsGlobalValid())
+	{
+		const FSVBuildingData& Building = FSVGameData::Get().Building;
+		if (const FSVPieceDef* Def = Building.FindPiece(PC->GetBuildPiece()))
+		{
+			const TArray<FSVItemCost>& Cost = Def->Kind == ESVPieceKind::ClaimMarker ? Building.ClaimCost : Def->Cost;
+			TArray<FString> Parts;
+			for (const FSVItemCost& C : Cost)
+			{
+				Parts.Add(FString::Printf(TEXT("%d %s"), C.Count, *ItemName(C.Item)));
+			}
+			const FString Line = FString::Printf(TEXT("BUILD  %s  (%s)    wheel: piece   R: turn   click: place   X: salvage   V: repair   B: leave"),
+				*Def->Name, Parts.IsEmpty() ? TEXT("free") : *FString::Join(Parts, TEXT(", ")));
+			float W = 0.0f;
+			float H = 0.0f;
+			GetTextSize(Line, W, H, GEngine->GetMediumFont());
+			DrawText(Line, Amber, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.82f, GEngine->GetMediumFont());
+		}
+	}
+
 	// Bank screen (GAME_SPEC 9.4).
 	if (Body.IsBankOpen())
 	{
-		TArray<FString> Panel = { TEXT("BANK"), TEXT("1 deposit everything   2 withdraw everything   3 deposit Catalyst   4 withdraw Catalyst   E close"), TEXT("") };
+		const bool bChest = Body.IsChestOpen();
+		TArray<FString> Panel = { bChest ? TEXT("CHEST") : TEXT("BANK"), TEXT("1 deposit everything   2 withdraw everything   3 deposit Catalyst   4 withdraw Catalyst   E close"), TEXT("") };
 		Panel.Add(TEXT("Carried:"));
 		for (const FSVNetItem& Stack : Body.GetInventory())
 		{
 			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));
 		}
-		Panel.Add(TEXT("In the bank:"));
+		Panel.Add(bChest ? TEXT("In the chest:") : TEXT("In the bank:"));
 		for (const FSVNetItem& Stack : Body.GetBank())
 		{
 			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));

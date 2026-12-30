@@ -422,6 +422,7 @@ void USVNetCheckSubsystem::TickLoop(APlayerController* PC, ASVCharacter* Body, f
 		{
 			CatalystCarried = CountOf(Body->GetInventory(), Catalyst);
 			Admin(PC, TEXT("sv.Admin.Teleport me 2 2"));
+			Admin(PC, TEXT("sv.Admin.Place me bank 4 once")); // M5: Banks exist only where built
 			LoopStep(GoBank, FString::Printf(TEXT("carrying %d Catalyst; going to the Anchor"), CatalystCarried));
 		}
 		return;

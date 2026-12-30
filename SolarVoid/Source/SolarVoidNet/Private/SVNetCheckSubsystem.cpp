@@ -42,6 +42,10 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bCheat = FParse::Param(Cmd, TEXT("SVNetCheckCheat"));
 	FParse::Value(Cmd, TEXT("SVNetCheckRestart="), RestartRole);
 	FParse::Value(Cmd, TEXT("SVNetCheckBot="), BotIndex);
+	bBuild = FParse::Param(Cmd, TEXT("SVNetCheckBuild"));
+	bPlotSun = FParse::Param(Cmd, TEXT("SVNetCheckPlotSun"));
+	FParse::Value(Cmd, TEXT("SVNetCheckAnchorWipe="), WipeRole);
+	bHashLog = FParse::Param(Cmd, TEXT("SVBlockHashLog"));
 }
 
 TStatId USVNetCheckSubsystem::GetStatId() const
@@ -58,15 +62,26 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	WallSeconds += DeltaTime;
+	if (bHashLog && World->GetNetMode() == NM_Client)
+	{
+		HashWatcher.Tick(*World, DeltaTime, *FString::Printf(TEXT("client%s"), FString(FCommandLine::Get()).Contains(TEXT("netc1")) ? TEXT("B") : TEXT("A")));
+	}
 
 	// Only a real network client counts: the point is to prove replication through a dedicated server.
 	APlayerController* PC = World->GetFirstPlayerController();
 	APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
-	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop || BotIndex >= 0) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
+	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop || BotIndex >= 0 || WipeRole == TEXT("A")) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
 	{
 		// After a collapse death the player chooses when to respawn (M3): ask, as Space would.
 		NextRespawnAsk = WallSeconds + 2.0;
 		PC->ConsoleCommand(TEXT("SVRespawn"));
+	}
+	if (WipeRole == TEXT("B") && Step >= 2 && World->GetNetMode() == NM_Client && PC && !LocalPawn && ActiveSeconds > 0.0)
+	{
+		// The bait has done its part once it dies inside the ring (its body is the Echoes' food).
+		bPassed = true;
+		Finish(true, TEXT("B died inside the ring as the bait"));
+		return;
 	}
 	if (World->GetNetMode() != NM_Client || !LocalPawn)
 	{
@@ -81,7 +96,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	{
 		FirstPawn = LocalPawn;
 	}
-	if (bLoop || bLogoutReset || bExpectLoginDeath || !PvpRole.IsEmpty() || bCheat || !RestartRole.IsEmpty() || BotIndex >= 0)
+	if (bLoop || bLogoutReset || bExpectLoginDeath || !PvpRole.IsEmpty() || bCheat || !RestartRole.IsEmpty() || BotIndex >= 0 || bBuild || !WipeRole.IsEmpty() || bPlotSun)
 	{
 		ActiveSeconds += DeltaTime;
 		if (ActiveSeconds > TimeoutSeconds)
@@ -93,6 +108,9 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		if (Body)
 		{
 			if (BotIndex >= 0) { TickBot(PC, Body, DeltaTime); }
+			else if (bBuild) { TickBuild(PC, Body, DeltaTime); }
+			else if (bPlotSun) { TickPlotSun(PC, Body, DeltaTime); }
+			else if (!WipeRole.IsEmpty()) { TickAnchorWipe(PC, Body, DeltaTime); }
 			else if (!RestartRole.IsEmpty()) { TickRestart(PC, Body, DeltaTime); }
 			else if (bCheat) { TickCheat(PC, Body, DeltaTime); }
 			else if (!PvpRole.IsEmpty()) { TickPvp(PC, Body, DeltaTime); }

@@ -72,6 +72,7 @@ void USVNetCheckSubsystem::TickCheat(APlayerController* PC, ASVCharacter* Body, 
 			Admin(PC, TEXT("sv.Admin.Give me knife 1"));
 			Admin(PC, FString::Printf(TEXT("sv.Admin.Give me %s 3"), *Catalyst.ToString()));
 			Admin(PC, TEXT("sv.Admin.Teleport me 2 2"));
+			Admin(PC, TEXT("sv.Admin.Place me bank 4 once")); // M5: Banks exist only where built
 			LoopStep(Setup, TEXT("given a knife and 3 Catalyst, in the Anchor"));
 		}
 		return;

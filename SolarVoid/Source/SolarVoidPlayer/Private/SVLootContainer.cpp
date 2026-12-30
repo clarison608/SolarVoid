@@ -42,6 +42,8 @@ namespace
 	}
 }
 
+const FName ASVLootContainer::ChestKind(TEXT("chest"));
+
 ASVLootContainer::ASVLootContainer()
 {
 	bReplicates = true;
@@ -62,6 +64,16 @@ void ASVLootContainer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ASVLootContainer, ObjectKind);
 	DOREPLIFETIME(ASVLootContainer, bEmpty);
+	DOREPLIFETIME(ASVLootContainer, SunLook);
+}
+
+void ASVLootContainer::ServerSetSunLook(uint8 Look)
+{
+	if (Look != SunLook)
+	{
+		SunLook = Look;
+		ApplyLook();
+	}
 }
 
 void ASVLootContainer::ServerSetup(FName InObjectKind, const TArray<FSVItemStack>& InContents, bool bInDestroyWhenEmpty)
@@ -110,7 +122,9 @@ void ASVLootContainer::ApplyLook()
 		// An emptied box goes dark so players can tell at a glance.
 		const FSVVisualDef* Visual = FSVGameData::Get().FindVisual(Def.VisualId);
 		const FLinearColor Colour = Visual ? Visual->Color : FLinearColor::White;
-		Material->SetVectorParameterValue(TEXT("Color"), bEmpty ? Colour * 0.25f : Colour);
+		// Loose items fade, then crack, in the sun (GAME_SPEC 9.4): paler, then dark and reddish.
+		const FLinearColor Sunned = SunLook >= 2 ? FLinearColor::LerpUsingHSV(Colour, FLinearColor(0.35f, 0.12f, 0.08f), 0.6f) : SunLook == 1 ? FLinearColor::LerpUsingHSV(Colour, FLinearColor::White, 0.5f) : Colour;
+		Material->SetVectorParameterValue(TEXT("Color"), bEmpty ? Sunned * 0.25f : Sunned);
 	}
 }
 
@@ -124,7 +138,11 @@ ASVBank::ASVBank()
 	SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
 	Box = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Box"));
 	Box->SetupAttachment(GetRootComponent());
-	Box->SetCollisionProfileName(TEXT("BlockAll"));
+	// M5: Banks are built pieces; their blocking shape is the structure's (same for every player). This box is looked at only.
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Box->SetCollisionObjectType(ECC_WorldDynamic);
+	Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Box->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	Box->SetMobility(EComponentMobility::Movable);
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Label"));
 	Label->SetupAttachment(GetRootComponent());
@@ -148,7 +166,7 @@ void ASVBank::BeginPlay()
 		return;
 	}
 	const FSVWorldObjectDef& Def = FSVGameData::Get().Items.WorldObject(TEXT("bank"));
-	// The server needs the mesh too: it is the Bank's collision.
+	// The server needs the mesh too: players focus it to open the Bank.
 	ApplyVisual(Box, Def.VisualId, Def.SizeCm, this);
 	Label->SetRelativeLocation(FVector(0.0, 0.0, Def.SizeCm.Z + 40.0));
 }

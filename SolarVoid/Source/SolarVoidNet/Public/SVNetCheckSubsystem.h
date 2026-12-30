@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "SVBlockHash.h"
+#include "SVZoneCoord.h"
 #include "SVNetCheckSubsystem.generated.h"
 
 /**
@@ -22,6 +24,11 @@
  * -SVNetCheckRestart=setup|verify|final plays one phase of Scripts/RunRestartTest.ps1.
  * -SVNetCheckCheat plays a cheating client: every malformed request must be refused with no change.
  * -SVNetCheckPvp=A|B|C plays one role of the Anchor flag test (GAME_SPEC 10.1) with accounts netc0, netc1 and netc2.
+ * M5:
+ * -SVNetCheckBuild plays Scripts/RunBuildTest.ps1 (netc0 builds and blows up a tower, netc1 watches).
+ * -SVNetCheckAnchorWipe=A|B plays Scripts/RunAnchorWipeTest.ps1.
+ * -SVNetCheckPlotSun plays Scripts/RunPlotSunTest.ps1.
+ * -SVBlockHashLog logs the blocking hash of every zone with structures once it settles (any mode).
  */
 UCLASS()
 class SOLARVOIDNET_API USVNetCheckSubsystem : public UTickableWorldSubsystem
@@ -54,6 +61,37 @@ private:
 	/** M4 (-SVNetCheckRestart=setup|verify|final): one phase of the restart test (SVNetCheckRestart.cpp). */
 	void TickRestart(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	FString RestartRole;
+	/** M5 (-SVNetCheckBuild): the five-storey tower check (SVNetCheckBuild.cpp). */
+	void TickBuild(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	bool bBuild = false;
+	bool BuildZoneSet = false;
+	FZoneCoord BuildZone;
+	int32 BuildCandidate = 0;
+	int32 BuildTowerPieces = 0;
+	int32 BuildCharges = 0;
+	double BuildGroundZ = 0.0;
+	double BuildGiveCooldown = 0.0;
+	TMap<int32, double> BuildCharged;
+	int64 BuildBytesStart = -1;
+	double BuildBytesSeconds = 0.0;
+	double BuildAvgKbps = 0.0;
+	double BuildPeakKbps = 0.0;
+	/** M5 (-SVNetCheckAnchorWipe=A|B): Echoes wipe out an Anchor plot (SVNetCheckAnchorWipe.cpp). */
+	void TickAnchorWipe(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	FString WipeRole;
+	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
+	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	bool bPlotSun = false;
+	FVector WipeBait = FVector::ZeroVector;
+	int32 WipeChests = 0;
+	int32 WipeLeft = 0;
+	int32 WipeWaypoint = 0;
+	int32 WipeTurned = 0;
+	int32 WipeShots = 0;
+	double WipeBrokenAt = -1.0;
+	double WipeLastLure = 0.0;
+	bool bHashLog = false;
+	FSVBlockHashWatcher HashWatcher;
 	/** M4 (-SVNetCheckBot=<index>): a bot that keeps playing for -SVNetCheckSeconds (SVNetCheckBot.cpp). */
 	void TickBot(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	void BotActivity(int32 Next);

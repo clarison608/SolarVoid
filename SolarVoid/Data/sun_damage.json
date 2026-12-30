@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "notes": "Sun damage to loose items on the ground (GAME_SPEC 9.4): SurvivalHours = base_hours + tier_hours * (Tier / max_tier) + durability_hours * (Durability / MaxDurability). Tier is the item's tier index below; items have no durability yet, so they count as full (spec). Hours are real time, divided by server.json time_scale in development (owner ruling: every timer scales). Time under a roof does not count; damage already taken stays. fade_at and crack_at are fractions of the survival time where the item starts to fade and to crack ([ASSUMPTION]). check_interval_s is how often the server updates loose items.",
+  "base_hours": 24.0,
+  "tier_hours": 12.0,
+  "durability_hours": 12.0,
+  "tiers": { "scrap": 0, "common": 1, "military": 2, "prototype": 3 },
+  "fade_at": 0.5,
+  "crack_at": 0.8,
+  "check_interval_s": 5.0
+}

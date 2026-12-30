@@ -418,6 +418,17 @@ struct SOLARVOIDCORE_API FSVWeaponDef
 	double SpreadDeg = 0.0;
 };
 
+/** A placed explosive (GAME_SPEC 8, weapons.json explosives). Damage falls off to half at the edge of the radius. */
+struct SOLARVOIDCORE_API FSVExplosiveDef
+{
+	FName Id;
+	double Damage = 0.0;
+	double RadiusM = 0.0;
+	double FuseS = 0.0;
+	double NoiseM = 0.0;
+	double PlaceReachM = 0.0;
+};
+
 struct SOLARVOIDCORE_API FSVWeaponData
 {
 	double MovingShotSpeedMps = 0.0;
@@ -426,8 +437,10 @@ struct SOLARVOIDCORE_API FSVWeaponData
 	/** How early an attack may arrive (network bunching) without being refused; the average rate still holds. */
 	double RateJitterS = 0.0;
 	TArray<FSVWeaponDef> Weapons;
+	TArray<FSVExplosiveDef> Explosives;
 
 	const FSVWeaponDef* Find(FName Id) const { return Weapons.FindByPredicate([Id](const FSVWeaponDef& W) { return W.Id == Id; }); }
+	const FSVExplosiveDef* FindExplosive(FName Id) const { return Explosives.FindByPredicate([Id](const FSVExplosiveDef& E) { return E.Id == Id; }); }
 };
 
 enum class ESVItemKind : uint8
@@ -438,6 +451,10 @@ enum class ESVItemKind : uint8
 	Food,
 	Drink,
 	Clothing,
+	/** Pays for building pieces (M5). */
+	Material,
+	/** Placed and set off (M5). */
+	Explosive,
 };
 
 struct SOLARVOIDCORE_API FSVItemDef
@@ -450,6 +467,8 @@ struct SOLARVOIDCORE_API FSVItemDef
 	int32 Stack = 1;
 	FName Weapon;
 	double Restores = 0.0;
+	/** weapons.json explosives id, for Kind == Explosive. */
+	FName Explosive;
 };
 
 /** A placeholder object in the world: its gameplay size and look. */
@@ -517,6 +536,122 @@ struct SOLARVOIDCORE_API FSVLightingData
 	double ZoneLabelHeightM = 0.0;
 };
 
+/** Building pieces (GAME_SPEC 9.1, building.json). */
+enum class ESVPieceKind : uint8
+{
+	Foundation,
+	Wall,
+	Door,
+	Floor,
+	Roof,
+	Stairs,
+	Chest,
+	Bank,
+	ClaimMarker,
+};
+
+struct SOLARVOIDCORE_API FSVMaterialDef
+{
+	FName Id;
+	/** The item that pays for and is salvaged from this material. */
+	FName Item;
+	double Health = 0.0;
+	double Weight = 0.0;
+	/** Load (in weight units) a full-health piece can carry. */
+	double Capacity = 0.0;
+	/** Sideways or hanging steps a piece of this material may reach from vertical support. */
+	int32 Span = 0;
+};
+
+/** One box of a piece, in the piece frame (metres; x along the piece, z up; pitch tilts it about y). */
+struct SOLARVOIDCORE_API FSVPieceShape
+{
+	FVector OffsetM = FVector::ZeroVector;
+	FVector SizeM = FVector::ZeroVector;
+	double PitchDeg = 0.0;
+};
+
+struct SOLARVOIDCORE_API FSVItemCost
+{
+	FName Item;
+	int32 Count = 0;
+};
+
+struct SOLARVOIDCORE_API FSVPieceDef
+{
+	FName Id;
+	FString Name;
+	ESVPieceKind Kind = ESVPieceKind::Wall;
+	FName Material;
+	TArray<FSVItemCost> Cost;
+	double HealthMultiplier = 1.0;
+	double WeightMultiplier = 1.0;
+	/** Furniture: placed freely instead of on the 1 m grid. */
+	bool bFree = false;
+	/** Chests: how many stacks they hold. */
+	int32 Slots = 0;
+	TArray<FSVPieceShape> Shapes;
+
+	/** Bounds of all shapes in the piece frame (metres, yaw 0). */
+	FBox LocalBoundsM() const;
+	bool IsStorage() const { return Kind == ESVPieceKind::Chest; }
+};
+
+struct SOLARVOIDCORE_API FSVBuildingData
+{
+	double ConnectToleranceCm = 0.0;
+	/** Player pieces may overlap where the overlap is at most this thin in two directions (wall corners). */
+	double CornerOverlapCm = 0.0;
+	double GroundToleranceCm = 0.0;
+	double GridM = 0.0;
+	/** % of full health lost per real hour outside Anchors (scaled by time_scale). */
+	double DecayPercentPerHour = 0.0;
+	/** % of full health lost per real day in Anchors (scaled by time_scale). */
+	double AnchorDecayPercentPerDay = 0.0;
+	double DecayIntervalS = 0.0;
+	double AnchorDamageMultiplier = 1.0;
+	double SalvageFraction = 0.0;
+	double BuildReachM = 0.0;
+	TMap<FName, double> DamageMultipliers;
+	double CollapseWaveS = 0.0;
+	int32 MaxBreaksPerWave = 0;
+	int32 ClientMaxDebris = 0;
+	double DebrisSeconds = 0.0;
+	int32 DebrisChunksPerCell = 0;
+	double CollapseNoiseRadiusM = 0.0;
+	double RoofCheckM = 0.0;
+	/** An Echo hunting or investigating that has been pushing against something this long, below this fraction of its speed, attacks the structure in its way. */
+	double EchoStuckS = 0.0;
+	double EchoStuckSpeedFraction = 0.0;
+	double PlotSizeM = 0.0;
+	double PlotGapM = 0.0;
+	double PlotMarginM = 0.0;
+	TArray<FSVItemCost> ClaimCost;
+	TArray<FSVMaterialDef> Materials;
+	double CellHealthMultiplier = 1.0;
+	double CellWeightMultiplier = 1.0;
+	double CellCapacityMultiplier = 1.0;
+	TArray<FSVPieceDef> Pieces;
+
+	const FSVMaterialDef* FindMaterial(FName Id) const { return Materials.FindByPredicate([Id](const FSVMaterialDef& M) { return M.Id == Id; }); }
+	const FSVPieceDef* FindPiece(FName Id) const { return Pieces.FindByPredicate([Id](const FSVPieceDef& P) { return P.Id == Id; }); }
+	const FSVPieceDef* FirstOfKind(ESVPieceKind Kind) const { return Pieces.FindByPredicate([Kind](const FSVPieceDef& P) { return P.Kind == Kind; }); }
+	double DamageMultiplier(FName Source) const { const double* M = DamageMultipliers.Find(Source); return M ? *M : 1.0; }
+};
+
+/** sun_damage.json (GAME_SPEC 9.4). */
+struct SOLARVOIDCORE_API FSVSunDamageData
+{
+	double BaseHours = 0.0;
+	double TierHours = 0.0;
+	double DurabilityHours = 0.0;
+	TMap<FName, int32> Tiers;
+	int32 MaxTier = 0;
+	double FadeAt = 0.0;
+	double CrackAt = 0.0;
+	double CheckIntervalS = 0.0;
+};
+
 /** alignment.json (owner ruling, M4). */
 struct SOLARVOIDCORE_API FSVAlignmentData
 {
@@ -575,6 +710,8 @@ public:
 	FSVItemData Items;
 	FSVAbilityData Abilities;
 	FSVAlignmentData Alignment;
+	FSVBuildingData Building;
+	FSVSunDamageData SunDamage;
 
 	/** Files that must exist (without the .json extension). */
 	static const TArray<FString>& RequiredFiles();

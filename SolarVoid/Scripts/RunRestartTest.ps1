@@ -1,4 +1,5 @@
 # M4 restart test (GAME_SPEC 11.2, 11.4): a server restart keeps timers, inventories, banks, alignment, groups and PvP flags.
+# M5: and built structures (the Bank A builds in the Anchor; "build" snapshot lines: pieces, broken cells, plots).
 #   Run 1 (fresh region): A (netc0) and B (netc1) set up state: carried items, a bank deposit, alignment, a group and a PvP
 #          flag in the Anchor. A asks for a clean shutdown (sv.Admin.Shutdown: save, snapshot, exit).
 #   Run 2: everything must be back (checked on the clients and by comparing the server's snapshots). A changes its carried
@@ -126,6 +127,11 @@ Write-Host "Run 1 server: $(if ($Clean) { $Clean.Matches[0].Value } else { 'no c
 if (-not $Clean) { $Failures += 'no clean shutdown' }
 $Failures += Test-SaveFiles 'After the clean shutdown'
 $Shutdown = Get-Snapshot $S1.Log 'shutdown'
+# M5: the Bank A built in the Anchor is a saved structure; it must be in the snapshot (and so compared after each restart).
+$BuildKeys = @($Shutdown.Keys | Where-Object { $_ -like 'build *' })
+$BankSaved = @($BuildKeys | Where-Object { $Shutdown[$_] -match 'bank#' }).Count
+Write-Host "Structures in the snapshot: $($BuildKeys.Count) zone(s); Banks: $BankSaved"
+if ($BankSaved -lt 1) { $Failures += 'the built Bank is not in the saved structures' }
 
 # ---- Run 2: verify, change, autosave, then a forced kill ----
 $S2 = Start-Server 2

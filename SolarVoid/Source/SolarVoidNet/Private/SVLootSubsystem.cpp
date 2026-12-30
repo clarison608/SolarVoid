@@ -10,6 +10,8 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "SVBuildRules.h"
+#include "SVBuildSubsystem.h"
 #include "SVGameData.h"
 #include "SVLootContainer.h"
 #include "SVSeed.h"
@@ -23,6 +25,34 @@ namespace
 	constexpr double CmPerM = 100.0;
 	constexpr float SaveEveryS = 30.0f;
 	const FName LootBox(TEXT("loot_box"));
+	const FName LoosePile(TEXT("loose_items"));
+	/** Loose items dropped this close to a pile join it. */
+	constexpr double MergePileCm = 100.0;
+
+	TArray<TSharedPtr<FJsonValue>> StacksJson(const TArray<FSVItemStack>& Stacks);
+
+	TArray<FSVItemStack> ParseStacks(const TArray<TSharedPtr<FJsonValue>>& Items)
+	{
+		TArray<FSVItemStack> Out;
+		for (const TSharedPtr<FJsonValue>& ItemValue : Items)
+		{
+			const TSharedPtr<FJsonObject> I = ItemValue->AsObject();
+			if (!I.IsValid())
+			{
+				continue;
+			}
+			FSVItemStack Stack;
+			Stack.Item = FName(*I->GetStringField(TEXT("item")));
+			Stack.Count = I->GetIntegerField(TEXT("count"));
+			Stack.Loaded = I->GetIntegerField(TEXT("loaded"));
+			// Items removed from the data since the save are dropped.
+			if (FSVGameData::Get().Items.Find(Stack.Item) && Stack.Count > 0)
+			{
+				Out.Add(Stack);
+			}
+		}
+		return Out;
+	}
 
 	TSharedRef<FJsonObject> StackJson(const FSVItemStack& S)
 	{
@@ -31,6 +61,16 @@ namespace
 		O->SetNumberField(TEXT("count"), S.Count);
 		O->SetNumberField(TEXT("loaded"), S.Loaded);
 		return O;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> StacksJson(const TArray<FSVItemStack>& Stacks)
+	{
+		TArray<TSharedPtr<FJsonValue>> Items;
+		for (const FSVItemStack& Stack : Stacks)
+		{
+			Items.Add(MakeShared<FJsonValueObject>(StackJson(Stack)));
+		}
+		return Items;
 	}
 }
 
@@ -54,6 +94,8 @@ void USVLootSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		CollapsedHandle = Zones->OnZoneCollapsed.AddUObject(this, &USVLootSubsystem::OnZoneCollapsed);
 	}
 	InWorld.GetTimerManager().SetTimer(SaveTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Save(); }), SaveEveryS, true);
+	InWorld.GetTimerManager().SetTimer(SunTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { TickSun(); }),
+		float(FMath::Max(0.5, FSVGameData::Get().SunDamage.CheckIntervalS)), true);
 }
 
 void USVLootSubsystem::Deinitialize()
@@ -106,12 +148,48 @@ void USVLootSubsystem::Load()
 	for (const TSharedPtr<FJsonValue>& ZoneValue : *Zones)
 	{
 		const TSharedPtr<FJsonObject> Z = ZoneValue->AsObject();
-		const TArray<TSharedPtr<FJsonValue>>* Boxes = nullptr;
-		if (!Z.IsValid() || !Z->TryGetArrayField(TEXT("boxes"), Boxes))
+		if (!Z.IsValid())
 		{
 			continue;
 		}
-		FSavedZone& Zone = Saved.Add(FZoneCoord(Z->GetIntegerField(TEXT("x")), Z->GetIntegerField(TEXT("y"))));
+		const FZoneCoord Coord(Z->GetIntegerField(TEXT("x")), Z->GetIntegerField(TEXT("y")));
+		// M5: built chests and loose piles.
+		const TArray<TSharedPtr<FJsonValue>>* Chests = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* Piles = nullptr;
+		const bool bChests = Z->TryGetArrayField(TEXT("chests"), Chests);
+		const bool bPiles = Z->TryGetArrayField(TEXT("piles"), Piles);
+		if (bChests || bPiles)
+		{
+			FSavedChests& Extra = SavedChests.FindOrAdd(Coord);
+			Extra.Generation = Z->GetIntegerField(TEXT("generation"));
+			for (int32 I = 0; bChests && I < Chests->Num(); ++I)
+			{
+				const TSharedPtr<FJsonObject> C = (*Chests)[I]->AsObject();
+				const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+				if (C.IsValid() && C->TryGetArrayField(TEXT("items"), Items))
+				{
+					Extra.Chests.Add(C->GetIntegerField(TEXT("piece")), ParseStacks(*Items));
+				}
+			}
+			for (int32 I = 0; bPiles && I < Piles->Num(); ++I)
+			{
+				const TSharedPtr<FJsonObject> P = (*Piles)[I]->AsObject();
+				const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+				if (P.IsValid() && P->TryGetArrayField(TEXT("items"), Items))
+				{
+					FSavedPile& Pile = Extra.Piles.AddDefaulted_GetRef();
+					Pile.Location = FVector(P->GetNumberField(TEXT("x")), P->GetNumberField(TEXT("y")), P->GetNumberField(TEXT("z")));
+					Pile.SunExposedS = P->GetNumberField(TEXT("sun_s"));
+					Pile.Items = ParseStacks(*Items);
+				}
+			}
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Boxes = nullptr;
+		if (!Z->TryGetArrayField(TEXT("boxes"), Boxes))
+		{
+			continue;
+		}
+		FSavedZone& Zone = Saved.Add(Coord);
 		Zone.Generation = Z->GetIntegerField(TEXT("generation"));
 		for (const TSharedPtr<FJsonValue>& BoxValue : *Boxes)
 		{
@@ -123,23 +201,7 @@ void USVLootSubsystem::Load()
 			}
 			FSavedBox& Box = Zone.Boxes.AddDefaulted_GetRef();
 			Box.Index = B->GetIntegerField(TEXT("index"));
-			for (const TSharedPtr<FJsonValue>& ItemValue : *Items)
-			{
-				const TSharedPtr<FJsonObject> I = ItemValue->AsObject();
-				if (!I.IsValid())
-				{
-					continue;
-				}
-				FSVItemStack Stack;
-				Stack.Item = FName(*I->GetStringField(TEXT("item")));
-				Stack.Count = I->GetIntegerField(TEXT("count"));
-				Stack.Loaded = I->GetIntegerField(TEXT("loaded"));
-				// Items removed from the data since the save are dropped.
-				if (FSVGameData::Get().Items.Find(Stack.Item) && Stack.Count > 0)
-				{
-					Box.Items.Add(Stack);
-				}
-			}
+			Box.Items = ParseStacks(*Items);
 		}
 	}
 }
@@ -156,16 +218,36 @@ void USVLootSubsystem::Save() const
 		return;
 	}
 	TMap<FZoneCoord, TArray<const ASVLootContainer*>> ByZone;
+	TMap<FZoneCoord, TArray<const ASVLootContainer*>> ChestsByZone;
+	TMap<FZoneCoord, TArray<const ASVLootContainer*>> PilesByZone;
 	for (TActorIterator<ASVLootContainer> It(GetWorld()); It; ++It)
 	{
-		if (It->SaveIndex != INDEX_NONE && IsValid(*It))
+		if (!IsValid(*It))
+		{
+			continue;
+		}
+		if (It->SaveIndex != INDEX_NONE)
 		{
 			ByZone.FindOrAdd(Zones->ZoneAt(It->GetActorLocation())).Add(*It);
 		}
+		else if (It->ChestPieceId != INDEX_NONE)
+		{
+			ChestsByZone.FindOrAdd(It->ChestZone).Add(*It);
+		}
+		else if (It->GetObjectKind() == LoosePile && !It->IsEmpty())
+		{
+			PilesByZone.FindOrAdd(Zones->ZoneAt(It->GetActorLocation())).Add(*It);
+		}
 	}
+	TSet<FZoneCoord> AllZones;
+	for (const auto& P : ByZone) { AllZones.Add(P.Key); }
+	for (const auto& P : ChestsByZone) { AllZones.Add(P.Key); }
+	for (const auto& P : PilesByZone) { AllZones.Add(P.Key); }
+	for (const auto& P : SavedChests) { AllZones.Add(P.Key); }
 	TArray<TSharedPtr<FJsonValue>> ZoneValues;
-	for (const TPair<FZoneCoord, TArray<const ASVLootContainer*>>& Pair : ByZone)
+	for (const FZoneCoord& Coord : AllZones)
 	{
+		const TPair<FZoneCoord, TArray<const ASVLootContainer*>> Pair(Coord, ByZone.FindRef(Coord));
 		const FSVZoneRuntimeState* State = Zones->GetZoneState(Pair.Key);
 		if (!State)
 		{
@@ -188,7 +270,58 @@ void USVLootSubsystem::Save() const
 			B->SetArrayField(TEXT("items"), Items);
 			Boxes.Add(MakeShared<FJsonValueObject>(B));
 		}
-		Z->SetArrayField(TEXT("boxes"), Boxes);
+		if (ByZone.Contains(Coord))
+		{
+			Z->SetArrayField(TEXT("boxes"), Boxes);
+		}
+		// M5: chests and piles. Saved entries not yet claimed (their zone is not rebuilt yet) are kept.
+		TArray<TSharedPtr<FJsonValue>> ChestValues;
+		TArray<TSharedPtr<FJsonValue>> PileValues;
+		TSet<int32> LiveChests;
+		for (const ASVLootContainer* Chest : ChestsByZone.FindRef(Coord))
+		{
+			LiveChests.Add(Chest->ChestPieceId);
+			TSharedRef<FJsonObject> C = MakeShared<FJsonObject>();
+			C->SetNumberField(TEXT("piece"), Chest->ChestPieceId);
+			C->SetArrayField(TEXT("items"), StacksJson(const_cast<ASVLootContainer*>(Chest)->GetContents().Stacks));
+			ChestValues.Add(MakeShared<FJsonValueObject>(C));
+		}
+		for (const ASVLootContainer* Pile : PilesByZone.FindRef(Coord))
+		{
+			TSharedRef<FJsonObject> P = MakeShared<FJsonObject>();
+			const FVector L = Pile->GetActorLocation();
+			P->SetNumberField(TEXT("x"), L.X);
+			P->SetNumberField(TEXT("y"), L.Y);
+			P->SetNumberField(TEXT("z"), L.Z);
+			P->SetNumberField(TEXT("sun_s"), Pile->SunExposedS);
+			P->SetArrayField(TEXT("items"), StacksJson(const_cast<ASVLootContainer*>(Pile)->GetContents().Stacks));
+			PileValues.Add(MakeShared<FJsonValueObject>(P));
+		}
+		if (const FSavedChests* Pending = SavedChests.Find(Coord); Pending && Pending->Generation == State->Generation)
+		{
+			for (const TPair<int32, TArray<FSVItemStack>>& C : Pending->Chests)
+			{
+				if (!LiveChests.Contains(C.Key))
+				{
+					TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+					J->SetNumberField(TEXT("piece"), C.Key);
+					J->SetArrayField(TEXT("items"), StacksJson(C.Value));
+					ChestValues.Add(MakeShared<FJsonValueObject>(J));
+				}
+			}
+			for (const FSavedPile& Pile : Pending->Piles)
+			{
+				TSharedRef<FJsonObject> P = MakeShared<FJsonObject>();
+				P->SetNumberField(TEXT("x"), Pile.Location.X);
+				P->SetNumberField(TEXT("y"), Pile.Location.Y);
+				P->SetNumberField(TEXT("z"), Pile.Location.Z);
+				P->SetNumberField(TEXT("sun_s"), Pile.SunExposedS);
+				P->SetArrayField(TEXT("items"), StacksJson(Pile.Items));
+				PileValues.Add(MakeShared<FJsonValueObject>(P));
+			}
+		}
+		Z->SetArrayField(TEXT("chests"), ChestValues);
+		Z->SetArrayField(TEXT("piles"), PileValues);
 		ZoneValues.Add(MakeShared<FJsonValueObject>(Z));
 	}
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
@@ -243,9 +376,17 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 		return;
 	}
 	const FSVZoneTypeDef* Type = Data.Zones.FindType(State->ProfileType);
-	if (Type && Type->bPermanent)
+	// M5: loose piles saved in this generation lie where they were, with their sun time.
+	if (FSavedChests* Extra = SavedChests.Find(Coord); Extra && Extra->Generation == State->Generation)
 	{
-		SpawnBank(Coord);
+		for (const FSavedPile& Pile : Extra->Piles)
+		{
+			if (!Pile.Items.IsEmpty() && DropLooseItems(Pile.Location, Pile.Items, Pile.SunExposedS))
+			{
+				++Stats.PilesRestored;
+			}
+		}
+		Extra->Piles.Reset();
 	}
 	// Dead zones hold no loot (zones.json "none").
 	const FSVLootTable* Table = (Type && State->DeadZone == EDeadZone::None) ? Data.FindLootTable(Type->Loot) : nullptr;
@@ -313,39 +454,116 @@ void USVLootSubsystem::OnZoneCollapsed(const FZoneCoord& Coord)
 	}
 	Stats.BoxesCleared += Cleared;
 	Saved.Remove(Coord);
+	SavedChests.Remove(Coord);
 	if (Cleared > 0)
 	{
 		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLoot: zone %s collapsed; %d container(s) removed"), *Coord.ToString(), Cleared);
 	}
 }
 
-void USVLootSubsystem::SpawnBank(const FZoneCoord& Coord)
+ASVLootContainer* USVLootSubsystem::DropLooseItems(const FVector& Feet, const TArray<FSVItemStack>& Items, double SunExposedS)
 {
-	if (const TWeakObjectPtr<ASVBank>* Existing = Banks.Find(Coord); Existing && Existing->IsValid())
+	if (Items.IsEmpty())
 	{
-		return;
+		return nullptr;
 	}
-	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
 	const FSVGameData& Data = FSVGameData::Get();
-	// A little south of the centre, on reachable ground, so it is the first thing a player sees in the Anchor.
-	const double SizeM = Data.Server.ZoneSizeMeters;
-	FVector Feet;
-	if (!Zones || !Zones->FindGroundNear(Coord, FVector2D(SizeM * 0.5, SizeM * 0.5 - 8.0), Feet, false))
+	// Join a pile lying right here, so a broken chest leaves one heap and not many.
+	for (TActorIterator<ASVLootContainer> It(GetWorld()); It; ++It)
 	{
-		UE_LOG(LogSolarVoidNet, Error, TEXT("SVBank: no reachable ground for the Bank in zone %s"), *Coord.ToString());
-		return;
+		if (IsValid(*It) && It->GetObjectKind() == LoosePile && FVector::Dist(It->GetActorLocation(), Feet) <= MergePileCm)
+		{
+			for (const FSVItemStack& S : Items)
+			{
+				It->GetContents().Add(Data, S.Item, S.Count, -1, -1.0, S.Loaded);
+			}
+			It->SunExposedS = FMath::Min(It->SunExposedS, SunExposedS);
+			It->ServerContentsChanged();
+			return *It;
+		}
 	}
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	ASVBank* Bank = GetWorld()->SpawnActor<ASVBank>(ASVBank::StaticClass(), FTransform(FRotator::ZeroRotator, Feet), Params);
-	Banks.Add(Coord, Bank);
-	++Stats.Banks;
-	UE_LOG(LogSolarVoidNet, Log, TEXT("SVBank: Bank placed in zone %s at %s"), *Coord.ToString(), *Feet.ToCompactString());
+	ASVLootContainer* Pile = SpawnContainer(LoosePile, Feet, Items, true);
+	if (Pile)
+	{
+		Pile->SunExposedS = SunExposedS;
+		++Stats.PilesDropped;
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLoose: %d stack(s) dropped at %s"), Items.Num(), *Feet.ToCompactString());
+	}
+	return Pile;
+}
+
+bool USVLootSubsystem::TakeSavedChest(const FZoneCoord& Zone, int32 Generation, int32 PieceId, TArray<FSVItemStack>& OutItems)
+{
+	if (!bLoaded)
+	{
+		Load();
+	}
+	FSavedChests* Extra = SavedChests.Find(Zone);
+	if (!Extra || Extra->Generation != Generation)
+	{
+		return false;
+	}
+	return Extra->Chests.RemoveAndCopyValue(PieceId, OutItems);
+}
+
+int32 USVLootSubsystem::CountPiles() const
+{
+	return CountContainers(LoosePile);
+}
+
+void USVLootSubsystem::TickSun()
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>();
+	const double Step = FMath::Max(0.5, Data.SunDamage.CheckIntervalS);
+	TArray<ASVLootContainer*> Gone;
+	for (TActorIterator<ASVLootContainer> It(GetWorld()); It; ++It)
+	{
+		ASVLootContainer* Pile = *It;
+		if (!IsValid(Pile) || Pile->GetObjectKind() != LoosePile)
+		{
+			continue;
+		}
+		// GAME_SPEC 9.4: time under a roof does not count; damage already taken stays.
+		const bool bRoof = Build && Build->IsRunning() && Build->HasRoof(Pile->GetActorLocation() + FVector(0.0, 0.0, 60.0), Pile);
+		if (!bRoof)
+		{
+			Pile->SunExposedS += Step;
+		}
+		double Worst = 0.0;
+		TArray<FSVItemStack>& Stacks = Pile->GetContents().Stacks;
+		for (int32 I = Stacks.Num() - 1; I >= 0; --I)
+		{
+			const FSVItemDef* Def = Data.Items.Find(Stacks[I].Item);
+			// Items have no durability yet, so they count as full (sun_damage.json).
+			const double Life = SolarVoid::BuildRules::SunSurvivalSeconds(Data, Def ? Def->Tier : NAME_None, 1.0);
+			const double Fraction = Life > 0.0 ? Pile->SunExposedS / Life : 1.0;
+			if (Fraction >= 1.0)
+			{
+				UE_LOG(LogSolarVoidNet, Log, TEXT("SVLoose: %d %s at %s crumbled in the sun after %.0f s"), Stacks[I].Count, *Stacks[I].Item.ToString(),
+					*Pile->GetActorLocation().ToCompactString(), Pile->SunExposedS);
+				Stacks.RemoveAt(I);
+				++Stats.StacksSunLost;
+				continue;
+			}
+			Worst = FMath::Max(Worst, Fraction);
+		}
+		if (Stacks.IsEmpty())
+		{
+			Gone.Add(Pile);
+			continue;
+		}
+		Pile->ServerSetSunLook(uint8(SolarVoid::BuildRules::SunLook(Data.SunDamage, Worst)));
+	}
+	for (ASVLootContainer* Pile : Gone)
+	{
+		Pile->ServerContentsChanged(); // empty: it destroys itself
+	}
 }
 
 FString USVLootSubsystem::DebugInfo() const
 {
-	return FString::Printf(TEXT("loot boxes=%d (rolled %d, restored %d, cleared %d) bodies=%d catalyst_drops=%d banks=%d catalyst_in_boxes=%d"),
+	return FString::Printf(TEXT("loot boxes=%d (rolled %d, restored %d, cleared %d) bodies=%d catalyst_drops=%d loose_piles=%d catalyst_in_boxes=%d"),
 		CountContainers(LootBox), Stats.BoxesRolled, Stats.BoxesRestored, Stats.BoxesCleared, CountContainers(TEXT("player_body")),
-		CountContainers(TEXT("catalyst_drop")), Stats.Banks, Stats.CatalystInBoxes);
+		CountContainers(TEXT("catalyst_drop")), CountPiles(), Stats.CatalystInBoxes);
 }

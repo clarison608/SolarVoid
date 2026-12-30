@@ -6,6 +6,7 @@
 
 class ASVCharacter;
 class UInputAction;
+class UInstancedStaticMeshComponent;
 class UInputMappingContext;
 struct FInputActionValue;
 
@@ -15,6 +16,8 @@ struct FInputActionValue;
  *
  * Keys: WASD move, mouse look, Space jump, Shift sprint (hold), Ctrl crouch (hold), left mouse attack, R reload, E use,
  * Q/F/G abilities 1-3, Tab character sheet.
+ * Building (M5): B build mode on/off; in build mode the mouse wheel picks the piece, R turns it, left mouse places it.
+ * X salvages and V repairs the built piece in view (any time). 8 places an explosive charge.
  * Number keys depend on what is open:
  *   normal: 1-3 equip knife / heavy melee / rifle (data order), 4 use Catalyst, 5 eat, 6 drink, 7 put the weapon away;
  *   sheet:  1-3 pick an offered ability, or raise the rank of ability 1-3 when nothing is offered;
@@ -53,6 +56,11 @@ public:
 	UFUNCTION(Exec) void SVMarker();
 
 	bool IsSheetOpen() const { return bSheetOpen; }
+	/** M5 build mode: the piece being placed (none when off) and its yaw. */
+	FName GetBuildPiece() const;
+	bool IsBuildMode() const { return bBuildMode; }
+	double GetBuildYaw() const { return BuildYaw; }
+	virtual void PlayerTick(float DeltaTime) override;
 	/** Non-empty while the logout warning is showing. */
 	FString GetLogoutWarning() const;
 
@@ -89,6 +97,9 @@ private:
 	void Interact();
 	void NumberKey(int32 Number);
 	void UseFirstOfKind(uint8 Kind);
+	void ToggleBuild();
+	void CycleBuild(int32 Step);
+	void UpdatePreview();
 
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> MappingContext;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
@@ -105,6 +116,17 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> AcceptAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MarkerAction;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInputAction>> NumberActions;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> BuildAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> SalvageAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RepairAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> WheelUpAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> WheelDownAction;
+	/** Client-only outline of the piece about to be placed. */
+	UPROPERTY(Transient) TObjectPtr<UInstancedStaticMeshComponent> Preview;
+
+	bool bBuildMode = false;
+	int32 BuildIndex = 0;
+	double BuildYaw = 0.0;
 
 	bool bSheetOpen = false;
 	double LastFireAt = -1000.0;

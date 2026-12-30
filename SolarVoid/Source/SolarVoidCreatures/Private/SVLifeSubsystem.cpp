@@ -615,6 +615,36 @@ void USVLifeSubsystem::DriveActors(float DeltaTime)
 				}
 			}
 		}
+		// M5: a goal shut in by walls has no route; an Echo that wants it goes straight at it, and so meets the walls.
+		const bool bPressing = R.IsEcho() && (R.Mind == ESVMind::Hunt || R.Mind == ESVMind::Investigate);
+		if (bPressing && bMoving && Direction.IsNearlyZero() && FVector::Dist2D(R.Goal, Feet) > 150.0)
+		{
+			Direction = R.Goal - Feet;
+		}
+		if (bPressing && !Direction.IsNearlyZero() && AttackStructure)
+		{
+			const FSVBuildingData& B = FSVGameData::Get().Building;
+			if (Actor->GetVelocity().Size2D() >= Move->MaxWalkSpeed * B.EchoStuckSpeedFraction)
+			{
+				Entry->StuckSince = 0.0;
+			}
+			else if (Entry->StuckSince <= 0.0)
+			{
+				Entry->StuckSince = T;
+			}
+			else if (T - Entry->StuckSince >= B.EchoStuckS && T >= R.NextAttack)
+			{
+				double BodyRadius = 0.0;
+				double BodyHalf = 0.0;
+				ASVLifeCharacter::BodySize(uint8(R.Kind), R.Stage, BodyRadius, BodyHalf);
+				R.NextAttack = T + S.AttackIntervalS;
+				if (AttackStructure(Feet, Direction.GetSafeNormal2D(), S.AttackRangeM * CmPerM + BodyRadius + 40.0, FSVGameData::Get().Echoes.StageDef(R.Stage).Damage))
+				{
+					++StructureHits;
+					R.Mind = ESVMind::Attack;
+				}
+			}
+		}
 		if (!Direction.IsNearlyZero())
 		{
 			// Never step onto a zone whose ground is still being built.

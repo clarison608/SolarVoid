@@ -1,8 +1,9 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Tasks/Task.h"
+#include "SVCombat.h"
 #include "SVZoneCoord.h"
 #include "SVZoneLayout.h"
 #include "SVZoneTypes.h"
@@ -39,9 +40,23 @@ struct SOLARVOIDWORLD_API FSVZonePublicState
 	UPROPERTY() int64 LayoutHash = 0;
 };
 
+/**
+ * Generated building cells destroyed in the current generation (GAME_SPEC 9.2): the zone's change list against its seed.
+ * Replicated, so blocking geometry is the same for everyone; the server decides every break.
+ */
+USTRUCT()
+struct SOLARVOIDWORLD_API FSVBrokenCells
+{
+	GENERATED_BODY()
+
+	UPROPERTY() int32 Generation = 0;
+	/** Packed (building << 16 | cell), in the order they broke. */
+	UPROPERTY() TArray<int32> Cells;
+};
+
 /** One zone in the world: ground, buildings, props, rubble, and the Void box. Spawned and driven by the server's zone manager. */
 UCLASS()
-class SOLARVOIDWORLD_API ASVZoneActor : public AActor
+class SOLARVOIDWORLD_API ASVZoneActor : public AActor, public ISVHittable
 {
 	GENERATED_BODY()
 
@@ -81,6 +96,29 @@ public:
 	/** Transforms of the rubble collision shapes, in world space (for tests). */
 	TArray<FTransform> GetRubbleBlockerTransforms() const;
 
+	/** Server: these generated building cells are destroyed (packed ids). Their shapes and collision go at once, for everyone. */
+	void ServerBreakCells(const TArray<int32>& Packed);
+	/** Server: restores broken cells from a save before or after the build (same generation only). */
+	void ServerRestoreBrokenCells(int32 Generation, const TArray<int32>& Packed);
+	/** The generated cell shown by this component instance, or INDEX_NONE. */
+	int32 CellAt(const UPrimitiveComponent* Component, int32 Item) const;
+	/** Server: who handles hits on generated cells (the Build module). Packed cell id and the hit. */
+	static TFunction<void(ASVZoneActor&, int32, const FSVHit&)> OnCellHit;
+
+	// ISVHittable: hits on building cells go to OnCellHit; the ground, props and rubble cannot be hit.
+	virtual void SVApplyHit(const FSVHit& Hit) override;
+	virtual bool SVIsHittablePart(const UPrimitiveComponent* Component, int32 Item) const override { return CellAt(Component, Item) != INDEX_NONE; }
+
+	static int32 PackCell(int32 Building, int32 Cell) { return (Building << 16) | (Cell & 0xFFFF); }
+	static void UnpackCell(int32 Packed, int32& OutBuilding, int32& OutCell) { OutBuilding = Packed >> 16; OutCell = Packed & 0xFFFF; }
+	const FSVBrokenCells& GetBrokenCells() const { return BrokenCells; }
+	/** Hash of every blocking shape this machine has for the zone (cm-rounded world transforms); equal on all machines when they agree. */
+	uint64 BlockingHash(int32* OutShapes = nullptr) const;
+	/** Cosmetic falling chunks this client shows now. */
+	int32 NumDebris() const { return Debris.Num(); }
+	/** Client: cosmetic falling chunks for a broken box (also used by player structures). Capped by building.json client_max_debris. */
+	void SpawnDebris(FName Visual, const FBox& WorldBox);
+
 	/** Runs every queued build or clear step now (tests). In play, steps run over several frames within the zone manager's budget. */
 	void FinishBuildNow();
 	/** True while build or clear steps are queued. */
@@ -89,6 +127,11 @@ public:
 private:
 	UFUNCTION()
 	void OnRep_PublicState();
+	UFUNCTION()
+	void OnRep_BrokenCells();
+	/** Moves broken cells' instances away (no collision, not drawn). bDebris: also show them falling (clients). */
+	void ApplyBrokenCells(bool bDebris);
+	void TickDebris(float DeltaSeconds);
 
 	void RefreshFromState();
 	void StartClientGeneration();
@@ -114,6 +157,32 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_PublicState)
 	FSVZonePublicState PublicState;
+
+	UPROPERTY(ReplicatedUsing = OnRep_BrokenCells)
+	FSVBrokenCells BrokenCells;
+	/** Cells whose instances are already moved away on this machine. */
+	TSet<int32> AppliedBroken;
+	/** Per standing cell (packed): which batch and instance shows it; resolved to components when the build finishes. */
+	TMap<int32, TPair<FString, int32>> PendingCellSlots;
+	TMap<FString, TSharedRef<TWeakObjectPtr<UInstancedStaticMeshComponent>>> PendingBatchMade;
+	TMap<int32, TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> CellSlots;
+	/** Reverse of CellSlots. */
+	TMap<TPair<const UPrimitiveComponent*, int32>, int32> SlotCells;
+
+	struct FDebrisChunk
+	{
+		FVector Location = FVector::ZeroVector;
+		FVector Velocity = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		FRotator Spin = FRotator::ZeroRotator;
+		FVector Scale = FVector::OneVector;
+		float Age = 0.0f;
+		float GroundZ = 0.0f;
+		FName Visual;
+	};
+	TArray<FDebrisChunk> Debris;
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UInstancedStaticMeshComponent>> DebrisIsms;
 
 	UPROPERTY(VisibleAnywhere, Category = "Zone")
 	TObjectPtr<USceneComponent> Root;

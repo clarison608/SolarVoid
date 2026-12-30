@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "SVBuildSubsystem.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
 #include "Misc/CoreMisc.h"
@@ -287,7 +288,7 @@ namespace
 FString ASVGameMode::AdminSnapshot(const FString& Tag)
 {
 	UWorld* World = GetWorld();
-	SaveAll();
+	SaveAll(); // includes the Build save
 	if (USVLootSubsystem* Loot = World->GetSubsystem<USVLootSubsystem>()) { Loot->Save(); }
 	USVZoneManagerSubsystem* Zones = World->GetSubsystem<USVZoneManagerSubsystem>();
 	if (Zones && Zones->IsServerRunning()) { Zones->SaveNow(); }
@@ -328,6 +329,14 @@ FString ASVGameMode::AdminSnapshot(const FString& Tag)
 	for (const FSVGroup& G : Groups.GetGroups())
 	{
 		Line(FString::Printf(TEXT("group %s"), *FString::Join(G.Members, TEXT(","))));
+	}
+	// M5: built pieces, broken generated cells and plots must survive restarts too.
+	if (const USVBuildSubsystem* Build = World->GetSubsystem<USVBuildSubsystem>(); Build && Build->IsRunning())
+	{
+		for (const FString& L : Build->SnapshotLines())
+		{
+			Line(L);
+		}
 	}
 	return FString::Printf(TEXT("Saved everything; snapshot \"%s\" logged (%d lines)"), *Tag, Lines);
 }
@@ -441,6 +450,22 @@ namespace
 				});
 			Add(TEXT("sv.Admin.SetAlignment"), TEXT("sv.Admin.SetAlignment <me|player> <value>: set alignment (alignment.json min..max)."), 2,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetAlignment(A[0], FCString::Atod(*A[1])); });
+			Add(TEXT("sv.Admin.Place"), TEXT("sv.Admin.Place <me|player> <piece> [forward_m] [once]: place a building.json piece in front of the player, free, without plot or reach rules."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminPlace(A[0], FName(*A[1]), FCString::Atod(*Arg(A, 2, TEXT("4"))), Arg(A, 3).Equals(TEXT("once"), ESearchCase::IgnoreCase)); });
+			Add(TEXT("sv.Admin.BuildBox"), TEXT("sv.Admin.BuildBox <me|player> <material> <storeys> [width_tiles] [forward_m] [roof,chests,open_east]: build a box of pieces in front of the player (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBuildBox(A[0], FName(*A[1]), FCString::Atoi(*A[2]), FCString::Atoi(*Arg(A, 3, TEXT("1"))), FCString::Atod(*Arg(A, 4, TEXT("8"))), Arg(A, 5)); });
+			Add(TEXT("sv.Admin.FillChests"), TEXT("sv.Admin.FillChests <me|player> <item> <count> [radius_m]: fill every chest near the player (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminFillChests(A[0], FName(*A[1]), FCString::Atoi(*A[2]), FCString::Atod(*Arg(A, 3, TEXT("30")))); });
+			Add(TEXT("sv.Admin.DropAt"), TEXT("sv.Admin.DropAt <me|player> <forward_m> <item> <count>: drop a loose pile in front of the player (test)."), 4,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminDropAt(A[0], FCString::Atod(*A[1]), FName(*A[2]), FCString::Atoi(*A[3])); });
+			Add(TEXT("sv.Admin.BlastBuilding"), TEXT("sv.Admin.BlastBuilding <me|player> [passes]: charges at the ground floor of the nearest generated building (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBlastBuilding(A[0], FCString::Atoi(*Arg(A, 1, TEXT("1")))); });
+			Add(TEXT("sv.Admin.GoToPlot"), TEXT("sv.Admin.GoToPlot <me|player> [offset_x_m]: move to the first clear plot of this Anchor, counted from its east edge (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToPlot(A[0], FCString::Atod(*Arg(A, 1, TEXT("0")))); });
+			Add(TEXT("sv.Admin.BuildRing"), TEXT("sv.Admin.BuildRing <me|player>: a closed ring of chests and a Bank around the player (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBuildRing(A[0]); });
+			Add(TEXT("sv.Build.Info"), TEXT("sv.Build.Info: building and destruction counters and zones with structures (GAME_SPEC 9)."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.AdminBuildInfo(); });
 			Add(TEXT("sv.Pvp.Info"), TEXT("sv.Pvp.Info: PvP flags, fights and counts (GAME_SPEC 10.1)."), 0,
 				[](ASVGameMode& M, const TArray<FString>&) { return M.PvpInfo(); });
 			Add(TEXT("sv.Group.Info"), TEXT("sv.Group.Info: groups and their members."), 0,

@@ -10,6 +10,10 @@
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
 #include "Misc/StringOutputDevice.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "SVBuildRules.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
 #include "SolarVoidPlayerLog.h"
@@ -67,6 +71,11 @@ void ASVPlayerController::CreateInputObjects()
 	InviteAction = NewAction(TEXT("IA_Invite"), false);
 	AcceptAction = NewAction(TEXT("IA_Accept"), false);
 	MarkerAction = NewAction(TEXT("IA_Marker"), false);
+	BuildAction = NewAction(TEXT("IA_Build"), false);
+	SalvageAction = NewAction(TEXT("IA_Salvage"), false);
+	RepairAction = NewAction(TEXT("IA_Repair"), false);
+	WheelUpAction = NewAction(TEXT("IA_WheelUp"), false);
+	WheelDownAction = NewAction(TEXT("IA_WheelDown"), false);
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -102,6 +111,11 @@ void ASVPlayerController::CreateInputObjects()
 	MappingContext->MapKey(InviteAction, EKeys::T);
 	MappingContext->MapKey(AcceptAction, EKeys::Y);
 	MappingContext->MapKey(MarkerAction, EKeys::M);
+	MappingContext->MapKey(BuildAction, EKeys::B);
+	MappingContext->MapKey(SalvageAction, EKeys::X);
+	MappingContext->MapKey(RepairAction, EKeys::V);
+	MappingContext->MapKey(WheelUpAction, EKeys::MouseScrollUp);
+	MappingContext->MapKey(WheelDownAction, EKeys::MouseScrollDown);
 
 	const FKey AbilityKeys[] = { EKeys::Q, EKeys::F, EKeys::G };
 	for (int32 I = 0; I < UE_ARRAY_COUNT(AbilityKeys); ++I)
@@ -110,7 +124,7 @@ void ASVPlayerController::CreateInputObjects()
 		MappingContext->MapKey(Action, AbilityKeys[I]);
 		AbilityActions.Add(Action);
 	}
-	const FKey NumberKeys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven };
+	const FKey NumberKeys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight };
 	for (int32 I = 0; I < UE_ARRAY_COUNT(NumberKeys); ++I)
 	{
 		UInputAction* Action = NewAction(*FString::Printf(TEXT("IA_Number%d"), I + 1), false);
@@ -156,7 +170,22 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindActionValueLambda(CrouchAction, ETriggerEvent::Completed, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->UnCrouch(); } });
 	// Held: the client asks no faster than the weapon fires; the server checks the rate again.
 	Input->BindActionValueLambda(FireAction, ETriggerEvent::Triggered, [this](const FInputActionValue&) { Fire(); });
-	Input->BindActionValueLambda(ReloadAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestReload(); } });
+	Input->BindActionValueLambda(ReloadAction, ETriggerEvent::Started, [this](const FInputActionValue&)
+	{
+		if (bBuildMode)
+		{
+			BuildYaw = FRotator::NormalizeAxis(BuildYaw + 90.0); // R turns the piece in build mode
+		}
+		else if (ASVCharacter* C = GetSVCharacter())
+		{
+			C->RequestReload();
+		}
+	});
+	Input->BindActionValueLambda(BuildAction, ETriggerEvent::Started, [this](const FInputActionValue&) { ToggleBuild(); });
+	Input->BindActionValueLambda(SalvageAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Salvage); } });
+	Input->BindActionValueLambda(RepairAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Repair); } });
+	Input->BindActionValueLambda(WheelUpAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(1); });
+	Input->BindActionValueLambda(WheelDownAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(-1); });
 	Input->BindActionValueLambda(InteractAction, ETriggerEvent::Started, [this](const FInputActionValue&) { Interact(); });
 	Input->BindActionValueLambda(SheetAction, ETriggerEvent::Started, [this](const FInputActionValue&) { bSheetOpen = !bSheetOpen; });
 	Input->BindActionValueLambda(InviteAction, ETriggerEvent::Started, [this](const FInputActionValue&) { SVInvite(FString()); });
@@ -175,6 +204,101 @@ void ASVPlayerController::SetupInputComponent()
 ASVCharacter* ASVPlayerController::GetSVCharacter() const
 {
 	return Cast<ASVCharacter>(GetPawn());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Build mode (M5). The client only shows where the piece would go; the server decides.
+
+FName ASVPlayerController::GetBuildPiece() const
+{
+	if (!bBuildMode || !FSVGameData::IsGlobalValid())
+	{
+		return NAME_None;
+	}
+	const TArray<FSVPieceDef>& Pieces = FSVGameData::Get().Building.Pieces;
+	return Pieces.IsValidIndex(BuildIndex) ? Pieces[BuildIndex].Id : NAME_None;
+}
+
+void ASVPlayerController::ToggleBuild()
+{
+	bBuildMode = !bBuildMode && FSVGameData::IsGlobalValid() && !FSVGameData::Get().Building.Pieces.IsEmpty();
+	UpdatePreview();
+}
+
+void ASVPlayerController::CycleBuild(int32 Step)
+{
+	if (!bBuildMode || !FSVGameData::IsGlobalValid())
+	{
+		return;
+	}
+	const int32 Num = FSVGameData::Get().Building.Pieces.Num();
+	BuildIndex = Num > 0 ? (BuildIndex + Step + Num) % Num : 0;
+}
+
+void ASVPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+	if (IsLocalPlayerController() && (bBuildMode || (Preview && Preview->GetInstanceCount() > 0)))
+	{
+		UpdatePreview();
+	}
+}
+
+void ASVPlayerController::UpdatePreview()
+{
+	const ASVCharacter* C = GetSVCharacter();
+	const FSVGameData* Data = FSVGameData::IsGlobalValid() ? &FSVGameData::Get() : nullptr;
+	const FSVPieceDef* Def = Data ? Data->Building.FindPiece(GetBuildPiece()) : nullptr;
+	if (!Def || !C || C->IsDead())
+	{
+		if (Preview)
+		{
+			Preview->ClearInstances();
+		}
+		return;
+	}
+	if (!Preview)
+	{
+		const FSVVisualDef* Visual = Data->FindVisual(TEXT("build_preview"));
+		Preview = NewObject<UInstancedStaticMeshComponent>(this);
+		Preview->SetMobility(EComponentMobility::Movable);
+		Preview->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Preview->SetCastShadow(false);
+		Preview->SetAbsolute(true, true, true);
+		Preview->RegisterComponent();
+		if (Visual)
+		{
+			Preview->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, *Visual->Mesh));
+			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, *Visual->Material))
+			{
+				UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+				Mid->SetVectorParameterValue(TEXT("Color"), Visual->Color);
+				Preview->SetMaterial(0, Mid);
+			}
+		}
+	}
+	FVector Origin;
+	FRotator Rotation;
+	GetPlayerViewPoint(Origin, Rotation);
+	const FVector To = Origin + Rotation.Vector() * Data->Building.BuildReachM * 100.0;
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBuildPreview), false, C);
+	const FVector Where = GetWorld()->LineTraceSingleByChannel(Hit, Origin, To, ECC_Visibility, Params) ? Hit.ImpactPoint : To;
+	const FTransform Piece = SolarVoid::BuildRules::Snap(Data->Building, *Def, Where, BuildYaw);
+	TArray<FTransform> Shapes;
+	for (const FSVPieceShape& Shape : Def->Shapes)
+	{
+		Shapes.Add(SolarVoid::BuildRules::ShapeTransform(Shape, Piece));
+	}
+	if (Preview->GetInstanceCount() == Shapes.Num())
+	{
+		Preview->BatchUpdateInstancesTransforms(0, Shapes, true, true, true);
+	}
+	else
+	{
+		Preview->ClearInstances();
+		Preview->AddInstances(Shapes, false, true);
+	}
 }
 
 void ASVPlayerController::Move(const FInputActionValue& Value)
@@ -224,6 +348,17 @@ void ASVPlayerController::Fire()
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
+	if (bBuildMode)
+	{
+		// One piece per click: held, the button would place a row.
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (Now - LastFireAt >= 0.3)
+		{
+			LastFireAt = Now;
+			C->RequestBuild(GetBuildPiece(), BuildYaw);
+		}
+		return;
+	}
 	const FSVItemDef* Item = Data.Items.Find(C->GetEquipped());
 	const FSVWeaponDef* Weapon = Item ? Data.Weapons.Find(Item->Weapon) : nullptr;
 	if (!Weapon || Weapon->RatePerS <= 0.0)
@@ -327,6 +462,7 @@ void ASVPlayerController::NumberKey(int32 Number)
 	case 5: UseFirstOfKind(uint8(ESVItemKind::Food)); break;
 	case 6: UseFirstOfKind(uint8(ESVItemKind::Drink)); break;
 	case 7: C->RequestEquip(NAME_None); break;
+	case 8: UseFirstOfKind(uint8(ESVItemKind::Explosive)); break;
 	default: break;
 	}
 }

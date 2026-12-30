@@ -1,4 +1,4 @@
-﻿# Network test: one dedicated server and two clients.
+# Network test: one dedicated server and two clients.
 # Each client walks in a circle and must see the OTHER client's character move (via the server).
 # In the zone world (default) each client must also rebuild all zones with the server's layout hash.
 # In the zone world each client must also see people, animals or Echoes replicated and moving (M2), and the
@@ -163,15 +163,18 @@ if ($Map -eq 'World') {
         Write-Host "Respawns outside the collapsed zone: $Elsewhere of $($Respawns.Count)"
         if ($Deaths.Count -lt 2 -or $Collapsed -lt 1 -or $Rebuilt -lt 1 -or $Elsewhere -lt 2) { $AllPassed = $false }
     }
-    # M3: respawns only in Fresh zones, never Catalyst in loot, a Bank in the Anchor, loot boxes rolled.
+    # M3: respawns only in Fresh zones, never Catalyst in loot, loot boxes rolled. M5: no ready-made Bank (owner ruling);
+    # the runs that bank build one (sv.Admin.Place ... bank), and must show it built.
     $RespawnBad = @(Select-String -Path $ServerLog -Pattern 'SVRespawnViolation' -ErrorAction SilentlyContinue).Count
     $LootBad = @(Select-String -Path $ServerLog -Pattern 'SVLootViolation' -ErrorAction SilentlyContinue).Count
-    $Banks = @(Select-String -Path $ServerLog -Pattern 'SVBank: Bank placed' -ErrorAction SilentlyContinue).Count
+    $Banks = @(Select-String -Path $ServerLog -Pattern 'SVBank: built' -ErrorAction SilentlyContinue).Count
+    $AutoBanks = @(Select-String -Path $ServerLog -Pattern 'SVBank: Bank placed' -ErrorAction SilentlyContinue).Count
+    $NeedBank = $Loop -or $Cheat -or $Bots
     $LootZones = @(Select-String -Path $ServerLog -Pattern 'SVLoot: zone .* rolled' -ErrorAction SilentlyContinue).Count
     $Deaths = @(Select-String -Path $ServerLog -Pattern 'SVDeath: ' -ErrorAction SilentlyContinue) | ForEach-Object { $_.Line -replace '^.*SVDeath', 'SVDeath' }
-    Write-Host "M3: loot rolled in $LootZones zone(s); bank(s) placed: $Banks; respawn violations: $RespawnBad; Catalyst-in-loot violations: $LootBad"
+    Write-Host "M3: loot rolled in $LootZones zone(s); bank(s) built: $Banks; ready-made banks: $AutoBanks; respawn violations: $RespawnBad; Catalyst-in-loot violations: $LootBad"
     $Deaths | ForEach-Object { Write-Host "  $_" }
-    if ($RespawnBad -gt 0 -or $LootBad -gt 0 -or $Banks -lt 1 -or $LootZones -lt 1) { $AllPassed = $false }
+    if ($RespawnBad -gt 0 -or $LootBad -gt 0 -or ($NeedBank -and $Banks -lt 1) -or $AutoBanks -gt 0 -or $LootZones -lt 1) { $AllPassed = $false }
     if ($Loop) {
         $LoginDeath = @(Select-String -Path $ServerLog -Pattern 'SVDeath: netc1.* login death' -ErrorAction SilentlyContinue).Count
         $Final = @(Select-String -Path $ServerLog -Pattern 'SVDeath: netc0.*FINAL' -ErrorAction SilentlyContinue).Count

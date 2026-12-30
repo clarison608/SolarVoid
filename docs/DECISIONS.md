@@ -3,6 +3,40 @@
 Choices made while building Solar Void that `GAME_SPEC.md` leaves open, with the reason for each.
 Newest milestone first. "Owner" means the project owner decided it.
 
+## Milestone 5: Building and destruction (started 2026-12-30)
+
+### Owner rulings
+- **Who may damage what in an Anchor:**
+  - Echoes can damage anything.
+  - A player may damage an **unowned** building in an Anchor (generated buildings, and pieces on plots nobody owns).
+  - A building on an **owned** plot can be damaged only by the plot's owner. Group members get no exception.
+  - Outside Anchors players may damage anything. This replaces the M4 note "plots cannot be damaged by players".
+- **Banks exist only where a player builds one.** The automatic Bank in every Anchor (M3) is removed. A Bank **cannot be built with a roof over it**: it sends items to the Orbital Station, so it needs open sky.
+
+### Assumptions (approved with the plan)
+- Plots are 20 × 20 m on a grid inside Anchor zones, with paths between them (the spec gives no size).
+- Sun damage, plot expiry and decay scale with `time_scale` in development, like every other timer.
+- Until crafting (M6), pieces cost raw materials directly. Materials come from loot and salvage.
+- Anchor structures take 10% of normal damage (spec 9.1 [ASSUMPTION]).
+
+### Interpretations and smaller choices
+- **One support model for everything.** Generated buildings and player pieces use the same rules (`SVStructure`, Core): a piece stands if it has a path to the ground; each sideways or hanging step counts against the material's span; load flows down and a piece fails when its load is above capacity × its health fraction, so a damaged base gives way under the floors above. A generated building is one 4 m support cell per material. All numbers are in `building.json`.
+- **Collapse in waves, never dropped.** Pieces that lose support are queued and broken `max_breaks_per_wave` (24) at a time every `wave_s` (0.25 s). The queue is never trimmed, so a big collapse takes longer instead of skipping pieces. A collapse makes a noise (`noise_radius_m`).
+- **Debris is client-only.** Broken cells and pieces turn into falling chunks without collision on each client, capped at `client_max_debris` (300). Blocking geometry never depends on debris, so it is the same for everyone.
+- **Blocking geometry is replicated as facts, not physics.** Generated cells: the server replicates the list of broken cells per zone generation. Player pieces: a fast array of pieces (id, piece, place, quarter turn, health). Each machine rebuilds the shapes from that. `SVBlockHash` hashes the collision shapes so tests can compare machines.
+- **Corners:** two player pieces may overlap where the overlap is at most `corner_overlap_cm` (16) thin in two directions. Walls meeting at a corner share a 15 × 15 cm column; without this the second wall at every corner was refused (found by the build test).
+- **Explosive charges** (`weapons.json` `explosives`): placed where the player aims within `place_reach_m` (3 m), go off after `fuse_s` (5 s), and damage **structures only** (players and Echoes are not hurt by them in M5). Damage falls off to half at the edge of the radius and is multiplied by `damage_multipliers.explosive`. The blast is a noise (`noise_m`).
+- **Damage sources:** melee ×1, firearms ×0.5, explosives ×3, Echoes ×4 against structures (all [ASSUMPTION]s in `building.json`).
+- **Echoes attack structures only when stuck.** An Echo that is hunting or investigating and has no route goes straight at its goal; if it then moves slower than `echo_stuck_speed_fraction` of its speed for `echo_stuck_s`, it hits the nearest structure toward its goal at its attack rate. So walls hold Echoes back until broken, and Echoes never wreck buildings for no reason.
+- **Navigation follows structures.** Grounded walls, chests and Banks block their footprint on the walk grid; broken ground-floor cells of generated buildings are cleared.
+- **Chests** hold `slots` (20) stacks. In an Anchor only the plot owner may open a chest on an owned plot. A chest that is broken, salvaged or lost with its plot drops its contents as a loose pile; a collapsing zone takes everything with it.
+- **Banks** are built pieces (steel and military parts). The structure supplies the blocking shape; the Bank actor supplies the look and interaction. Banked items belong to the character, not to the Bank, so a destroyed Bank loses nothing.
+- **Loose items** (dropped piles) merge within 1 m. Sun damage counts only time in the open: each check traces `roof_check_m` (40 m) up; damage already taken stays. A pile fades at 50% and cracks at 80% of its survival time. Survival = 24 h + 12 h × tier/3 + 12 h × durability (items have no durability yet, so full).
+- **Plots:** a Claim Marker claims an unowned plot (one plot per player per server) and costs `claim_cost`. A plot with nothing built on it but the marker starts its timer (`plot_expiry_days` 3, scaled); building anything stops it; emptying it starts it again from zero. Owners are warned at login and when the timer starts. Losing a plot removes everything on it (chests drop their contents).
+- **Persistence:** pieces, broken cells, plots and piece health are saved to `<zone save>_build.json` (version 1) and restored only onto the same zone generation. Chest contents and loose piles (with their sun exposure) go in the loot save.
+- **Test-only admin commands:** `sv.Admin.Place`, `sv.Admin.BuildBox`, `sv.Admin.BuildRing`, `sv.Admin.GoToPlot`, `sv.Admin.FillChests`, `sv.Admin.DropAt`, `sv.Admin.BlastBuilding`, `sv.Build.Info`. Admin placement skips reach and plot rules but keeps the world rules (overlap, support, open sky).
+- **Test data copies:** the Anchor wipe test runs with `anchor_damage_multiplier` 1.0, so Echoes get through in minutes instead of an hour. The plot and sun test shortens `plot_expiry_days` and the sun hours. Both use the shipped code paths; the shipped numbers are checked by the unit tests.
+
 ## Milestone 4: Full multiplayer (2026-12-30)
 
 ### Owner rulings
