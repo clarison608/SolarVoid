@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "notes": "Weapons (GAME_SPEC 8). M3 builds three: knife, heavy melee and rifle (owner approved). damage, rate_per_s and noise_m are from the spec table; range_m, stamina, stagger_s, magazine, reload_s and spread_deg are [ASSUMPTION]s. Knife hits from behind on an Echo that is not hunting the attacker are stealth hits (x behind_multiplier, method stealth_kill). A shot is 'moving' when the shooter is faster than moving_shot_speed_mps. Strength adds melee damage (progression.json attribute_effects).",
+  "moving_shot_speed_mps": 0.5,
+  "behind_angle_deg": 100.0,
+  "rate_tolerance": 0.15,
+  "weapons": [
+    { "id": "knife",       "kind": "melee",   "damage": 20.0, "rate_per_s": 2.0, "noise_m": 5.0,   "range_m": 1.8,   "stamina": 5.0,  "behind_multiplier": 3.0, "stagger_s": 0.0 },
+    { "id": "heavy_melee", "kind": "melee",   "damage": 55.0, "rate_per_s": 0.8, "noise_m": 15.0,  "range_m": 2.3,   "stamina": 15.0, "behind_multiplier": 1.0, "stagger_s": 0.8 },
+    { "id": "rifle",       "kind": "firearm", "damage": 35.0, "rate_per_s": 8.0, "noise_m": 200.0, "range_m": 300.0, "stamina": 0.0,  "magazine": 30, "reload_s": 2.5, "ammo": "rifle_ammo", "spread_deg": 0.6 }
+  ]
+}

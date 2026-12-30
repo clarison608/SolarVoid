@@ -1,4 +1,4 @@
-﻿#include "SVNetCheckSubsystem.h"
+#include "SVNetCheckSubsystem.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -35,6 +35,9 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	FParse::Value(Cmd, TEXT("SVNetCheckZones="), ExpectedZones);
 	FParse::Value(Cmd, TEXT("SVNetCheckCollapseAt="), CollapseAt);
 	bExpectRespawn = FParse::Param(Cmd, TEXT("SVNetCheckExpectRespawn"));
+	bLoop = FParse::Param(Cmd, TEXT("SVNetCheckLoop"));
+	bLogoutReset = FParse::Param(Cmd, TEXT("SVNetCheckLogoutReset"));
+	bExpectLoginDeath = FParse::Param(Cmd, TEXT("SVNetCheckExpectLoginDeath"));
 }
 
 TStatId USVNetCheckSubsystem::GetStatId() const
@@ -55,6 +58,12 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	// Only a real network client counts: the point is to prove replication through a dedicated server.
 	APlayerController* PC = World->GetFirstPlayerController();
 	APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
+	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
+	{
+		// After a collapse death the player chooses when to respawn (M3): ask, as Space would.
+		NextRespawnAsk = WallSeconds + 2.0;
+		PC->ConsoleCommand(TEXT("SVRespawn"));
+	}
 	if (World->GetNetMode() != NM_Client || !LocalPawn)
 	{
 		if (WallSeconds > TimeoutSeconds)
@@ -67,6 +76,23 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	if (!FirstPawn.IsValid() && !bRespawned && ActiveSeconds == 0.0)
 	{
 		FirstPawn = LocalPawn;
+	}
+	if (bLoop || bLogoutReset || bExpectLoginDeath)
+	{
+		ActiveSeconds += DeltaTime;
+		if (ActiveSeconds > TimeoutSeconds)
+		{
+			Finish(false, FString::Printf(TEXT("timed out at step %d after %.0f s: %s"), Step, ActiveSeconds, *FString::Join(LoopNotes, TEXT("; "))));
+			return;
+		}
+		ASVCharacter* Body = Cast<ASVCharacter>(LocalPawn);
+		if (Body)
+		{
+			if (bLoop) { TickLoop(PC, Body, DeltaTime); }
+			else if (bLogoutReset) { TickLogoutReset(PC, Body, DeltaTime); }
+			else { TickExpectLoginDeath(PC, Body, DeltaTime); }
+		}
+		return;
 	}
 	if (bExpectRespawn && !bRespawned && FirstPawn.Get() != LocalPawn)
 	{

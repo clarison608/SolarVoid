@@ -1,4 +1,6 @@
-﻿#include "SVHudText.h"
+#include "SVHudText.h"
+
+#include "SVPlayerTypes.h"
 
 namespace SolarVoid::HudText
 {
@@ -45,5 +47,53 @@ namespace SolarVoid::HudText
 	{
 		const int32 Whole = FMath::Max(0, FMath::CeilToInt(SecondsLeft));
 		return FString::Printf(TEXT("FADE - collapse in %d:%02d"), Whole / 60, Whole % 60);
+	}
+
+	FString Duration(double Seconds)
+	{
+		const int64 Whole = FMath::Max<int64>(0, FMath::CeilToInt64(Seconds));
+		if (Whole >= 3600)
+		{
+			return FString::Printf(TEXT("%lld:%02lld:%02lld"), Whole / 3600, (Whole / 60) % 60, Whole % 60);
+		}
+		return FString::Printf(TEXT("%lld:%02lld"), Whole / 60, Whole % 60);
+	}
+
+	FString Vital(const TCHAR* Name, double Value, double Max)
+	{
+		return FString::Printf(TEXT("%s %d / %d"), Name, FMath::FloorToInt(FMath::Max(Value, 0.0)), FMath::FloorToInt(FMath::Max(Max, 0.0)));
+	}
+
+	TArray<FString> DeathReport(const FSVDeathReport& Report)
+	{
+		TArray<FString> Lines;
+		if (!Report.bValid)
+		{
+			return Lines;
+		}
+		Lines.Add(Report.bFinal ? TEXT("YOUR CHARACTER IS GONE") : TEXT("YOU DIED"));
+		Lines.Add(FString::Printf(TEXT("Cause: %s"), *Report.Cause));
+		Lines.Add(FString::Printf(TEXT("Where: %s"), *Report.Place));
+		Lines.Add(FString::Printf(TEXT("Before: %s  -  now: %s"), *LivesRemaining(Report.LivesBefore), *LivesRemaining(Report.LivesAfter)));
+		if (Report.bFinal)
+		{
+			int32 Kills = 0;
+			for (const int32 K : Report.KillsByStage)
+			{
+				Kills += K;
+			}
+			Lines.Add(FString::Printf(TEXT("Memorial: level %d, survived %s, %d Echoes killed"), Report.FinalLevel, *Duration(Report.SecondsSurvived), Kills));
+			Lines.Add(TEXT("Its attributes, abilities, items and bank are gone. Only the memorial remains."));
+		}
+		else
+		{
+			Lines.Add(Report.bCollapse ? TEXT("Your carried items were destroyed with the zone.") : TEXT("Your carried items lie with your body."));
+		}
+		return Lines;
+	}
+
+	FString RespawnWait(double Seconds)
+	{
+		return Seconds < 0.0 ? FString(TEXT("Waiting for a Fresh zone...")) : FString::Printf(TEXT("Waiting for a Fresh zone - about %s"), *Duration(Seconds));
 	}
 }

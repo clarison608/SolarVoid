@@ -3,6 +3,39 @@
 Choices made while building Solar Void that `GAME_SPEC.md` leaves open, with the reason for each.
 Newest milestone first. "Owner" means the project owner decided it.
 
+## Milestone 3: Survival and progression (2026-12-30)
+
+### Owner rulings
+- **Catalyst comes only from Echoes.** It never appears in loot. Validation rejects any loot table that names it (`only Echoes may drop Catalyst`), and the server logs `SVLootViolation` and removes it if a box ever held some.
+- **Loot boxes are a debug stand-in.** Later, loot sits on shelves, in safes, on bodies and in the stores you would expect. Basic tools will be plentiful; guns and military hardware rare. The loot tables already follow this: rifles are the rarest entry everywhere except `extreme`.
+- **Hunger and thirst exist but lose nothing while debugging.** `player.json` `hunger_minutes_to_empty_scaled` and `thirst_minutes_to_empty_scaled` are `0`, which means no loss. Food and water still refill them.
+- **Approved plan choices:** weapons knife, heavy melee and rifle; abilities Hush, Mend and Timesense; loot boxes only in Fresh zones; no Gameplay Ability System (plain C++ stats with the rules in Core).
+- **Time scaling (earlier ruling):** survival durations divide by `time_scale`, so Stability empties in about 100 s in development and a logged-out body stays about 0.83 s. Combat timings are real time: fire rates, cooldowns, ability durations, stamina and Health regeneration.
+
+### Assumptions (spec leaves these open)
+- **Health** regenerates 0.2/s, but only up to 30. Mend and other healing can go above that.
+- **Maximum Health and Stamina** = base + 1 per Endurance point above the starting 2.
+- **Attribute effects** apply per point above the starting value (`progression.json` `attribute_effects`), so a new character has exactly the base numbers.
+- **Stability upkeep** rises 3% per level above 1. Resolve lowers it 0.5% per point above 2.
+- **Zone multipliers** come from `zones.json`: Anchor 0, Grey 3, Black 20.
+- **Moving shot:** a shot counts as moving above 0.5 m/s.
+- **Stealth kill:** a knife hit from behind (within 100°) on an Echo that is not hunting the attacker, and not while running. It does ×3 damage.
+- **Weak point** is the top 20% of an Echo's capsule (`echoes.json` `weak_point_top_fraction`).
+- **Tremor** below 50 Stability = extra aim spread on the server plus a small camera drift on the owner.
+- **Ability slots** open at levels 5, 15 and 25. Each offers 3 abilities the character does not have, picked from a seed. Ranks cost 50/150/400/1000 Catalyst.
+- **Accounts in development** come from `?SVAccount=name` on the connect URL (the player name if it is missing). They are saved as one JSON file each in `Saved/SolarVoid/Accounts` (`-SVAccountsDir=`), written to a temporary file and then moved. A save that cannot be read is moved aside, never overwritten. One connection per account.
+- **First login** creates the account (1 character slot) and its first character, named after the account. `sv.Admin.GrantCharacter` adds a slot and a new character. A player with only memorials left starts it at once.
+- **PvP is off in M3** (it comes in M4): player weapons ignore other players. People and animals cannot be hurt yet.
+- **Not persisted across a restart:** player bodies, Catalyst drops and the carcasses Echoes eat. Loot boxes are persisted (`<zone save>_loot.json`, per zone generation).
+- **Logged-out bodies** stay in the world, asleep, for `logout_body_seconds` (scaled). In an Anchor the body leaves at once. While asleep the body can be hurt but Echoes do not hunt it. If its zone collapses meanwhile, the body is removed and the death happens at the next login (`ResolveLogin`), so it is never counted twice.
+- **Respawning is chosen, not automatic.** After a death the body stays down with the death report until the player presses Space or E (or types `SVRespawn`). A collapse death removes the body at once.
+- **Respawns go only to Fresh zones of the character's Region** (`FindSpawnPoint(..., bFreshOnly)`), and the player waits (with an estimate) when none is ready. Every respawn is audited (`SVRespawnViolation`). The test option `-SVSpawnZone` is exempt.
+- **Dying at 0 remaining** deletes the character with its attributes, abilities, inventory and bank. Its memorial keeps the slot. A normal final death still leaves the carried items on the body.
+- **The Bank** is placed in every permanent (Anchor) zone on reachable ground 8 m south of the centre. Player spawns keep 3 m clear of it (`SVBlocksSpawn` tag). Bank use needs the player within reach of a Bank. Each transfer has a request id, and an id is applied at most once.
+- **Client requests** (attack, reload, equip, use, interact, ability, bank) go through one per-player limiter (`player.json` `requests`). Attacks also respect the weapon's fire rate with a 15% allowance. The aim origin is replaced by the server's eye position if it is more than 1.2 m away.
+- **Kill credit** follows GAME_SPEC 7.1: the damage share, then the method used for each hit, then the method's attribute split. Stage 1 gives nothing to attributes at 20 or more; stage 2 nothing at 40 or more.
+- **Catalyst drops** appear where the Echo fell, as a small container anyone can pick up (the stage's `catalyst` count). Anyone can take it, not only the killer.
+
 ## Milestone 2: Echoes (2026-12-30)
 
 ### Owner rulings

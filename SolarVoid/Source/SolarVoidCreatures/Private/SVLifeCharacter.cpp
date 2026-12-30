@@ -1,4 +1,5 @@
-﻿#include "SVLifeCharacter.h"
+#include "SVLifeCharacter.h"
+#include "SVLifeSubsystem.h"
 
 #include "AIController.h"
 #include "Components/CapsuleComponent.h"
@@ -218,4 +219,35 @@ void ASVLifeCharacter::Tick(float DeltaSeconds)
 	{
 		StageLabel->SetVisibility(false);
 	}
+}
+
+void ASVLifeCharacter::SVApplyHit(const FSVHit& Hit)
+{
+	if (USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr)
+	{
+		Life->ApplyHitToEcho(GetRecordId(), Hit);
+	}
+}
+
+bool ASVLifeCharacter::SVIsHunting(const UObject* Attacker) const
+{
+	const USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;
+	return Life && Life->IsHunting(GetRecordId(), Attacker);
+}
+
+double ASVLifeCharacter::SVWeakPointZ() const
+{
+	// Placeholder art has no head: the top of the capsule stands in for it (echoes.json weak_point_top_fraction).
+	if (Look.Kind != uint8(ESVLifeKind::Echo))
+	{
+		return TNumericLimits<double>::Max();
+	}
+	const double Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	return GetActorLocation().Z + Half - 2.0 * Half * FSVGameData::Get().Echoes.WeakPointTopFraction;
+}
+
+bool ASVLifeCharacter::SVIsAlive() const
+{
+	const USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;
+	return Life && Life->GetSim().Find(GetRecordId()) != nullptr;
 }

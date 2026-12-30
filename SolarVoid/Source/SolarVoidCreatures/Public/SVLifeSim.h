@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Containers/SparseArray.h"
@@ -68,6 +68,8 @@ struct SOLARVOIDCREATURES_API FSVLifeRecord
 	ESVMind Mind = ESVMind::Idle;
 	FVector Goal = FVector::ZeroVector;
 	uint64 TargetId = 0;
+	/** A body being eaten (player bodies, GAME_SPEC 5.2). */
+	uint64 TargetCarcass = 0;
 	/** A player being hunted (actor level only). */
 	int32 TargetPlayer = INDEX_NONE;
 	double BusyUntil = 0.0;
@@ -114,6 +116,8 @@ struct SOLARVOIDCREATURES_API FSVLifeStats
 	int32 SpeedViolations = 0;
 	int32 WaterViolations = 0;
 	int32 PlayerHits = 0;
+	int32 EchoesKilled = 0;
+	int32 CarcassesEaten = 0;
 	double LongestTickMs = 0.0;
 	double MaxSpeedRatio = 0.0;
 };
@@ -172,12 +176,27 @@ public:
 	const FSVLifeStats& GetStats() const { return Stats; }
 	FSVLifeStats& MutableStats() { return Stats; }
 
+	/**
+	 * A player hurt this Echo (Damage already after armour). Staggers it, makes it hunt AttackerPlayer (an index into the
+	 * players given to SetPlayers, or INDEX_NONE) and kills it at 0 Health. Returns true if it died; the record is then gone.
+	 */
+	bool DamageEcho(int32 Index, double Damage, double StaggerS, double Now, int32 AttackerPlayer);
+
+	/** A body Echoes can eat once (a dead player's, GAME_SPEC 5.2). Not saved: bodies vanish with a restart. */
+	uint64 AddCarcass(const FVector& Position, double Biomass);
+	void RemoveCarcass(uint64 Id);
+	int32 NumCarcasses() const { return Carcasses.Num(); }
+
 	/** Test hook: add an Echo exactly as turning would, from an existing person or animal. */
 	uint64 TurnNow(int32 Index, double Now);
 
 	/** Called when a record disappears (eaten, collapse) and when a person turns (old id, new Echo id). */
 	TFunction<void(uint64 Id)> OnRemoved;
 	TFunction<void(uint64 OldId, uint64 NewId)> OnTurned;
+	/** An Echo's attack landed on a player (index into SetPlayers). The world applies the damage. */
+	TFunction<void(int32 PlayerIndex, uint64 EchoId, int32 Stage, double Damage)> OnPlayerHit;
+	/** An Echo finished eating a body. */
+	TFunction<void(uint64 CarcassId)> OnCarcassEaten;
 
 	TSharedRef<FJsonObject> Save(const FDateTime& NowUtc, double NowServer) const;
 	/** Restores records; those inside zones whose generation changed, or that are closed, are dropped. */
@@ -189,6 +208,12 @@ private:
 		ESVLifeKind Kind = ESVLifeKind::Person;
 		FZoneCoord Zone;
 		int32 Generation = 0;
+	};
+	struct FCarcass
+	{
+		uint64 Id = 0;
+		FVector Position = FVector::ZeroVector;
+		double Biomass = 0.0;
 	};
 	struct FNoise
 	{
@@ -212,6 +237,8 @@ private:
 	bool HeardNoise(const FSVLifeRecord& R, double Now, double Multiplier, FVector& Out) const;
 	int32 Turn(int32 Index, double Now);
 	void Eat(int32 EaterIndex, int32 VictimIndex, double Now);
+	void EatCarcass(int32 EaterIndex, int32 CarcassIndex, double Now);
+	int32 CarcassIndexOf(uint64 Id) const { return Carcasses.IndexOfByPredicate([Id](const FCarcass& C) { return C.Id == Id; }); }
 	bool IsNight(double Now) const { return World.IsDay && !World.IsDay(Now); }
 
 	const FSVGameData* Data = nullptr;
@@ -223,6 +250,8 @@ private:
 	/** Every person and animal that has existed and may still be the origin of an Echo. */
 	TMap<uint64, FOrigin> Origins;
 	TArray<FNoise> Noises;
+	TArray<FCarcass> Carcasses;
+	uint64 NextCarcassId = 1;
 	TArray<FSVLifePlayer> Players;
 	uint64 NextId = 1;
 	int32 Cursor = 0;

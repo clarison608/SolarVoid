@@ -79,4 +79,13 @@ namespace SolarVoid::Life
 		default: return TEXT("critical");
 		}
 	}
+
+	double EchoDamageTaken(const FSVGameData& Data, int32 Stage, double Incoming, bool bWeakPoint)
+	{
+		if (Incoming <= 0.0)
+		{
+			return 0.0;
+		}
+		return bWeakPoint ? Incoming * Data.Echoes.WeakPointMultiplier : Incoming * (1.0 - FMath::Clamp(Data.Echoes.StageDef(Stage).Armour, 0.0, 1.0));
+	}
 }

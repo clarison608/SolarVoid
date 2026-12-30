@@ -1,4 +1,4 @@
-﻿#include "SVZoneManagerSubsystem.h"
+#include "SVZoneManagerSubsystem.h"
 
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -592,7 +592,60 @@ bool USVZoneManagerSubsystem::IsWaitingForFirstBuild() const
 	return bServerRunning && bAnyFirstBuildPending;
 }
 
-bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation) const
+const FName USVZoneManagerSubsystem::BlocksSpawnTag(TEXT("SVBlocksSpawn"));
+
+bool USVZoneManagerSubsystem::IsSpawnBlocked(const FVector& Location, double ClearanceCm) const
+{
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (It->ActorHasTag(BlocksSpawnTag) && FVector::Dist2D(It->GetActorLocation(), Location) < ClearanceCm)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool USVZoneManagerSubsystem::FindGroundNear(const FZoneCoord& Coord, const FVector2D& LocalM, FVector& OutLocation, bool bRequireWorld) const
+{
+	// Without bRequireWorld the layout is enough (the zone's collision may still be building this frame).
+	const ASVZoneActor* Actor = FindZoneActor(Coord);
+	const TSharedPtr<const FSVZoneLayout> Layout = (Actor && (!bRequireWorld || Actor->HasWorld())) ? Actor->GetLayout() : nullptr;
+	if (!Layout.IsValid())
+	{
+		return false;
+	}
+	const int32 CI = FMath::Clamp(FMath::RoundToInt(LocalM.X / Layout->CellM), 0, Layout->N - 1);
+	const int32 CJ = FMath::Clamp(FMath::RoundToInt(LocalM.Y / Layout->CellM), 0, Layout->N - 1);
+	for (int32 Ring = 0; Ring < Layout->N; ++Ring)
+	{
+		for (int32 DJ = -Ring; DJ <= Ring; ++DJ)
+		{
+			for (int32 DI = -Ring; DI <= Ring; ++DI)
+			{
+				if (FMath::Max(FMath::Abs(DI), FMath::Abs(DJ)) != Ring)
+				{
+					continue;
+				}
+				const int32 I = CI + DI;
+				const int32 J = CJ + DJ;
+				if (I < 1 || J < 1 || I >= Layout->N - 1 || J >= Layout->N - 1)
+				{
+					continue;
+				}
+				const int32 Idx = Layout->Index(I, J);
+				if (Layout->Reachable.IsValidIndex(Idx) && Layout->Reachable[Idx] && !Layout->IsWater(I, J))
+				{
+					OutLocation = Actor->GetActorLocation() + FVector(I * Layout->CellM, J * Layout->CellM, Layout->HeightAtVertex(I, J)) * CmPerM;
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation, bool bFreshOnly) const
 {
 	if (!bServerRunning)
 	{
@@ -619,7 +672,7 @@ bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation) const
 		// The forced zone has collapsed or is fading: spawn normally (GAME_SPEC 6.4).
 	}
 	// Prefer Fresh living zones (GAME_SPEC 6.4); fall back to any living zone with a world.
-	for (int32 Pass = 0; Pass < 2; ++Pass)
+	for (int32 Pass = 0; Pass < (bFreshOnly ? 1 : 2); ++Pass)
 	{
 		TArray<const ASVZoneActor*> Candidates;
 		for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Lifecycle.GetZones())
@@ -645,7 +698,12 @@ bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation) const
 				{
 					continue;
 				}
-				OutLocation = Candidates[Pick]->GetActorLocation() + FVector(I * Layout->CellM, J * Layout->CellM, Layout->HeightAtVertex(I, J)) * CmPerM;
+				const FVector Candidate = Candidates[Pick]->GetActorLocation() + FVector(I * Layout->CellM, J * Layout->CellM, Layout->HeightAtVertex(I, J)) * CmPerM;
+				if (IsSpawnBlocked(Candidate, 300.0))
+				{
+					continue;
+				}
+				OutLocation = Candidate;
 				return true;
 			}
 			Candidates.RemoveAtSwap(Pick);
@@ -669,7 +727,7 @@ bool USVZoneManagerSubsystem::SpawnNearCentre(const ASVZoneActor& Actor, const F
 			{
 				const FVector Candidate = Actor.GetActorLocation() + FVector(I * Layout.CellM, J * Layout.CellM, Layout.HeightAtVertex(I, J)) * CmPerM;
 				// Never on top of someone already standing there.
-				bool bFree = true;
+				bool bFree = !IsSpawnBlocked(Candidate, 300.0);
 				for (TActorIterator<APawn> It(GetWorld()); It && bFree; ++It)
 				{
 					bFree = FVector::Dist2D(It->GetActorLocation(), Candidate) > Layout.CellM * 1.5 * CmPerM;

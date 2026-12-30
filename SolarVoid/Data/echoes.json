@@ -1,7 +1,8 @@
-﻿{
+{
   "version": 2,
   "notes": "Echoes and the people they turn from (GAME_SPEC 5, 3.5). Armour is a fraction 0-1. home_stage_limits apply only inside the home zone. Durations ending in _scaled are divided by server.json time_scale (owner ruling: every duration scales in development); speeds, attack cadence, AI ticks and the travel interval are real time.",
   "weak_point_multiplier": 2.0,
+  "weak_point_top_fraction": 0.2,
   "max_stage_enabled": 3,
   "stages": [
     { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1", "capsule_radius_cm": 34, "capsule_half_height_cm": 90 },

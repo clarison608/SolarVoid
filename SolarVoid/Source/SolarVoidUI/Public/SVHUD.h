@@ -4,7 +4,15 @@
 #include "GameFramework/HUD.h"
 #include "SVHUD.generated.h"
 
-/** Development HUD: connection, zone state, Fade countdown and colour drain, player count. Final HUD elements arrive with their milestones (GAME_SPEC 13). */
+class ASVCharacter;
+class ASVPlayerController;
+class ASVPlayerState;
+
+/**
+ * Development HUD (GAME_SPEC 13): connection, zone state, Fade countdown and colour drain; from M3 the survival stats,
+ * lives remaining, level, noise, weapon and ammo, abilities, interaction prompt, bank and character screens, death report,
+ * respawn wait and logout warning. Drawn with the canvas; the final HUD replaces it.
+ */
 UCLASS()
 class SOLARVOIDUI_API ASVHUD : public AHUD
 {
@@ -16,6 +24,12 @@ public:
 private:
 	/** Fade colour drain on this client only (1 = full colour). */
 	void ApplySaturation(double Saturation);
+
+	void DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* PC, double ServerNow, TArray<FString>& OutAlerts);
+	void DrawBar(float X, float Y, float W, const FString& Label, double Value, double Max, const FLinearColor& Colour);
+	/** A dark box with lines of text; returns its height. */
+	float DrawPanel(const TArray<FString>& Lines, float X, float Y, const FLinearColor& Colour, bool bCentre = false);
+	FString ItemName(FName Item) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class APostProcessVolume> ColourDrain;

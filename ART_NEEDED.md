@@ -1,4 +1,4 @@
-﻿# Art needed
+# Art needed
 
 Every placeholder in the game, for the artist (GAME_SPEC 13.1). Placeholders are mapped by id in `SolarVoid/Data/visuals.json`; replacing art means changing that file only. Gameplay sizes come from data (`player.json`, later `echoes.json`), never from the model: final models should fit the sizes below.
 
@@ -13,6 +13,12 @@ Every placeholder in the game, for the artist (GAME_SPEC 13.1). Placeholders are
 | `echo_stage_4` | Echo, Stage 4 "Brute" | Red cube (not spawned yet) | TBD in M6 | Charge, wall break, attack | |
 | `echo_stage_5` | Echo, Stage 5 "Warden" | Purple cube (not spawned yet) | TBD in M6 | Command gesture, attack | |
 | `echo_stage_6` | Echo, Stage 6 "Apex" | Dark sphere (not spawned yet) | TBD in M6 | Building destruction, attack | Zone boss. |
+| `loot_box` | Loot box (debug stand-in for shelves, safes, bodies and stores) | Brown cube | 60 x 45 x 45 cm (`items.json` `world_objects`) | Open lid | Goes dark when emptied. Later replaced by loot placed on shelves, in safes and stores (owner ruling). |
+| `player_body` | Dead player's body holding their items | Dark blue flat box | 180 x 60 x 30 cm | Ragdoll / death pose | Echoes eat it; disappears when emptied. |
+| `catalyst_drop` | Catalyst dropped by a killed Echo | Glowing cyan sphere | 25 cm | Pulse / glow | Only Echoes drop Catalyst (owner ruling). Must be easy to spot at night. |
+| `bank` | The Anchor's Bank | Gold box with a "BANK" label | 140 x 90 x 210 cm | Open / close | Solid; players stand at it to deposit and withdraw. |
+| (none) | Weapons in hand: knife, heavy melee, rifle | Not shown (first person shows no weapon yet) | - | Swing, stab, aim, fire, reload | M3 has no weapon models; the HUD names the weapon. |
+| (none) | HUD | Canvas text and bars | - | - | Health, Stamina, Stability, Hunger, Thirst bars; abilities; bank and character screens. |
 
 ### Zones (Milestone 1)
 

@@ -1,0 +1,223 @@
+#include "SVInventory.h"
+
+#include "SVGameData.h"
+#include "SVSeed.h"
+
+namespace
+{
+	double StackWeight(const FSVGameData& Data, const FSVItemStack& Stack)
+	{
+		const FSVItemDef* Def = Data.Items.Find(Stack.Item);
+		double Kg = Def ? Def->WeightKg * Stack.Count : 0.0;
+		if (Stack.Loaded > 0 && Def && Def->Kind == ESVItemKind::Weapon)
+		{
+			if (const FSVWeaponDef* Weapon = Data.Weapons.Find(Def->Weapon))
+			{
+				if (const FSVItemDef* Ammo = Data.Items.Find(Weapon->Ammo))
+				{
+					Kg += Ammo->WeightKg * Stack.Loaded;
+				}
+			}
+		}
+		return Kg;
+	}
+}
+
+double FSVInventory::WeightKg(const FSVGameData& Data) const
+{
+	double Kg = 0.0;
+	for (const FSVItemStack& Stack : Stacks)
+	{
+		Kg += StackWeight(Data, Stack);
+	}
+	return Kg;
+}
+
+int32 FSVInventory::Count(FName Item) const
+{
+	int32 Total = 0;
+	for (const FSVItemStack& Stack : Stacks)
+	{
+		Total += Stack.Item == Item ? Stack.Count : 0;
+	}
+	return Total;
+}
+
+int32 FSVInventory::SpaceFor(const FSVGameData& Data, FName Item, int32 MaxSlots, double MaxKg) const
+{
+	const FSVItemDef* Def = Data.Items.Find(Item);
+	if (!Def)
+	{
+		return 0;
+	}
+	int64 BySlots = 0;
+	if (MaxSlots < 0)
+	{
+		BySlots = MAX_int32;
+	}
+	else
+	{
+		for (const FSVItemStack& Stack : Stacks)
+		{
+			BySlots += Stack.Item == Item ? FMath::Max(0, Def->Stack - Stack.Count) : 0;
+		}
+		BySlots += int64(FMath::Max(0, MaxSlots - Stacks.Num())) * Def->Stack;
+	}
+	int64 ByWeight = MAX_int32;
+	if (MaxKg >= 0.0 && Def->WeightKg > 0.0)
+	{
+		ByWeight = FMath::Max<int64>(0, FMath::FloorToInt64((MaxKg - WeightKg(Data)) / Def->WeightKg + 1e-9));
+	}
+	return int32(FMath::Min3<int64>(BySlots, ByWeight, MAX_int32));
+}
+
+int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded)
+{
+	const FSVItemDef* Def = Data.Items.Find(Item);
+	if (!Def || Count <= 0)
+	{
+		return 0;
+	}
+	int32 ToAdd = FMath::Min(Count, SpaceFor(Data, Item, MaxSlots, MaxKg));
+	if (Loaded > 0 && ToAdd > 0 && MaxKg >= 0.0)
+	{
+		// A loaded weapon also carries its rounds' weight.
+		FSVItemStack Probe{ Item, 1, Loaded };
+		if (WeightKg(Data) + StackWeight(Data, Probe) > MaxKg + 1e-9)
+		{
+			return 0;
+		}
+	}
+	const int32 Added = ToAdd;
+	// Top up existing stacks first (never weapons: one per slot keeps their rounds apart).
+	if (Def->Stack > 1)
+	{
+		for (FSVItemStack& Stack : Stacks)
+		{
+			if (ToAdd <= 0)
+			{
+				break;
+			}
+			if (Stack.Item == Item && Stack.Count < Def->Stack)
+			{
+				const int32 Put = FMath::Min(ToAdd, Def->Stack - Stack.Count);
+				Stack.Count += Put;
+				ToAdd -= Put;
+			}
+		}
+	}
+	while (ToAdd > 0)
+	{
+		const int32 Put = FMath::Min(ToAdd, Def->Stack);
+		Stacks.Add({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0 });
+		ToAdd -= Put;
+		Loaded = 0;
+	}
+	return Added;
+}
+
+int32 FSVInventory::Remove(FName Item, int32 Count)
+{
+	int32 Removed = 0;
+	for (int32 I = Stacks.Num() - 1; I >= 0 && Removed < Count; --I)
+	{
+		if (Stacks[I].Item != Item)
+		{
+			continue;
+		}
+		const int32 Take = FMath::Min(Count - Removed, Stacks[I].Count);
+		Stacks[I].Count -= Take;
+		Removed += Take;
+		if (Stacks[I].Count <= 0)
+		{
+			Stacks.RemoveAt(I);
+		}
+	}
+	return Removed;
+}
+
+int32 FSVInventory::Move(const FSVGameData& Data, FSVInventory& From, FSVInventory& To, FName Item, int32 Count, int32 ToSlots, double ToKg)
+{
+	int32 Moved = 0;
+	// Weapons move one stack at a time so their loaded rounds go with them.
+	for (int32 I = From.Stacks.Num() - 1; I >= 0 && Moved < Count; --I)
+	{
+		if (From.Stacks[I].Item != Item)
+		{
+			continue;
+		}
+		FSVItemStack& Stack = From.Stacks[I];
+		const int32 Want = FMath::Min(Count - Moved, Stack.Count);
+		const int32 Put = To.Add(Data, Item, Want, ToSlots, ToKg, Stack.Loaded);
+		if (Put <= 0)
+		{
+			break;
+		}
+		Stack.Count -= Put;
+		Moved += Put;
+		if (Stack.Count <= 0)
+		{
+			From.Stacks.RemoveAt(I);
+		}
+	}
+	return Moved;
+}
+
+int32 FSVInventory::MoveAll(const FSVGameData& Data, FSVInventory& From, FSVInventory& To, int32 ToSlots, double ToKg)
+{
+	int32 Moved = 0;
+	TArray<FName> Items;
+	for (const FSVItemStack& Stack : From.Stacks)
+	{
+		Items.AddUnique(Stack.Item);
+	}
+	for (const FName Item : Items)
+	{
+		Moved += Move(Data, From, To, Item, From.Count(Item), ToSlots, ToKg);
+	}
+	return Moved;
+}
+
+namespace SolarVoid::Loot
+{
+	TArray<FSVItemStack> Roll(const FSVGameData& Data, const FSVLootTable& Table, uint64 Seed)
+	{
+		TArray<FSVItemStack> Result;
+		double Total = 0.0;
+		for (const FSVLootEntry& Entry : Table.Entries)
+		{
+			Total += FMath::Max(Entry.Weight, 0.0);
+		}
+		if (Total <= 0.0)
+		{
+			return Result;
+		}
+		FSVRandom Rng(Seed);
+		const int32 Rolls = Rng.RangeInt(Table.Rolls.Min, Table.Rolls.Max);
+		for (int32 R = 0; R < Rolls; ++R)
+		{
+			double Pick = Rng.NextUnit() * Total;
+			for (const FSVLootEntry& Entry : Table.Entries)
+			{
+				Pick -= FMath::Max(Entry.Weight, 0.0);
+				if (Pick < 0.0)
+				{
+					const int32 Count = Rng.RangeInt(Entry.Count.Min, Entry.Count.Max);
+					const FSVItemDef* Def = Data.Items.Find(Entry.Item);
+					// A weapon comes unloaded.
+					FSVItemStack* Existing = (Def && Def->Kind != ESVItemKind::Weapon) ? Result.FindByPredicate([&Entry](const FSVItemStack& S) { return S.Item == Entry.Item; }) : nullptr;
+					if (Existing)
+					{
+						Existing->Count += Count;
+					}
+					else
+					{
+						Result.Add({ Entry.Item, Count, 0 });
+					}
+					break;
+				}
+			}
+		}
+		return Result;
+	}
+}

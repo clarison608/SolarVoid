@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "SVZoneTypes.h"
@@ -35,4 +35,7 @@ namespace SolarVoid::Life
 
 	/** Lifecycle state name used by echoes.json home_stage_limits (the Fade counts as critical). */
 	SOLARVOIDCORE_API FName HomeLimitKey(EZoneState State);
+
+	/** Damage an Echo of Stage takes: incoming x (1 - armour), or x weak_point_multiplier ignoring armour on a weak point (GAME_SPEC 5.1). */
+	SOLARVOIDCORE_API double EchoDamageTaken(const FSVGameData& Data, int32 Stage, double Incoming, bool bWeakPoint);
 }

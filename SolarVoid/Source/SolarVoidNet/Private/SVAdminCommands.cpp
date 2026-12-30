@@ -1,0 +1,366 @@
+// Admin commands for characters (GAME_SPEC 11.4, M3 "admin command to grant characters"). Server only; from a client use
+// "SVAdmin sv.Admin.<command> ..." (development builds). A target is "me" (the caller), a character name or an account name.
+
+#include "SVGameMode.h"
+
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
+#include "SVCharacter.h"
+#include "SVGameData.h"
+#include "SVLootSubsystem.h"
+#include "SVPlayerController.h"
+#include "SVPlayerState.h"
+#include "SVZoneManagerSubsystem.h"
+#include "SolarVoidNetLog.h"
+
+ASVCharacter* ASVGameMode::ResolveTarget(const FString& Target, FString& OutError)
+{
+	APlayerController* PC = nullptr;
+	if (Target.Equals(TEXT("me"), ESearchCase::IgnoreCase))
+	{
+		PC = ASVPlayerController::CurrentAdmin.Get();
+		if (!PC)
+		{
+			OutError = TEXT("'me' only works from a client (SVAdmin ...)");
+			return nullptr;
+		}
+	}
+	else
+	{
+		for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+		{
+			APlayerController* Candidate = Cast<APlayerController>(Pair.Key.Get());
+			const ASVPlayerState* PS = Candidate ? Candidate->GetPlayerState<ASVPlayerState>() : nullptr;
+			if (PS && (PS->CharacterName.Equals(Target, ESearchCase::IgnoreCase) || PS->AccountName.Equals(Target, ESearchCase::IgnoreCase)))
+			{
+				PC = Candidate;
+				break;
+			}
+		}
+		if (!PC)
+		{
+			OutError = FString::Printf(TEXT("No player '%s' is connected (try sv.Admin.List)"), *Target);
+			return nullptr;
+		}
+	}
+	ASVCharacter* Body = Cast<ASVCharacter>(PC->GetPawn());
+	if (!Body || !Body->IsLoaded())
+	{
+		OutError = FString::Printf(TEXT("'%s' has no living body right now"), *Target);
+		return nullptr;
+	}
+	return Body;
+}
+
+FString ASVGameMode::AdminList() const
+{
+	FString Out = FString::Printf(TEXT("%d player(s):"), Sessions.Num());
+	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+	{
+		const APlayerController* PC = Cast<APlayerController>(Pair.Key.Get());
+		const ASVPlayerState* PS = PC ? PC->GetPlayerState<ASVPlayerState>() : nullptr;
+		if (PS)
+		{
+			Out += FString::Printf(TEXT("\n  account %s, character %s, remaining %d, level %d%s"), *PS->AccountName,
+				PS->bNoCharacter ? TEXT("(none - memorials only)") : *PS->CharacterName, PS->LivesRemaining, PS->Level,
+				PC->GetPawn() ? TEXT("") : TEXT(", no body"));
+		}
+	}
+	return Out;
+}
+
+FString ASVGameMode::AdminGrantCharacter(const FString& Target, const FString& Name)
+{
+	// Works for players without a body too (that is the point after a final death).
+	APlayerController* PC = Target.Equals(TEXT("me"), ESearchCase::IgnoreCase) ? ASVPlayerController::CurrentAdmin.Get() : nullptr;
+	FString AccountName;
+	if (PC)
+	{
+		const FSession* Session = SessionOf(PC);
+		AccountName = Session ? Session->Account : FString();
+	}
+	else
+	{
+		for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+		{
+			APlayerController* Candidate = Cast<APlayerController>(Pair.Key.Get());
+			const ASVPlayerState* PS = Candidate ? Candidate->GetPlayerState<ASVPlayerState>() : nullptr;
+			if (PS && (PS->AccountName.Equals(Target, ESearchCase::IgnoreCase) || PS->CharacterName.Equals(Target, ESearchCase::IgnoreCase)))
+			{
+				PC = Candidate;
+				AccountName = Pair.Value.Account;
+				break;
+			}
+		}
+		if (AccountName.IsEmpty())
+		{
+			AccountName = FSVAccountStore::CleanName(Target); // an offline account
+		}
+	}
+	FSVAccount* Account = AccountName.IsEmpty() ? nullptr : GetAccount(AccountName, false);
+	if (!Account)
+	{
+		return FString::Printf(TEXT("No account '%s'"), *Target);
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	Account->CharacterSlots += 1;
+	const FString CharacterName = Name.IsEmpty() ? FString::Printf(TEXT("%s %d"), *Account->Name, Account->Characters.Num() + Account->Memorials.Num() + 1) : Name;
+	FSVCharacterRecord* Created = nullptr;
+	if (!SolarVoid::Characters::Create(Data, *Account, CharacterName, Data.Region.Name, FGuid::NewGuid(), FDateTime::UtcNow(), Created))
+	{
+		Store.Save(*Account);
+		return FString::Printf(TEXT("Granted a slot to %s but could not create the character"), *Account->Name);
+	}
+	Store.Save(*Account);
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SVAdmin: granted character %s (remaining %d) to account %s; slots %d"), *Created->Name, Created->LivesRemaining,
+		*Account->Name, Account->CharacterSlots);
+	const FString Reply = FString::Printf(TEXT("Granted character '%s' to %s (%d remaining; slots %d)."), *Created->Name, *Account->Name, Created->LivesRemaining, Account->CharacterSlots);
+	// Someone with nothing to play starts the new character at once.
+	if (PC)
+	{
+		const ASVPlayerState* PS = PC->GetPlayerState<ASVPlayerState>();
+		if (PS && PS->bNoCharacter)
+		{
+			FSession* Session = SessionOf(PC);
+			if (Session)
+			{
+				Session->WantedCharacter = Created->Name;
+			}
+			if (APawn* Old = PC->GetPawn())
+			{
+				PC->UnPossess();
+				Old->Destroy();
+			}
+			LoginCharacter(PC);
+		}
+	}
+	return Reply;
+}
+
+FString ASVGameMode::AdminSetLives(const FString& Target, int32 Lives)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	FSVCharacterRecord* Record = Body ? FindRecord(Body->GetPlayerKey()) : nullptr;
+	if (!Record)
+	{
+		return Error.IsEmpty() ? TEXT("No record") : Error;
+	}
+	Record->LivesRemaining = FMath::Clamp(Lives, 0, 99);
+	UpdatePlayerState(Cast<APlayerController>(Body->GetController()));
+	SaveAccount(Body->GetPlayerKey().Left(Body->GetPlayerKey().Find(TEXT("/"))));
+	return FString::Printf(TEXT("%s now has %d remaining"), *Record->Name, Record->LivesRemaining);
+}
+
+FString ASVGameMode::AdminSetAttribute(const FString& Target, FName Attribute, int32 Value)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	if (Data.Progression.AttributeIndex(Attribute) == INDEX_NONE)
+	{
+		return FString::Printf(TEXT("No attribute '%s'"), *Attribute.ToString());
+	}
+	Body->ServerSetAttribute(Attribute, Value);
+	UpdatePlayerState(Cast<APlayerController>(Body->GetController()));
+	return FString::Printf(TEXT("%s = %d; level %d"), *Attribute.ToString(), Body->GetServerAttributes().Get(Data, Attribute), Body->GetServerAttributes().Level(Data));
+}
+
+FString ASVGameMode::AdminGive(const FString& Target, FName Item, int32 Count)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	if (!FSVGameData::Get().Items.Find(Item))
+	{
+		return FString::Printf(TEXT("No item '%s' in items.json"), *Item.ToString());
+	}
+	const int32 Added = Body->ServerGiveItem(Item, FMath::Max(1, Count));
+	return FString::Printf(TEXT("Gave %d of %d %s (the rest did not fit)"), Added, FMath::Max(1, Count), *Item.ToString());
+}
+
+FString ASVGameMode::AdminKill(const FString& Target, bool bCollapse)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	bCollapseDeathPending = bCollapse;
+	Body->ServerKill(bCollapse ? TEXT("Admin: collapse death") : TEXT("Admin: killed"));
+	bCollapseDeathPending = false;
+	return TEXT("Killed");
+}
+
+FString ASVGameMode::AdminTeleport(const FString& Target, const FZoneCoord& Coord)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	const double SizeM = FSVGameData::Get().Server.ZoneSizeMeters;
+	FVector Ground;
+	if (!Zones || !Zones->FindGroundNear(Coord, FVector2D(SizeM * 0.5 + 6.0, SizeM * 0.5), Ground))
+	{
+		return FString::Printf(TEXT("Zone %s has no world to stand in right now"), *Coord.ToString());
+	}
+	Body->TeleportTo(Ground + FVector(0.0, 0.0, FSVGameData::Get().Player.CapsuleHalfHeightCm + 20.0), Body->GetActorRotation());
+	return FString::Printf(TEXT("Moved to zone %s at %s"), *Coord.ToString(), *Body->GetActorLocation().ToCompactString());
+}
+
+FString ASVGameMode::AdminSetStat(const FString& Target, FName Stat, double Value)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	return Body->ServerSetVital(Stat, Value) ? FString::Printf(TEXT("%s = %.1f"), *Stat.ToString(), Value)
+		: FString(TEXT("Stats: health, stamina, stability, hunger, thirst"));
+}
+
+FString ASVGameMode::AdminInfo(const FString& Target)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	const FSVCharacterRecord* Record = Body ? FindRecord(Body->GetPlayerKey()) : nullptr;
+	if (!Record)
+	{
+		return Error.IsEmpty() ? TEXT("No record") : Error;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const FSVAttributeSet& A = Body->GetServerAttributes();
+	const FSVVitals& V = Body->GetServerVitals();
+	FString Attributes;
+	for (int32 I = 0; I < Data.Progression.Attributes.Num() && I < A.Values.Num(); ++I)
+	{
+		Attributes += FString::Printf(TEXT(" %s=%d(+%.2f)"), *Data.Progression.Attributes[I].ToString(), A.Values[I], A.Progress.IsValidIndex(I) ? A.Progress[I] : 0.0);
+	}
+	FString Items;
+	for (const FSVItemStack& S : Body->GetServerInventory().Stacks)
+	{
+		Items += FString::Printf(TEXT(" %s x%d"), *S.Item.ToString(), S.Count);
+	}
+	FString Banked;
+	for (const FSVItemStack& S : Body->GetServerBank().Stacks)
+	{
+		Banked += FString::Printf(TEXT(" %s x%d"), *S.Item.ToString(), S.Count);
+	}
+	return FString::Printf(TEXT("%s (%s): remaining %d, level %d, sum %d\n  health %.1f stamina %.1f stability %.1f hunger %.1f thirst %.1f\n  attributes:%s\n  carried:%s\n  bank:%s"),
+		*Record->Name, *Body->GetPlayerKey(), Record->LivesRemaining, A.Level(Data), A.Sum(), V.Health, V.Stamina, V.Stability, V.Hunger, V.Thirst,
+		*Attributes, Items.IsEmpty() ? TEXT(" nothing") : *Items, Banked.IsEmpty() ? TEXT(" nothing") : *Banked);
+}
+
+FString ASVGameMode::AdminResetZoneOf(const FString& Target)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (!Body || !Zones)
+	{
+		return Error.IsEmpty() ? TEXT("No zone server") : Error;
+	}
+	return Zones->DebugSetCollapseIn(Zones->ZoneAt(Body->GetActorLocation()), 1.0);
+}
+
+namespace
+{
+	ASVGameMode* ModeFor(UWorld* World, FOutputDevice& Ar)
+	{
+		ASVGameMode* Mode = World ? World->GetAuthGameMode<ASVGameMode>() : nullptr;
+		if (!Mode)
+		{
+			Ar.Log(TEXT("Run on the server (or 'SVAdmin <command>' from a client)."));
+		}
+		return Mode;
+	}
+
+	FString Arg(const TArray<FString>& Args, int32 Index, const TCHAR* Default = TEXT(""))
+	{
+		return Args.IsValidIndex(Index) ? Args[Index] : FString(Default);
+	}
+
+	using FHandler = TFunction<FString(ASVGameMode&, const TArray<FString>&)>;
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice* MakeCommand(const TCHAR* Name, const TCHAR* Help, int32 MinArgs, FHandler Handler)
+	{
+		const FString Usage = Help;
+		return new FAutoConsoleCommandWithWorldArgsAndOutputDevice(Name, Help,
+			FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([MinArgs, Handler, Usage](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+			{
+				ASVGameMode* Mode = ModeFor(World, Ar);
+				if (!Mode)
+				{
+					return;
+				}
+				if (Args.Num() < MinArgs)
+				{
+					Ar.Log(Usage);
+					return;
+				}
+				const FString Reply = Handler(*Mode, Args);
+				UE_LOG(LogSolarVoidNet, Display, TEXT("SVAdmin: %s"), *Reply);
+				Ar.Log(Reply);
+			}));
+	}
+
+	struct FAdminCommands
+	{
+		TArray<TUniquePtr<FAutoConsoleCommandWithWorldArgsAndOutputDevice>> Commands;
+
+		FAdminCommands()
+		{
+			auto Add = [this](const TCHAR* Name, const TCHAR* Help, int32 MinArgs, FHandler Handler) { Commands.Emplace(MakeCommand(Name, Help, MinArgs, MoveTemp(Handler))); };
+			Add(TEXT("sv.Admin.List"), TEXT("sv.Admin.List: connected players, their characters, remaining lives and levels."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.AdminList(); });
+			Add(TEXT("sv.Admin.GrantCharacter"), TEXT("sv.Admin.GrantCharacter <me|player|account> [name]: give the account one more character slot with a new character (99 remaining)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGrantCharacter(A[0], FString::Join(TArray<FString>(A.GetData() + 1, A.Num() - 1), TEXT(" "))); });
+			Add(TEXT("sv.Admin.SetLives"), TEXT("sv.Admin.SetLives <me|player> <remaining 0-99>"), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetLives(A[0], FCString::Atoi(*A[1])); });
+			Add(TEXT("sv.Admin.SetAttribute"), TEXT("sv.Admin.SetAttribute <me|player> <attribute> <value>"), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetAttribute(A[0], FName(*A[1]), FCString::Atoi(*A[2])); });
+			Add(TEXT("sv.Admin.Give"), TEXT("sv.Admin.Give <me|player> <item> [count]"), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGive(A[0], FName(*A[1]), FCString::Atoi(*Arg(A, 2, TEXT("1")))); });
+			Add(TEXT("sv.Admin.Kill"), TEXT("sv.Admin.Kill <me|player> [collapse]: kill the character (collapse: carried items are destroyed)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminKill(A[0], Arg(A, 1).Equals(TEXT("collapse"), ESearchCase::IgnoreCase)); });
+			Add(TEXT("sv.Admin.Teleport"), TEXT("sv.Admin.Teleport <me|player> <x> <y>: move to ground near the centre of zone (x, y)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminTeleport(A[0], FZoneCoord(FCString::Atoi(*A[1]), FCString::Atoi(*A[2]))); });
+			Add(TEXT("sv.Admin.SetStat"), TEXT("sv.Admin.SetStat <me|player> <health|stamina|stability|hunger|thirst> <value>"), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetStat(A[0], FName(*A[1]), FCString::Atod(*A[2])); });
+			Add(TEXT("sv.Admin.Info"), TEXT("sv.Admin.Info <me|player>: stats, attributes, carried items and bank."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminInfo(A[0]); });
+			Add(TEXT("sv.Admin.ResetZoneOf"), TEXT("sv.Admin.ResetZoneOf <me|player>: collapse the zone the player stands in after 1 s."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminResetZoneOf(A[0]); });
+			Add(TEXT("sv.Admin.Save"), TEXT("sv.Admin.Save: save every character and the loot now."), 0,
+				[](ASVGameMode& M, const TArray<FString>&)
+				{
+					M.SaveAll();
+					if (USVLootSubsystem* Loot = M.GetWorld()->GetSubsystem<USVLootSubsystem>())
+					{
+						Loot->Save();
+					}
+					return FString(TEXT("Saved"));
+				});
+			Add(TEXT("sv.Loot.Info"), TEXT("sv.Loot.Info: loot boxes, bodies, Catalyst drops and banks in the world."), 0,
+				[](ASVGameMode& M, const TArray<FString>&)
+				{
+					const USVLootSubsystem* Loot = M.GetWorld()->GetSubsystem<USVLootSubsystem>();
+					return Loot ? Loot->DebugInfo() : FString(TEXT("No loot subsystem"));
+				});
+		}
+	};
+	FAdminCommands GAdminCommands;
+}

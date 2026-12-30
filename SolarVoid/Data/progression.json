@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "notes": "Lives, attributes and kill progress (GAME_SPEC 6.3, 7.1, 7.2). Progress needed v->v+1 = round(cost_coefficient * v^cost_exponent).",
+  "version": 2,
+  "notes": "Lives, attributes, kill progress and abilities (GAME_SPEC 6.3, 7.1, 7.2, 7.3). attribute_effects apply per point ABOVE attribute_start, so a new character has exactly the base values of player.json ([ASSUMPTION]). Progress needed v->v+1 = round(cost_coefficient * v^cost_exponent).",
   "lives_start_remaining": 99,
   "lives_max_remaining": 99,
   "attributes": ["strength", "endurance", "agility", "perception", "resolve"],
@@ -21,5 +21,23 @@
     "firearm_moving":   { "agility": 0.25, "perception": 0.75 },
     "explosive_trap":   { "perception": 1.00 },
     "ability":          { "resolve": 1.00 }
-  }
+  },
+  "attribute_effects": {
+    "strength_melee_damage": 0.01,
+    "strength_carry_kg": 0.5,
+    "endurance_health": 1.0,
+    "endurance_stamina": 1.0,
+    "agility_move_speed": 0.003,
+    "agility_noise": 0.005,
+    "perception_detection": 0.005,
+    "perception_aim": 0.005,
+    "resolve_stability_drain": 0.005,
+    "resolve_ability_power": 0.005
+  },
+  "ability_slot_levels": [5, 15, 25],
+  "ability_choices": 3,
+  "ability_rank_costs": [50, 150, 400, 1000],
+  "ability_rank_multipliers": [1.0, 1.15, 1.3, 1.5, 1.75],
+  "ability_level_bonus": 0.02,
+  "max_damage_reduction": 0.8
 }

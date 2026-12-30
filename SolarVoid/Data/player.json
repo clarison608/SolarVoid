@@ -1,10 +1,49 @@
 {
-  "version": 1,
-  "notes": "Player body and movement (GAME_SPEC 5.1, 13.1). Collision, eye height and movement size come from here, never from the model. walk_speed_mps is an [ASSUMPTION]; the spec gives only sprint.",
+  "version": 2,
+  "notes": "Player body, movement and survival (GAME_SPEC 5.1, 6.1, 6.2, 13.1). Collision, eye height and movement size come from here, never from the model. walk/crouch speeds are [ASSUMPTION]s; the spec gives only sprint. Names ending in _scaled are divided by server.json time_scale (survival clock); everything else is real time (combat clock). hunger/thirst_minutes_to_empty_scaled 0 = no loss (owner ruling M3: zero while debugging). Health regeneration rate, stamina costs and tremor sizes are [ASSUMPTION]s.",
   "capsule_radius_cm": 34.0,
   "capsule_half_height_cm": 90.0,
   "eye_height_cm": 165.0,
   "walk_speed_mps": 4.0,
   "sprint_speed_mps": 6.5,
-  "visual_id": "player"
+  "crouch_speed_mps": 1.8,
+  "visual_id": "player",
+  "survival": {
+    "health_base": 100.0,
+    "stamina_base": 100.0,
+    "stability_max": 100.0,
+    "hunger_max": 100.0,
+    "thirst_max": 100.0,
+    "health_regen_per_s": 0.2,
+    "health_regen_cap": 30.0,
+    "stability_minutes_to_empty_scaled": 120.0,
+    "upkeep_per_level": 0.03,
+    "catalyst_restores_stability": 25.0,
+    "tremor_below": 50.0,
+    "half_health_below": 25.0,
+    "zero_stability_health_loss_per_s": 1.0,
+    "hunger_minutes_to_empty_scaled": 0.0,
+    "thirst_minutes_to_empty_scaled": 0.0,
+    "low_food_below": 25.0,
+    "low_food_stamina_regen_multiplier": 0.5,
+    "stamina_regen_per_s": 20.0,
+    "stamina_regen_delay_s": 1.0,
+    "sprint_stamina_per_s": 10.0,
+    "min_stamina_to_sprint": 10.0
+  },
+  "tremor": {
+    "aim_spread_deg": 2.0,
+    "camera_shake_deg": 0.6
+  },
+  "inventory": {
+    "base_carry_kg": 30.0,
+    "slots": 16,
+    "interact_reach_m": 2.5,
+    "respawn_items": [ { "item": "basic_clothing", "count": 1 } ]
+  },
+  "requests": {
+    "rate_per_s": 20.0,
+    "burst": 40.0,
+    "aim_origin_tolerance_cm": 120.0
+  }
 }

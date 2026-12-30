@@ -1,0 +1,95 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "SVInventory.h"
+#include "SVPlayerTypes.generated.h"
+
+class AActor;
+class ASVCharacter;
+
+/** One inventory stack as the owning client sees it (the server owns the real FSVInventory). */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FName Item;
+	UPROPERTY() int32 Count = 0;
+	UPROPERTY() int32 Loaded = 0;
+
+	bool operator==(const FSVNetItem& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded; }
+	static TArray<FSVNetItem> From(const FSVInventory& Inventory);
+};
+
+/** Survival stats for the owner's HUD, rounded so they do not replicate every frame. */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetVitals
+{
+	GENERATED_BODY()
+
+	UPROPERTY() float Health = 0.0f;
+	UPROPERTY() float MaxHealth = 0.0f;
+	UPROPERTY() float Stamina = 0.0f;
+	UPROPERTY() float MaxStamina = 0.0f;
+	UPROPERTY() float Stability = 0.0f;
+	UPROPERTY() float Hunger = 0.0f;
+	UPROPERTY() float Thirst = 0.0f;
+	UPROPERTY() float CarriedKg = 0.0f;
+	UPROPERTY() float CarryKg = 0.0f;
+
+	bool operator==(const FSVNetVitals& O) const
+	{
+		return Health == O.Health && MaxHealth == O.MaxHealth && Stamina == O.Stamina && MaxStamina == O.MaxStamina && Stability == O.Stability
+			&& Hunger == O.Hunger && Thirst == O.Thirst && CarriedKg == O.CarriedKg && CarryKg == O.CarryKg;
+	}
+};
+
+/** An ability slot as the owner sees it. Times are server world seconds. */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetAbility
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FName Id;
+	UPROPERTY() int32 Rank = 1;
+	UPROPERTY() float ReadyAt = 0.0f;
+	UPROPERTY() float ActiveUntil = 0.0f;
+
+	bool operator==(const FSVNetAbility& O) const { return Id == O.Id && Rank == O.Rank && ReadyAt == O.ReadyAt && ActiveUntil == O.ActiveUntil; }
+};
+
+/** What the player sees after dying (GAME_SPEC 15: every death explainable). */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVDeathReport
+{
+	GENERATED_BODY()
+
+	UPROPERTY() bool bValid = false;
+	UPROPERTY() FString Cause;
+	UPROPERTY() FString Place;
+	UPROPERTY() int32 LivesBefore = 0;
+	UPROPERTY() int32 LivesAfter = 0;
+	/** Collapse death: carried items destroyed. Otherwise they lie at the body. */
+	UPROPERTY() bool bCollapse = false;
+	/** Died with 0 remaining: the character is gone and only its memorial remains. */
+	UPROPERTY() bool bFinal = false;
+	UPROPERTY() int32 FinalLevel = 0;
+	UPROPERTY() float SecondsSurvived = 0.0f;
+	UPROPERTY() TArray<int32> KillsByStage;
+};
+
+/**
+ * What a player body needs from the rest of the game. The Player module depends only on Core (GAME_SPEC 11.1), so the
+ * game mode (SolarVoidNet) fills these in when it spawns a character. All are called on the server.
+ */
+struct SOLARVOIDPLAYER_API FSVPlayerServices
+{
+	/** zones.json stability_drain_multiplier where the body stands (0 in an Anchor). */
+	TFunction<double(const FVector& Location)> StabilityMultiplierAt;
+	/** Exact time left in the zone at Location (for Timesense). False if it has no timer. */
+	TFunction<bool(const FVector& Location, double& OutSecondsLeft, FString& OutZone)> ZoneSecondsLeft;
+	/** A noise every Echo may hear (GAME_SPEC 5.4: one noise system). */
+	TFunction<void(const FVector& Location, double RadiusCm, AActor* Instigator)> ReportNoise;
+	/** The body reached 0 Health. */
+	TFunction<void(ASVCharacter& Body, const FString& Cause)> OnDied;
+};

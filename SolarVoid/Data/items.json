@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "notes": "Items (GAME_SPEC 8). Inventory uses weight and slots; base carry weight is in player.json. stack = most of one item in one slot. Catalyst is carried and banked like an item, but only Echoes drop it (owner ruling M3): no loot table may contain it. Weights, stacks and food/drink amounts are [ASSUMPTION]s. Durability comes later. world_objects sizes the placeholder boxes in the world.",
+  "catalyst_item": "catalyst",
+  "items": [
+    { "id": "catalyst",       "name": "Catalyst",      "kind": "catalyst", "tier": "common",   "weight_kg": 0.05,  "stack": 999 },
+    { "id": "knife",          "name": "Knife",         "kind": "weapon",   "tier": "common",   "weight_kg": 0.3,   "stack": 1, "weapon": "knife" },
+    { "id": "heavy_melee",    "name": "Heavy melee",   "kind": "weapon",   "tier": "common",   "weight_kg": 3.5,   "stack": 1, "weapon": "heavy_melee" },
+    { "id": "rifle",          "name": "Rifle",         "kind": "weapon",   "tier": "military", "weight_kg": 4.0,   "stack": 1, "weapon": "rifle" },
+    { "id": "rifle_ammo",     "name": "Rifle rounds",  "kind": "ammo",     "tier": "military", "weight_kg": 0.012, "stack": 120 },
+    { "id": "ration",         "name": "Ration",        "kind": "food",     "tier": "scrap",    "weight_kg": 0.4,   "stack": 10, "restores": 40.0 },
+    { "id": "water",          "name": "Water",         "kind": "drink",    "tier": "scrap",    "weight_kg": 0.5,   "stack": 10, "restores": 40.0 },
+    { "id": "basic_clothing", "name": "Basic clothing","kind": "clothing", "tier": "scrap",    "weight_kg": 1.0,   "stack": 1 }
+  ],
+  "world_objects": {
+    "loot_box":      { "size_cm": [60.0, 45.0, 45.0],    "visual_id": "loot_box" },
+    "player_body":   { "size_cm": [180.0, 60.0, 30.0],   "visual_id": "player_body" },
+    "catalyst_drop": { "size_cm": [25.0, 25.0, 25.0],    "visual_id": "catalyst_drop" },
+    "bank":          { "size_cm": [140.0, 90.0, 210.0],  "visual_id": "bank" }
+  }
+}

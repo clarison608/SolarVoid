@@ -1,4 +1,4 @@
-﻿#include "SVGameData.h"
+#include "SVGameData.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -407,6 +407,8 @@ namespace
 	{
 		const FReader R(TEXT("echoes"), Errors);
 		Out.WeakPointMultiplier = R.Number(Root, TEXT("weak_point_multiplier"), FString());
+		Out.WeakPointTopFraction = R.Number(Root, TEXT("weak_point_top_fraction"), FString());
+		if (Out.WeakPointTopFraction <= 0.0 || Out.WeakPointTopFraction >= 1.0) { R.Error(TEXT("weak_point_top_fraction"), TEXT("must be between 0 and 1")); }
 		Out.MaxWardensPerZone = R.Int(Root, TEXT("max_wardens_per_zone"), FString());
 		Out.MaxApexPerZone = R.Int(Root, TEXT("max_apex_per_zone"), FString());
 
@@ -653,6 +655,73 @@ namespace
 		}
 	}
 
+	/** A number array; each must be non-negative. */
+	TArray<double> NumberList(const FReader& R, const FJsonObj& Obj, const TCHAR* Key)
+	{
+		TArray<double> Result;
+		if (const FJsonArr* Values = R.Array(Obj, Key, FString()))
+		{
+			for (int32 I = 0; I < Values->Num(); ++I)
+			{
+				double Value = 0.0;
+				if (!(*Values)[I].IsValid() || !(*Values)[I]->TryGetNumber(Value)) { R.Error(Idx(Key, I), TEXT("not a number")); }
+				else if (Value < 0.0) { R.Error(Idx(Key, I), FString::Printf(TEXT("negative value %g"), Value)); }
+				Result.Add(Value);
+			}
+		}
+		return Result;
+	}
+
+	/** True if the list never goes down (strictly up if bStrict). */
+	bool InOrder(const TArray<double>& Values, bool bStrict)
+	{
+		for (int32 I = 1; I < Values.Num(); ++I)
+		{
+			if (bStrict ? Values[I] <= Values[I - 1] : Values[I] < Values[I - 1]) { return false; }
+		}
+		return true;
+	}
+
+	void ParseProgressionM3(const FJsonObj& Root, FSVProgressionData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("progression"), Errors);
+		if (const FJsonObj E = R.Object(Root, TEXT("attribute_effects"), FString()))
+		{
+			const FString C = TEXT("attribute_effects");
+			Out.Effects.StrengthMeleeDamage = R.Number(E, TEXT("strength_melee_damage"), C);
+			Out.Effects.StrengthCarryKg = R.Number(E, TEXT("strength_carry_kg"), C);
+			Out.Effects.EnduranceHealth = R.Number(E, TEXT("endurance_health"), C);
+			Out.Effects.EnduranceStamina = R.Number(E, TEXT("endurance_stamina"), C);
+			Out.Effects.AgilityMoveSpeed = R.Number(E, TEXT("agility_move_speed"), C);
+			Out.Effects.AgilityNoise = R.Number(E, TEXT("agility_noise"), C);
+			Out.Effects.PerceptionDetection = R.Number(E, TEXT("perception_detection"), C);
+			Out.Effects.PerceptionAim = R.Number(E, TEXT("perception_aim"), C);
+			Out.Effects.ResolveStabilityDrain = R.Number(E, TEXT("resolve_stability_drain"), C);
+			Out.Effects.ResolveAbilityPower = R.Number(E, TEXT("resolve_ability_power"), C);
+			// Agility and Resolve at the cap must not reduce noise or drain below zero.
+			const double Points = FMath::Max(0, Out.AttributeCap - Out.AttributeStart);
+			if (Out.Effects.AgilityNoise * Points >= 1.0) { R.Error(TEXT("attribute_effects.agility_noise"), TEXT("would remove all noise at the attribute cap")); }
+			if (Out.Effects.ResolveStabilityDrain * Points >= 1.0) { R.Error(TEXT("attribute_effects.resolve_stability_drain"), TEXT("would remove all drain at the attribute cap")); }
+		}
+		const TArray<double> Levels = NumberList(R, Root, TEXT("ability_slot_levels"));
+		if (!InOrder(Levels, true)) { R.Error(TEXT("ability_slot_levels"), TEXT("thresholds out of order")); }
+		for (const double L : Levels) { Out.AbilitySlotLevels.Add(int32(L)); }
+		Out.AbilityChoices = R.Int(Root, TEXT("ability_choices"), FString());
+		if (Out.AbilityChoices < 1) { R.Error(TEXT("ability_choices"), TEXT("must be at least 1")); }
+		const TArray<double> Costs = NumberList(R, Root, TEXT("ability_rank_costs"));
+		if (!InOrder(Costs, true)) { R.Error(TEXT("ability_rank_costs"), TEXT("thresholds out of order")); }
+		for (const double C : Costs) { Out.AbilityRankCosts.Add(int32(C)); }
+		Out.AbilityRankMultipliers = NumberList(R, Root, TEXT("ability_rank_multipliers"));
+		if (!InOrder(Out.AbilityRankMultipliers, true)) { R.Error(TEXT("ability_rank_multipliers"), TEXT("thresholds out of order")); }
+		if (Out.AbilityRankMultipliers.Num() != Out.AbilityRankCosts.Num() + 1)
+		{
+			R.Error(TEXT("ability_rank_multipliers"), TEXT("needs one more entry than ability_rank_costs (rank 1 is free)"));
+		}
+		Out.AbilityLevelBonus = R.Number(Root, TEXT("ability_level_bonus"), FString());
+		Out.MaxDamageReduction = R.Number(Root, TEXT("max_damage_reduction"), FString());
+		if (Out.MaxDamageReduction >= 1.0) { R.Error(TEXT("max_damage_reduction"), TEXT("must be below 1")); }
+	}
+
 	void ParseSun(const FJsonObj& Root, FSVSunData& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("sun"), Errors);
@@ -684,6 +753,197 @@ namespace
 		if (Out.EyeHeightCm <= 0.0 || Out.EyeHeightCm > 2.0 * Out.CapsuleHalfHeightCm) { R.Error(TEXT("eye_height_cm"), TEXT("must be inside the capsule height")); }
 		if (Out.WalkSpeedMps <= 0.0) { R.Error(TEXT("walk_speed_mps"), TEXT("must be greater than 0")); }
 		if (Out.SprintSpeedMps < Out.WalkSpeedMps) { R.Error(TEXT("sprint_speed_mps"), TEXT("must be at least walk_speed_mps")); }
+		Out.CrouchSpeedMps = R.Number(Root, TEXT("crouch_speed_mps"), FString());
+		if (Out.CrouchSpeedMps <= 0.0 || Out.CrouchSpeedMps > Out.WalkSpeedMps) { R.Error(TEXT("crouch_speed_mps"), TEXT("must be above 0 and at most walk_speed_mps")); }
+
+		if (const FJsonObj S = R.Object(Root, TEXT("survival"), FString()))
+		{
+			const FString C = TEXT("survival");
+			FSVPlayerData::FSurvival& V = Out.Survival;
+			V.HealthBase = R.Number(S, TEXT("health_base"), C);
+			V.StaminaBase = R.Number(S, TEXT("stamina_base"), C);
+			V.StabilityMax = R.Number(S, TEXT("stability_max"), C);
+			V.HungerMax = R.Number(S, TEXT("hunger_max"), C);
+			V.ThirstMax = R.Number(S, TEXT("thirst_max"), C);
+			V.HealthRegenPerS = R.Number(S, TEXT("health_regen_per_s"), C);
+			V.HealthRegenCap = R.Number(S, TEXT("health_regen_cap"), C);
+			V.StabilityMinutesToEmptyScaled = R.Number(S, TEXT("stability_minutes_to_empty_scaled"), C);
+			V.UpkeepPerLevel = R.Number(S, TEXT("upkeep_per_level"), C);
+			V.CatalystRestoresStability = R.Number(S, TEXT("catalyst_restores_stability"), C);
+			V.TremorBelow = R.Number(S, TEXT("tremor_below"), C);
+			V.HalfHealthBelow = R.Number(S, TEXT("half_health_below"), C);
+			V.ZeroStabilityHealthLossPerS = R.Number(S, TEXT("zero_stability_health_loss_per_s"), C);
+			V.HungerMinutesToEmptyScaled = R.Number(S, TEXT("hunger_minutes_to_empty_scaled"), C);
+			V.ThirstMinutesToEmptyScaled = R.Number(S, TEXT("thirst_minutes_to_empty_scaled"), C);
+			V.LowFoodBelow = R.Number(S, TEXT("low_food_below"), C);
+			V.LowFoodStaminaRegenMultiplier = R.Number(S, TEXT("low_food_stamina_regen_multiplier"), C);
+			V.StaminaRegenPerS = R.Number(S, TEXT("stamina_regen_per_s"), C);
+			V.StaminaRegenDelayS = R.Number(S, TEXT("stamina_regen_delay_s"), C);
+			V.SprintStaminaPerS = R.Number(S, TEXT("sprint_stamina_per_s"), C);
+			V.MinStaminaToSprint = R.Number(S, TEXT("min_stamina_to_sprint"), C);
+			for (const TPair<const TCHAR*, double> Positive : { TPair<const TCHAR*, double>(TEXT("health_base"), V.HealthBase), { TEXT("stamina_base"), V.StaminaBase },
+				{ TEXT("stability_max"), V.StabilityMax }, { TEXT("hunger_max"), V.HungerMax }, { TEXT("thirst_max"), V.ThirstMax },
+				{ TEXT("stability_minutes_to_empty_scaled"), V.StabilityMinutesToEmptyScaled } })
+			{
+				if (Positive.Value <= 0.0) { R.Error(FString::Printf(TEXT("survival.%s"), Positive.Key), TEXT("must be greater than 0")); }
+			}
+			if (V.HealthRegenCap > V.HealthBase) { R.Error(TEXT("survival.health_regen_cap"), TEXT("greater than health_base")); }
+			if (V.HalfHealthBelow > V.TremorBelow || V.TremorBelow > V.StabilityMax) { R.Error(TEXT("survival.half_health_below"), TEXT("thresholds out of order: half_health_below <= tremor_below <= stability_max")); }
+			if (V.LowFoodStaminaRegenMultiplier > 1.0) { R.Error(TEXT("survival.low_food_stamina_regen_multiplier"), TEXT("must be at most 1")); }
+			if (V.MinStaminaToSprint > V.StaminaBase) { R.Error(TEXT("survival.min_stamina_to_sprint"), TEXT("greater than stamina_base")); }
+		}
+		if (const FJsonObj T = R.Object(Root, TEXT("tremor"), FString()))
+		{
+			Out.TremorAimSpreadDeg = R.Number(T, TEXT("aim_spread_deg"), TEXT("tremor"));
+			Out.TremorCameraShakeDeg = R.Number(T, TEXT("camera_shake_deg"), TEXT("tremor"));
+		}
+		if (const FJsonObj Inv = R.Object(Root, TEXT("inventory"), FString()))
+		{
+			Out.BaseCarryKg = R.Number(Inv, TEXT("base_carry_kg"), TEXT("inventory"));
+			Out.Slots = R.Int(Inv, TEXT("slots"), TEXT("inventory"));
+			Out.InteractReachM = R.Number(Inv, TEXT("interact_reach_m"), TEXT("inventory"));
+			if (Out.Slots < 1) { R.Error(TEXT("inventory.slots"), TEXT("must be at least 1")); }
+			if (Out.InteractReachM <= 0.0) { R.Error(TEXT("inventory.interact_reach_m"), TEXT("must be greater than 0")); }
+			if (const FJsonArr* Items = R.Array(Inv, TEXT("respawn_items"), TEXT("inventory")))
+			{
+				for (int32 I = 0; I < Items->Num(); ++I)
+				{
+					const FString Ctx = FString::Printf(TEXT("inventory.respawn_items[%d]"), I);
+					const FJsonObj Obj = (*Items)[I].IsValid() ? (*Items)[I]->AsObject() : nullptr;
+					const FName Item(*R.String(Obj, TEXT("item"), Ctx));
+					const int32 Count = R.Int(Obj, TEXT("count"), Ctx);
+					if (Count < 1) { R.Error(Ctx + TEXT(".count"), TEXT("must be at least 1")); }
+					Out.RespawnItems.Add(TPair<FName, int32>(Item, Count));
+				}
+			}
+		}
+		if (const FJsonObj Req = R.Object(Root, TEXT("requests"), FString()))
+		{
+			Out.RequestRatePerS = R.Number(Req, TEXT("rate_per_s"), TEXT("requests"));
+			Out.RequestBurst = R.Number(Req, TEXT("burst"), TEXT("requests"));
+			Out.AimOriginToleranceCm = R.Number(Req, TEXT("aim_origin_tolerance_cm"), TEXT("requests"));
+			if (Out.RequestRatePerS <= 0.0 || Out.RequestBurst < 1.0) { R.Error(TEXT("requests"), TEXT("rate_per_s must be above 0 and burst at least 1")); }
+		}
+	}
+
+	void ParseWeapons(const FJsonObj& Root, FSVWeaponData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("weapons"), Errors);
+		Out.MovingShotSpeedMps = R.Number(Root, TEXT("moving_shot_speed_mps"), FString());
+		Out.BehindAngleDeg = R.Number(Root, TEXT("behind_angle_deg"), FString());
+		Out.RateTolerance = R.Number(Root, TEXT("rate_tolerance"), FString());
+		if (Out.BehindAngleDeg <= 0.0 || Out.BehindAngleDeg > 180.0) { R.Error(TEXT("behind_angle_deg"), TEXT("must be in (0, 180]")); }
+		if (const FJsonArr* List = R.Array(Root, TEXT("weapons"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("weapons"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVWeaponDef W;
+				W.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				const FString Kind = R.String(Obj, TEXT("kind"), Ctx);
+				if (Kind == TEXT("melee")) { W.Kind = ESVWeaponKind::Melee; }
+				else if (Kind == TEXT("firearm")) { W.Kind = ESVWeaponKind::Firearm; }
+				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s' (melee, firearm)"), *Kind)); }
+				W.Damage = R.Number(Obj, TEXT("damage"), Ctx);
+				W.RatePerS = R.Number(Obj, TEXT("rate_per_s"), Ctx);
+				W.NoiseM = R.Number(Obj, TEXT("noise_m"), Ctx);
+				W.RangeM = R.Number(Obj, TEXT("range_m"), Ctx);
+				W.Stamina = R.Number(Obj, TEXT("stamina"), Ctx);
+				if (W.Damage <= 0.0 || W.RatePerS <= 0.0 || W.RangeM <= 0.0) { R.Error(Ctx, TEXT("damage, rate_per_s and range_m must be greater than 0")); }
+				if (W.Kind == ESVWeaponKind::Melee)
+				{
+					W.BehindMultiplier = R.Number(Obj, TEXT("behind_multiplier"), Ctx);
+					W.StaggerS = R.Number(Obj, TEXT("stagger_s"), Ctx);
+					if (W.BehindMultiplier < 1.0) { R.Error(Ctx + TEXT(".behind_multiplier"), TEXT("must be at least 1")); }
+				}
+				else
+				{
+					W.Magazine = R.Int(Obj, TEXT("magazine"), Ctx);
+					W.ReloadS = R.Number(Obj, TEXT("reload_s"), Ctx);
+					W.Ammo = FName(*R.String(Obj, TEXT("ammo"), Ctx));
+					W.SpreadDeg = R.Number(Obj, TEXT("spread_deg"), Ctx);
+					if (W.Magazine < 1) { R.Error(Ctx + TEXT(".magazine"), TEXT("must be at least 1")); }
+				}
+				if (Out.Find(W.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate weapon")); }
+				Out.Weapons.Add(W);
+			}
+		}
+	}
+
+	void ParseItems(const FJsonObj& Root, FSVItemData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("items"), Errors);
+		Out.CatalystItem = FName(*R.String(Root, TEXT("catalyst_item"), FString()));
+		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
+			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing } };
+		if (const FJsonArr* List = R.Array(Root, TEXT("items"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("items"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVItemDef Def;
+				Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				Def.Name = R.String(Obj, TEXT("name"), Ctx);
+				const FString Kind = R.String(Obj, TEXT("kind"), Ctx);
+				if (const ESVItemKind* K = Kinds.Find(Kind)) { Def.Kind = *K; }
+				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s'"), *Kind)); }
+				Def.Tier = FName(*R.String(Obj, TEXT("tier"), Ctx));
+				Def.WeightKg = R.Number(Obj, TEXT("weight_kg"), Ctx);
+				Def.Stack = R.Int(Obj, TEXT("stack"), Ctx);
+				if (Def.Stack < 1) { R.Error(Ctx + TEXT(".stack"), TEXT("must be at least 1")); }
+				if (Def.Kind == ESVItemKind::Weapon) { Def.Weapon = FName(*R.String(Obj, TEXT("weapon"), Ctx)); }
+				if (Def.Kind == ESVItemKind::Food || Def.Kind == ESVItemKind::Drink) { Def.Restores = R.Number(Obj, TEXT("restores"), Ctx); }
+				if (Out.Find(Def.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate item")); }
+				Out.Items.Add(Def);
+			}
+		}
+		if (const FJsonObj Objects = R.Object(Root, TEXT("world_objects"), FString()))
+		{
+			for (const auto& Pair : Objects->Values)
+			{
+				const FString Name = KeyToString(Pair.Key);
+				const FString Ctx = FString::Printf(TEXT("world_objects.%s"), *Name);
+				const FJsonObj Obj = Pair.Value.IsValid() ? Pair.Value->AsObject() : nullptr;
+				FSVWorldObjectDef Def;
+				const TArray<double> Size = [&]() { TArray<double> S; if (const FJsonArr* A = R.Array(Obj, TEXT("size_cm"), Ctx)) { for (const TSharedPtr<FJsonValue>& V : *A) { double D = 0.0; if (V.IsValid() && V->TryGetNumber(D)) { S.Add(D); } } } return S; }();
+				if (Size.Num() != 3 || Size[0] <= 0.0 || Size[1] <= 0.0 || Size[2] <= 0.0) { R.Error(Ctx + TEXT(".size_cm"), TEXT("must be three sizes above 0")); }
+				else { Def.SizeCm = FVector(Size[0], Size[1], Size[2]); }
+				Def.VisualId = FName(*R.String(Obj, TEXT("visual_id"), Ctx));
+				Out.WorldObjects.Add(FName(*Name), Def);
+			}
+			for (const TCHAR* Needed : { TEXT("loot_box"), TEXT("player_body"), TEXT("catalyst_drop"), TEXT("bank") })
+			{
+				if (!Out.WorldObjects.Contains(FName(Needed))) { R.Error(FString::Printf(TEXT("world_objects.%s"), Needed), TEXT("missing")); }
+			}
+		}
+	}
+
+	void ParseAbilities(const FJsonObj& Root, FSVAbilityData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("abilities"), Errors);
+		if (const FJsonArr* List = R.Array(Root, TEXT("abilities"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("abilities"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVAbilityDef Def;
+				Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				Def.Name = R.String(Obj, TEXT("name"), Ctx);
+				Def.Stability = R.Number(Obj, TEXT("stability"), Ctx);
+				Def.CooldownS = R.Number(Obj, TEXT("cooldown_s"), Ctx);
+				Def.DurationS = R.Number(Obj, TEXT("duration_s"), Ctx);
+				Def.Amount = R.Number(Obj, TEXT("amount"), Ctx);
+				const FString Scales = R.String(Obj, TEXT("scales"), Ctx);
+				if (Scales == TEXT("strength")) { Def.Scales = ESVAbilityScales::Strength; }
+				else if (Scales == TEXT("duration")) { Def.Scales = ESVAbilityScales::Duration; }
+				else if (!Scales.IsEmpty()) { R.Error(Ctx + TEXT(".scales"), TEXT("must be strength or duration")); }
+				if (Out.Find(Def.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate ability")); }
+				Out.Abilities.Add(Def);
+			}
+		}
 	}
 
 	void ParseRegion(const FJsonObj& Root, FSVRegionData& Out, TArray<FString>& Errors)
@@ -819,6 +1079,11 @@ namespace
 			const FJsonObj Obj = (*Tables)[I].IsValid() ? (*Tables)[I]->AsObject() : nullptr;
 			FSVLootTable Table;
 			Table.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+			if (Obj.IsValid() && Obj->HasField(TEXT("rolls")))
+			{
+				Table.Rolls = R.Range(Obj, TEXT("rolls"), Ctx);
+				if (Table.Rolls.Min < 1) { R.Error(Ctx + TEXT(".rolls"), TEXT("must be at least 1")); }
+			}
 			double Total = 0.0;
 			if (const FJsonArr* Entries = R.Array(Obj, TEXT("entries"), Ctx))
 			{
@@ -829,6 +1094,11 @@ namespace
 					FSVLootEntry Entry;
 					Entry.Item = FName(*R.String(EntryObj, TEXT("item"), EntryCtx));
 					Entry.Weight = R.Number(EntryObj, TEXT("weight"), EntryCtx);
+					if (EntryObj.IsValid() && EntryObj->HasField(TEXT("count")))
+					{
+						Entry.Count = R.Range(EntryObj, TEXT("count"), EntryCtx);
+						if (Entry.Count.Min < 1) { R.Error(EntryCtx + TEXT(".count"), TEXT("must be at least 1")); }
+					}
 					Total += FMath::Max(Entry.Weight, 0.0);
 					Table.Entries.Add(Entry);
 				}
@@ -931,6 +1201,83 @@ namespace
 		{
 			Errors.Add(TEXT("echoes.json: simulation.coarse_cell_m must be a whole multiple of zones.json generation.cell_size_m"));
 		}
+		// Items, weapons, loot and abilities (M3).
+		const FSVItemDef* Catalyst = Data.Items.Find(Data.Items.CatalystItem);
+		if (!Catalyst || Catalyst->Kind != ESVItemKind::Catalyst)
+		{
+			Errors.Add(FString::Printf(TEXT("items.json: catalyst_item '%s': missing reference: no item of kind catalyst"), *Data.Items.CatalystItem.ToString()));
+		}
+		for (const FSVItemDef& Item : Data.Items.Items)
+		{
+			if (Item.Kind == ESVItemKind::Weapon && !Data.Weapons.Find(Item.Weapon))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s' weapon '%s': missing reference: not in weapons.json"), *Item.Id.ToString(), *Item.Weapon.ToString()));
+			}
+		}
+		for (const FSVWeaponDef& Weapon : Data.Weapons.Weapons)
+		{
+			if (!Data.Items.Items.ContainsByPredicate([&Weapon](const FSVItemDef& I) { return I.Kind == ESVItemKind::Weapon && I.Weapon == Weapon.Id; }))
+			{
+				Errors.Add(FString::Printf(TEXT("weapons.json: weapon '%s': missing reference: no item in items.json carries it"), *Weapon.Id.ToString()));
+			}
+			if (Weapon.Kind == ESVWeaponKind::Firearm)
+			{
+				const FSVItemDef* Ammo = Data.Items.Find(Weapon.Ammo);
+				if (!Ammo || Ammo->Kind != ESVItemKind::Ammo)
+				{
+					Errors.Add(FString::Printf(TEXT("weapons.json: weapon '%s' ammo '%s': missing reference: no ammo item in items.json"), *Weapon.Id.ToString(), *Weapon.Ammo.ToString()));
+				}
+			}
+		}
+		for (const TPair<FName, FSVWorldObjectDef>& Pair : Data.Items.WorldObjects)
+		{
+			if (!Data.FindVisual(Pair.Value.VisualId))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: world_objects.%s visual_id '%s': missing reference: not in visuals.json"), *Pair.Key.ToString(), *Pair.Value.VisualId.ToString()));
+			}
+		}
+		for (const TPair<FName, int32>& Respawn : Data.Player.RespawnItems)
+		{
+			if (!Data.Items.Find(Respawn.Key))
+			{
+				Errors.Add(FString::Printf(TEXT("player.json: inventory.respawn_items '%s': missing reference: not in items.json"), *Respawn.Key.ToString()));
+			}
+		}
+		for (const FSVLootTable& Table : Data.LootTables)
+		{
+			for (const FSVLootEntry& Entry : Table.Entries)
+			{
+				const FSVItemDef* Item = Data.Items.Find(Entry.Item);
+				if (!Item)
+				{
+					Errors.Add(FString::Printf(TEXT("loot_tables.json: table '%s' item '%s': missing reference: not in items.json"), *Table.Id.ToString(), *Entry.Item.ToString()));
+				}
+				else if (Item->Kind == ESVItemKind::Catalyst)
+				{
+					// Owner ruling (M3): only Echoes drop Catalyst.
+					Errors.Add(FString::Printf(TEXT("loot_tables.json: table '%s' contains Catalyst '%s': only Echoes may drop Catalyst"), *Table.Id.ToString(), *Entry.Item.ToString()));
+				}
+			}
+		}
+		for (const FSVZoneTypeDef& Type : Data.Zones.Types)
+		{
+			if (Type.Loot != FName(TEXT("none")) && !Data.FindLootTable(Type.Loot))
+			{
+				Errors.Add(FString::Printf(TEXT("zones.json: type '%s' loot '%s': missing reference: not in loot_tables.json"), *Type.Id.ToString(), *Type.Loot.ToString()));
+			}
+		}
+		if (Data.Progression.AbilitySlotLevels.Num() > Data.Abilities.Abilities.Num())
+		{
+			Errors.Add(TEXT("progression.json: ability_slot_levels has more slots than abilities.json has abilities"));
+		}
+		for (const int32 SlotLevel : Data.Progression.AbilitySlotLevels)
+		{
+			const int32 MaxLevel = Data.Progression.LevelDivisor > 0 ? Data.Progression.AttributeCap * Data.Progression.Attributes.Num() / Data.Progression.LevelDivisor : 0;
+			if (SlotLevel < 1 || SlotLevel > MaxLevel)
+			{
+				Errors.Add(FString::Printf(TEXT("progression.json: ability_slot_levels: level %d cannot be reached (max %d)"), SlotLevel, MaxLevel));
+			}
+		}
 		for (const TPair<int32, int32>& Pair : Data.Progression.StageAttributeCutoff)
 		{
 			if (!Data.FindEchoStage(Pair.Key))
@@ -979,14 +1326,15 @@ TArray<FZoneCoord> FSVRegionData::Coords() const
 const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
-		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals")
+		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables")
 	};
 	return Files;
 }
 
 const TArray<FString>& FSVGameData::OptionalFiles()
 {
-	static const TArray<FString> Files = { TEXT("loot_tables") };
+	static const TArray<FString> Files;
 	return Files;
 }
 
@@ -1053,13 +1401,28 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); ParseLighting(J, Lighting, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("echoes"))) { ParseEchoes(J, Echoes, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("biomass"))) { ParseBiomass(J, Biomass, OutErrors); }
-	if (const FJsonObj J = Root(TEXT("progression"))) { ParseProgression(J, Progression, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("progression"))) { ParseProgression(J, Progression, OutErrors); ParseProgressionM3(J, Progression, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("sun"))) { ParseSun(J, Sun, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("player"))) { ParsePlayer(J, Player, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("loot_tables"))) { ParseLootTables(J, LootTables, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("weapons"))) { ParseWeapons(J, Weapons, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("items"))) { ParseItems(J, Items, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("abilities"))) { ParseAbilities(J, Abilities, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;
+}
+
+const FSVLootTable* FSVGameData::FindLootTable(FName Id) const
+{
+	return LootTables.FindByPredicate([Id](const FSVLootTable& T) { return T.Id == Id; });
+}
+
+const FSVWorldObjectDef& FSVItemData::WorldObject(FName Id) const
+{
+	static const FSVWorldObjectDef Fallback{ FVector(50.0), NAME_None };
+	const FSVWorldObjectDef* Found = WorldObjects.Find(Id);
+	return Found ? *Found : Fallback;
 }
 
 const FSVVisualDef* FSVGameData::FindVisual(FName Id) const

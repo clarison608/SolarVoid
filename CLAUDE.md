@@ -1,10 +1,10 @@
-﻿# Solar Void
+# Solar Void
 
 Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) is the source of truth** for design and build order: read it before working, build one milestone (section 14) at a time, propose a plan first, finish with the milestone's acceptance tests.
 
 - Repo root: `D:\SolarVoid` (GitHub: clarison608/SolarVoid). Unreal project: `SolarVoid/SolarVoid.uproject`.
 - Engine: UE 5.8.4 launcher build at `D:\Epic Games\UE_5.8` (override with env `UE_ROOT`). Check engine APIs against its source in `Engine/Source`, not memory.
-- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** built 2026-12-30: people, animals and Echoes, stages 1-3 only (see the M2 commit). Next: M3 Survival. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
+- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** done 2026-12-30: people, animals and Echoes, stages 1-3 only. **M3 (Survival and progression)** built 2026-12-30. Next: M4. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
 
 ## Commands (PowerShell, from `SolarVoid/`)
 
@@ -12,7 +12,7 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 |---|---|---|
 | Build | `Scripts\Build.ps1` | Builds `SolarVoidEditor Win64 Development`. **Close the editor first.** |
 | Tests | `Scripts\RunTests.ps1 [-Filter SolarVoid.Core]` | Headless automation tests; prints pass/fail per test. Report in `Saved/Logs/Scripts/TestReport`. |
-| Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move, rebuild all 25 zones with the server's layout hash and see people/Echoes replicated and moving; the server's `SVLife` line must show no audit violations and `origins=ok`. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Rendered` shows windows and saves screenshots. |
+| Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Loop] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move, rebuild all 25 zones with the server's layout hash and see people/Echoes replicated and moving; the server's `SVLife` line must show no audit violations and `origins=ok`. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Loop` (M3): client 0 plays the core loop through real requests (knife, standing rifle and running heavy-melee kills must raise the right attributes; take the Catalyst; bank it in the Anchor), then 0 remaining, final death and a granted character; client 1 logs out in a zone that then resets and must die at its next login. Fresh accounts each run. `-Rendered` shows windows and saves screenshots. |
 | Soak | `Scripts\RunSoak.ps1 [-Minutes 60] [-TimeScale 720]` | Server + 2 idle clients while zones swap; memory per minute in `Soak_Memory.csv`; fails on a crash, a hash mismatch, >10% memory growth or any `SVLife` audit problem. |
 | Server | `Scripts\RunServer.ps1 [-Map ...] [-Extra '-SVZoneFresh']` | Dedicated server on `Data/server.json` port (7777), default map `L_World`. Zone states persist in `Saved/SolarVoid/zones.json` (delete or `-SVZoneFresh` to reset). |
 | Client | `Scripts\RunClient.ps1 -Index 0` / `-Index 1` | Windowed client connecting to 127.0.0.1. |
@@ -73,6 +73,15 @@ Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that 
 - **Budget:** 50,000 records must stay under 2 ms per tick (`SolarVoid.Creatures.Life.Budget50000Records`, ~1.75 ms now). Anything per-record in travel logic must be cheap; route searches use connected areas to fail fast.
 - **Debug:** `sv.Life.Info`, `sv.Life.Audit`, `sv.Life.TurnNear x y`, `sv.Noise x y radius_m` (server); `sv.Life.Labels 1` (client: kind, id, behaviour, Exposure). `-SVLifeStatsSeconds=N` changes the `SVLife` log interval; net check `-SVNetCheckLife=N`.
 
+## Survival and progression (M3)
+
+- **Rules live in Core** (pure, tested): `SVPlayerRules.h` (attributes, level = sum / 10 computed never stored, vitals tick, kill credit, sprint history), `SVInventory.h` (stacks, weight/slot limits, atomic moves, loot rolls), `SVCharacterRecord.h` (character/account records, deaths, memorials, login rules, account JSON), `SVCombat.h` (`ISVHittable`: how Player and Creatures hurt each other without depending on each other).
+- **Player module:** `ASVCharacter` owns the server stats and replicates an owner-only copy for the HUD; every key sends a request that the server checks (rate, reach, aim origin, cost). `ASVPlayerController` builds all key bindings in code. `ASVLootContainer` (loot box, player body, Catalyst drop; contents server-only) and `ASVBank`. The Player module cannot see zones: the game mode fills `FSVPlayerServices` (stability multiplier, zone time, noise, death).
+- **Net module:** `ASVGameMode` = accounts (`FSVAccountStore`), login/wake/login death, logout bodies, deaths, respawns, kill credit, Catalyst drops, periodic saves. `USVLootSubsystem` = loot boxes per zone build (secret seed; saved per generation; cleared on collapse) and the Anchor Bank.
+- **Admin** (server console, or `SVAdmin <cmd>`; target `me`, a character or an account): `sv.Admin.List`, `GrantCharacter <t> [name]`, `SetLives <t> n`, `SetAttribute <t> attr v`, `Give <t> item [n]`, `Kill <t> [collapse]`, `Teleport <t> x y`, `SetStat <t> stat v`, `Info <t>`, `ResetZoneOf <t>`, `Save`; `sv.Loot.Info`. Client console: `SVLogout` (twice to confirm), `SVRespawn`.
+- **Log lines tests read:** `SVSpawn`, `SVDeath`, `SVRespawnViolation` (must never appear), `SVLootViolation` (must never appear), `SVBank`, `SVLoot`, `SVProgress`, `SVHit`, `SVCatalystDrop`.
+- **Keys:** WASD, mouse, Space, Shift sprint, Ctrl crouch, LMB attack, R reload, E use, Q/F/G abilities, Tab sheet; 1-3 weapons / ability choice / rank up / bank actions depending on what is open, 4 Catalyst, 5 eat, 6 drink, 7 holster.
+
 ## Gotchas
 
 - Never pass `-NoShaderCompile` to the headless editor: it crashes on its first frame ("Null assigned to TNotNull").
@@ -81,4 +90,5 @@ Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that 
 - `FParse::Value` stops at commas unless you pass `bShouldStopOnSeparator = false` (e.g. `-SVSpawnZone=2,2`).
 - `EditorToolset` logs harmless Python `AttributeError` tracebacks in `-server`/`-game` runs.
 - Headless editor runs: ExecCmds separator is a comma; use `QUIT_EDITOR` to exit (plain `quit` only in `-game`).
+- `OnZoneBuilt` fires before the zone's collision exists (`ASVZoneActor::HasWorld()` is still false): use the layout, not traces, when placing things then (`FindGroundNear(..., false)`).
 - The MCP server (`unreal`, http://127.0.0.1:8000/mcp) runs only while the editor is open (`Config/DefaultEditorPerProjectUserSettings.ini`).

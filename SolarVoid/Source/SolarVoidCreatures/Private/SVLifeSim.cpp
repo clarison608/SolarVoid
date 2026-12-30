@@ -1,4 +1,4 @@
-﻿#include "SVLifeSim.h"
+#include "SVLifeSim.h"
 
 #include "Dom/JsonObject.h"
 #include "SVEchoStages.h"
@@ -200,6 +200,7 @@ void FSVLifeSim::OnZoneCollapsed(const FZoneCoord& Coord)
 			Doomed.Add(It.GetIndex());
 		}
 	}
+	Carcasses.RemoveAll([this, &Coord](const FCarcass& C) { return Nav->ZoneAt(C.Position) == Coord; });
 	for (const int32 Index : Doomed)
 	{
 		const FSVLifeRecord& R = Records[Index];
@@ -536,6 +537,18 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 		R.Goal = Records[Target].Position;
 	};
 
+	// Keep going for a body that is still there.
+	if (R.Mind == ESVMind::Hunt && R.TargetCarcass != 0)
+	{
+		const int32 Body = CarcassIndexOf(R.TargetCarcass);
+		if (Body != INDEX_NONE && FVector::Dist2D(Carcasses[Body].Position, R.Position) <= S.FoodSearchRadiusM * Senses * CmPerM)
+		{
+			R.Goal = Carcasses[Body].Position;
+			return;
+		}
+	}
+	R.TargetCarcass = 0;
+
 	// Keep chasing a target that is still there.
 	if (R.Mind == ESVMind::Hunt && R.TargetId != 0)
 	{
@@ -614,6 +627,29 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 			SetHunt(Prey);
 			return;
 		}
+		// A body lying in reach is food too, and comes before other Echoes.
+		{
+			int32 BestBody = INDEX_NONE;
+			double BestD = Reach * Reach;
+			for (int32 B = 0; B < Carcasses.Num(); ++B)
+			{
+				const double D = FVector::DistSquared2D(Carcasses[B].Position, R.Position);
+				if (D <= BestD)
+				{
+					BestD = D;
+					BestBody = B;
+				}
+			}
+			if (BestBody != INDEX_NONE)
+			{
+				R.Mind = ESVMind::Hunt;
+				R.TargetId = 0;
+				R.TargetPlayer = INDEX_NONE;
+				R.TargetCarcass = Carcasses[BestBody].Id;
+				R.Goal = Carcasses[BestBody].Position;
+				return;
+			}
+		}
 		// Owner ruling: Echoes turn on each other only when starving with no other food in reach.
 		if (bStarving && EchoPrey != INDEX_NONE)
 		{
@@ -634,7 +670,7 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 			// Head for the nearest neighbouring zone that is open and not fading.
 			const FZoneCoord Options[4] = { {Here.X + 1, Here.Y}, {Here.X - 1, Here.Y}, {Here.X, Here.Y + 1}, {Here.X, Here.Y - 1} };
 			double BestD = TNumericLimits<double>::Max();
-			FVector Best;
+			FVector Best = FVector::ZeroVector;
 			for (const FZoneCoord& C : Options)
 			{
 				const EZoneState State = World.ZoneState ? World.ZoneState(C) : EZoneState::Void;
@@ -698,13 +734,26 @@ bool FSVLifeSim::Resolve(int32 Index, double Now, double ReachCm)
 	{
 		if (Players.IsValidIndex(R.TargetPlayer) && Now >= R.NextAttack && FVector::Dist2D(Players[R.TargetPlayer].Position, R.Position) <= ReachCm)
 		{
-			// Damage needs player Health (M3): for now the hit is only counted.
 			R.NextAttack = Now + Data->Echoes.Sim.AttackIntervalS;
 			R.Mind = ESVMind::Attack;
 			Stats.PlayerHits += 1;
+			if (OnPlayerHit)
+			{
+				OnPlayerHit(R.TargetPlayer, R.Id, R.Stage, Data->Echoes.StageDef(R.Stage).Damage);
+			}
 			return true;
 		}
 		return false;
+	}
+	if (R.TargetCarcass != 0)
+	{
+		const int32 Body = CarcassIndexOf(R.TargetCarcass);
+		if (Body == INDEX_NONE || FVector::Dist2D(Carcasses[Body].Position, R.Position) > ReachCm)
+		{
+			return false;
+		}
+		EatCarcass(Index, Body, Now);
+		return true;
 	}
 	const int32 Target = IndexOf(R.TargetId);
 	if (Target == INDEX_NONE || FVector::Dist2D(Records[Target].Position, R.Position) > ReachCm)
@@ -756,6 +805,79 @@ void FSVLifeSim::Eat(int32 EaterIndex, int32 VictimIndex, double Now)
 	if (OnRemoved)
 	{
 		OnRemoved(VictimId);
+	}
+}
+
+void FSVLifeSim::EatCarcass(int32 EaterIndex, int32 CarcassIndex, double Now)
+{
+	FSVLifeRecord& E = Records[EaterIndex];
+	const FCarcass Body = Carcasses[CarcassIndex];
+	const double Gain = Body.Biomass * (IsNight(Now) ? Data->Sun.NightBiomassMultiplier : 1.0);
+	E.Biomass = float(E.Biomass + Gain);
+	E.Hunger = float(SolarVoid::Life::HungerAfterFeeding(*Data, E.Hunger, Gain));
+	E.BusyUntil = Now + SolarVoid::Life::FeedSeconds(*Data);
+	E.Mind = ESVMind::Feed;
+	E.TargetCarcass = 0;
+	UpdateStage(E);
+	Stats.CarcassesEaten += 1;
+	Carcasses.RemoveAt(CarcassIndex);
+	if (OnCarcassEaten)
+	{
+		OnCarcassEaten(Body.Id);
+	}
+}
+
+bool FSVLifeSim::DamageEcho(int32 Index, double Damage, double StaggerS, double Now, int32 AttackerPlayer)
+{
+	if (!Records.IsValidIndex(Index) || !Records[Index].IsEcho() || Damage <= 0.0)
+	{
+		return false;
+	}
+	FSVLifeRecord& R = Records[Index];
+	R.Health = float(R.Health - Damage);
+	if (R.Health <= 0.0f)
+	{
+		const uint64 Id = R.Id;
+		Origins.Remove(R.OriginId);
+		Remove(Index);
+		Stats.EchoesKilled += 1;
+		if (OnRemoved)
+		{
+			OnRemoved(Id);
+		}
+		return true;
+	}
+	if (StaggerS > 0.0)
+	{
+		R.BusyUntil = FMath::Max(R.BusyUntil, Now + StaggerS);
+	}
+	// Whoever hurt it becomes its target, unless it is busy eating.
+	if (AttackerPlayer != INDEX_NONE && Players.IsValidIndex(AttackerPlayer))
+	{
+		R.Mind = ESVMind::Hunt;
+		R.TargetPlayer = AttackerPlayer;
+		R.TargetId = 0;
+		R.TargetCarcass = 0;
+		R.Goal = Players[AttackerPlayer].Position;
+	}
+	return false;
+}
+
+uint64 FSVLifeSim::AddCarcass(const FVector& Position, double Biomass)
+{
+	FCarcass& C = Carcasses.AddDefaulted_GetRef();
+	C.Id = NextCarcassId++;
+	C.Position = Position;
+	C.Biomass = Biomass;
+	return C.Id;
+}
+
+void FSVLifeSim::RemoveCarcass(uint64 Id)
+{
+	const int32 Index = CarcassIndexOf(Id);
+	if (Index != INDEX_NONE)
+	{
+		Carcasses.RemoveAt(Index);
 	}
 }
 

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "notes": "Abilities (GAME_SPEC 7.3). M3 builds three: Hush, Mend, Timesense (owner approved). Stability cost and cooldown are from the spec table and are real time (combat clock). scales: which value ability power multiplies (GAME_SPEC 7.2), strength = amount, duration = duration_s. Rank costs and multipliers are in progression.json.",
+  "abilities": [
+    { "id": "hush",      "name": "Hush",      "stability": 5.0,  "cooldown_s": 40.0, "duration_s": 8.0,  "amount": 0.0,  "scales": "duration" },
+    { "id": "mend",      "name": "Mend",      "stability": 10.0, "cooldown_s": 60.0, "duration_s": 6.0,  "amount": 40.0, "scales": "strength" },
+    { "id": "timesense", "name": "Timesense", "stability": 2.0,  "cooldown_s": 10.0, "duration_s": 10.0, "amount": 0.0,  "scales": "duration" }
+  ]
+}

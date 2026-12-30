@@ -1,20 +1,59 @@
-﻿#include "SVGameMode.h"
+#include "SVGameMode.h"
 
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
-#include "GameFramework/PlayerState.h"
 #include "HAL/PlatformMisc.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
+#include "SVLifeSubsystem.h"
+#include "SVLootContainer.h"
+#include "SVLootSubsystem.h"
+#include "SVNoiseSubsystem.h"
 #include "SVPlayerController.h"
+#include "SVPlayerState.h"
+#include "SVPlayerTypes.h"
+#include "SVZoneActor.h"
 #include "SVZoneManagerSubsystem.h"
 #include "TimerManager.h"
 #include "SolarVoidNetLog.h"
+
+namespace
+{
+	constexpr double SaveEveryS = 30.0;
+	const FName PlayerBody(TEXT("player_body"));
+	const FName CatalystDrop(TEXT("catalyst_drop"));
+
+	double RealSeconds(double ScaledSeconds)
+	{
+		return ScaledSeconds / FMath::Max(1.0, FSVGameData::Get().Server.TimeScale);
+	}
+
+	FSVDeathReport MakeReport(const FSVDeathOutcome& Outcome, const FSVCharacterRecord& Before, const FString& Cause, const FString& Place, bool bCollapse,
+		const FSVGameData& Data)
+	{
+		FSVDeathReport R;
+		R.bValid = true;
+		R.Cause = Cause;
+		R.Place = Place;
+		R.LivesBefore = Outcome.LivesBefore;
+		R.LivesAfter = Outcome.LivesAfter;
+		R.bCollapse = bCollapse;
+		R.bFinal = Outcome.bFinal;
+		R.FinalLevel = Before.Level(Data);
+		R.SecondsSurvived = float(Before.SecondsSurvived);
+		R.KillsByStage = Before.KillsByStage;
+		return R;
+	}
+}
 
 ASVGameMode::ASVGameMode()
 {
 	DefaultPawnClass = ASVCharacter::StaticClass();
 	PlayerControllerClass = ASVPlayerController::StaticClass();
+	PlayerStateClass = ASVPlayerState::StaticClass();
 }
 
 void ASVGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
@@ -33,8 +72,8 @@ void ASVGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		return;
 	}
 
-	UE_LOG(LogSolarVoidNet, Display, TEXT("SolarVoid server ready: map=%s netmode=%d max_players=%d"),
-		*MapName, static_cast<int32>(GetNetMode()), FSVGameData::Get().Server.MaxPlayers);
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SolarVoid server ready: map=%s netmode=%d max_players=%d accounts=%s"),
+		*MapName, static_cast<int32>(GetNetMode()), FSVGameData::Get().Server.MaxPlayers, *Store.GetDirectory());
 }
 
 void ASVGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
@@ -49,58 +88,542 @@ void ASVGameMode::PreLogin(const FString& Options, const FString& Address, const
 	{
 		ErrorMessage = FString::Printf(TEXT("Server full (%d players)."), MaxPlayers);
 		UE_LOG(LogSolarVoidNet, Warning, TEXT("Refused %s: %s"), *Address, *ErrorMessage);
+		return;
 	}
+	// One connection per account.
+	const FString Account = FSVAccountStore::CleanName(UGameplayStatics::ParseOption(Options, TEXT("SVAccount")));
+	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+	{
+		if (!Account.IsEmpty() && Pair.Key.IsValid() && Pair.Value.Account.Equals(Account, ESearchCase::IgnoreCase))
+		{
+			ErrorMessage = FString::Printf(TEXT("Account %s is already playing."), *Account);
+			UE_LOG(LogSolarVoidNet, Warning, TEXT("Refused %s: %s"), *Address, *ErrorMessage);
+			return;
+		}
+	}
+}
+
+FString ASVGameMode::InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal)
+{
+	const FString Result = Super::InitNewPlayer(NewPlayerController, UniqueId, Options, Portal);
+	// Development accounts: ?SVAccount=name (GAME_SPEC 6.6 accounts come with the store integration later).
+	FString Account = FSVAccountStore::CleanName(UGameplayStatics::ParseOption(Options, TEXT("SVAccount")));
+	if (Account.IsEmpty())
+	{
+		const APlayerState* PS = NewPlayerController ? NewPlayerController->PlayerState.Get() : nullptr;
+		Account = FSVAccountStore::CleanName(PS ? PS->GetPlayerName() : FString());
+	}
+	if (Account.IsEmpty())
+	{
+		Account = FString::Printf(TEXT("player%d"), Sessions.Num() + 1);
+	}
+	FSession& Session = Sessions.FindOrAdd(NewPlayerController);
+	Session.Account = Account;
+	Session.WantedCharacter = UGameplayStatics::ParseOption(Options, TEXT("SVCharacter"));
+	return Result;
 }
 
 void ASVGameMode::PostLogin(APlayerController* NewPlayer)
 {
+	if (ASVPlayerController* PC = Cast<ASVPlayerController>(NewPlayer))
+	{
+		PC->OnRespawnRequested = [this](ASVPlayerController& Controller) { HandleRespawnRequest(Controller); };
+		PC->OnPawnLeavingGame = [this](ASVPlayerController& Controller) { return HandleLeavingGame(Controller); };
+	}
 	Super::PostLogin(NewPlayer);
 	const APlayerState* PS = NewPlayer ? NewPlayer->GetPlayerState<APlayerState>() : nullptr;
 	UE_LOG(LogSolarVoidNet, Display, TEXT("Player joined: %s (%d connected)"), PS ? *PS->GetPlayerName() : TEXT("?"), GetNumPlayers());
 }
 
-void ASVGameMode::Logout(AController* Exiting)
-{
-	const APlayerState* PS = Exiting ? Exiting->GetPlayerState<APlayerState>() : nullptr;
-	UE_LOG(LogSolarVoidNet, Display, TEXT("Player left: %s"), PS ? *PS->GetPlayerName() : TEXT("?"));
-	WaitingForZone.Remove(Exiting);
-	Super::Logout(Exiting);
-}
-
 void ASVGameMode::BeginPlay()
 {
 	Super::BeginPlay();
+	BuildServices();
 	if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
 	{
 		Zones->OnZoneCollapsed.AddUObject(this, &ASVGameMode::HandleZoneCollapsed);
 	}
+	if (USVLifeSubsystem* Life = GetWorld()->GetSubsystem<USVLifeSubsystem>())
+	{
+		Life->OnEchoKilled.AddUObject(this, &ASVGameMode::HandleEchoKilled);
+	}
 	GetWorldTimerManager().SetTimer(RetryTimer, this, &ASVGameMode::RetryWaitingPlayers, 0.5f, true);
+	GetWorldTimerManager().SetTimer(HousekeepingTimer, this, &ASVGameMode::Housekeeping, 1.0f, true);
+	NextSaveAt = GetWorld()->GetTimeSeconds() + SaveEveryS;
+}
+
+void ASVGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	SaveAll();
+	Super::EndPlay(EndPlayReason);
+}
+
+void ASVGameMode::BuildServices()
+{
+	Services = MakeShared<FSVPlayerServices>();
+	TWeakObjectPtr<ASVGameMode> WeakThis(this);
+	Services->StabilityMultiplierAt = [WeakThis](const FVector& Location) -> double
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		const USVZoneManagerSubsystem* Zones = Self ? Self->GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr;
+		const FSVZoneRuntimeState* State = (Zones && Zones->IsServerRunning()) ? Zones->GetZoneState(Zones->ZoneAt(Location)) : nullptr;
+		if (!State)
+		{
+			return 1.0; // outside the region or not a zone world
+		}
+		const FSVGameData& Data = FSVGameData::Get();
+		// A dead zone drains by its own type (zones.json grey 3x, black 20x); an Anchor not at all.
+		const FName TypeId = State->DeadZone == EDeadZone::Grey ? FName(TEXT("grey")) : State->DeadZone == EDeadZone::Black ? FName(TEXT("black")) : State->ProfileType;
+		const FSVZoneTypeDef* Type = Data.Zones.FindType(TypeId);
+		return Type ? Type->StabilityDrainMultiplier : 1.0;
+	};
+	Services->ZoneSecondsLeft = [WeakThis](const FVector& Location, double& OutSeconds, FString& OutZone) -> bool
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		const USVZoneManagerSubsystem* Zones = Self ? Self->GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr;
+		const FZoneCoord Coord = Zones ? Zones->ZoneAt(Location) : FZoneCoord();
+		const FSVZoneRuntimeState* State = Zones ? Zones->GetZoneState(Coord) : nullptr;
+		if (!State || State->bPermanent)
+		{
+			return false;
+		}
+		OutSeconds = FMath::Max(0.0, (State->CollapseUtc - Zones->Now()).GetTotalSeconds());
+		OutZone = FString::Printf(TEXT("Zone %s (%s)"), *Coord.ToString(), SolarVoid::ZoneClock::StateName(State->State));
+		return true;
+	};
+	Services->ReportNoise = [WeakThis](const FVector& Location, double RadiusCm, AActor* Source)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		if (USVNoiseSubsystem* Noise = Self ? Self->GetWorld()->GetSubsystem<USVNoiseSubsystem>() : nullptr)
+		{
+			Noise->ReportNoise(Location, float(RadiusCm), Source, TEXT("player_action"));
+		}
+	};
+	Services->OnDied = [WeakThis](ASVCharacter& Body, const FString& Cause)
+	{
+		if (ASVGameMode* Self = WeakThis.Get())
+		{
+			Self->HandleBodyDied(Body, Cause);
+		}
+	};
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Accounts and records
+
+FSVAccount* ASVGameMode::GetAccount(const FString& Name, bool bCreate)
+{
+	const FString Key = Name.ToLower();
+	if (FSVAccount* Cached = Accounts.Find(Key))
+	{
+		return Cached;
+	}
+	FSVAccount Loaded;
+	if (Store.Load(Name, Loaded))
+	{
+		return &Accounts.Add(Key, MoveTemp(Loaded));
+	}
+	if (!bCreate)
+	{
+		return nullptr;
+	}
+	FSVAccount Fresh;
+	Fresh.Name = Name;
+	Fresh.CharacterSlots = 1;
+	Fresh.CreatedUtc = FDateTime::UtcNow();
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVAccount: created account %s"), *Name);
+	FSVAccount& Added = Accounts.Add(Key, MoveTemp(Fresh));
+	Store.Save(Added);
+	return &Added;
+}
+
+FString ASVGameMode::KeyOf(const FSVAccount& Account, const FSVCharacterRecord& Record)
+{
+	return Account.Name.ToLower() + TEXT("/") + Record.Id.ToString(EGuidFormats::Digits);
+}
+
+FSVCharacterRecord* ASVGameMode::FindRecord(const FString& Key, FSVAccount** OutAccount)
+{
+	FString AccountName, IdText;
+	FGuid Id;
+	if (!Key.Split(TEXT("/"), &AccountName, &IdText) || !FGuid::Parse(IdText, Id))
+	{
+		return nullptr;
+	}
+	FSVAccount* Account = GetAccount(AccountName, false);
+	const int32 Index = Account ? Account->IndexOf(Id) : INDEX_NONE;
+	if (Index == INDEX_NONE)
+	{
+		return nullptr;
+	}
+	if (OutAccount)
+	{
+		*OutAccount = Account;
+	}
+	return &Account->Characters[Index];
+}
+
+ASVGameMode::FSession* ASVGameMode::SessionOf(const AController* Controller)
+{
+	return Sessions.Find(TWeakObjectPtr<AController>(const_cast<AController*>(Controller)));
+}
+
+ASVCharacter* ASVGameMode::FindBody(const FString& Key) const
+{
+	for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
+	{
+		if (IsValid(*It) && !It->IsDead() && It->IsLoaded() && It->GetPlayerKey() == Key)
+		{
+			return *It;
+		}
+	}
+	return nullptr;
+}
+
+APlayerController* ASVGameMode::FindController(const FString& Key) const
+{
+	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+	{
+		APlayerController* PC = Cast<APlayerController>(Pair.Key.Get());
+		if (!PC)
+		{
+			continue;
+		}
+		const ASVPlayerState* PS = PC->GetPlayerState<ASVPlayerState>();
+		if (PS && PS->CharacterKey == Key)
+		{
+			return PC;
+		}
+	}
+	return nullptr;
+}
+
+void ASVGameMode::SaveAccount(const FString& Name)
+{
+	if (const FSVAccount* Account = Accounts.Find(Name.ToLower()))
+	{
+		Store.Save(*Account);
+	}
+}
+
+void ASVGameMode::StorePlacement(FSVCharacterRecord& Record, const ASVCharacter& Body) const
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	Record.bPlaced = true;
+	Record.Position = Body.GetActorLocation();
+	Record.Yaw = Body.GetActorRotation().Yaw;
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (Zones && Zones->IsServerRunning())
+	{
+		Record.Zone = Zones->ZoneAt(Record.Position);
+		const FSVZoneRuntimeState* State = Zones->GetZoneState(Record.Zone);
+		Record.ZoneGeneration = State ? State->Generation : 0;
+		const FSVZoneTypeDef* Type = State ? Data.Zones.FindType(State->ProfileType) : nullptr;
+		Record.bInAnchor = Type && Type->bPermanent && State->DeadZone == EDeadZone::None;
+	}
+}
+
+void ASVGameMode::SaveAll()
+{
+	for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
+	{
+		if (!IsValid(*It) || !It->IsLoaded() || It->IsDead())
+		{
+			continue;
+		}
+		if (FSVCharacterRecord* Record = FindRecord(It->GetPlayerKey()))
+		{
+			It->ServerSave(*Record);
+			StorePlacement(*Record, **It);
+		}
+	}
+	for (const TPair<FString, FSVAccount>& Pair : Accounts)
+	{
+		Store.Save(Pair.Value);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Login, spawning, logout
+
+void ASVGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
+{
+	LoginCharacter(NewPlayer);
+}
+
+void ASVGameMode::LoginCharacter(APlayerController* Controller)
+{
+	FSession* Session = SessionOf(Controller);
+	ASVPlayerState* PS = Controller ? Controller->GetPlayerState<ASVPlayerState>() : nullptr;
+	if (!Session || !PS)
+	{
+		Super::HandleStartingNewPlayer_Implementation(Controller);
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	FSVAccount* Account = GetAccount(Session->Account, true);
+	PS->AccountName = Account->Name;
+
+	// A new account, or a slot an admin granted: make the character (GAME_SPEC 6.6).
+	if (Account->Characters.IsEmpty() && Account->FreeSlots() > 0)
+	{
+		FSVCharacterRecord* Created = nullptr;
+		const FString Name = Account->Memorials.IsEmpty() ? Account->Name : FString::Printf(TEXT("%s %d"), *Account->Name, Account->Memorials.Num() + 1);
+		if (SolarVoid::Characters::Create(Data, *Account, Name, Data.Region.Name, FGuid::NewGuid(), FDateTime::UtcNow(), Created))
+		{
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVCharacter: account %s created character %s with %d remaining"), *Account->Name, *Created->Name, Created->LivesRemaining);
+			Store.Save(*Account);
+		}
+	}
+	int32 Index = Account->Characters.IndexOfByPredicate([Session](const FSVCharacterRecord& C) { return !Session->WantedCharacter.IsEmpty() && C.Name.Equals(Session->WantedCharacter, ESearchCase::IgnoreCase); });
+	if (Index == INDEX_NONE && !Account->Characters.IsEmpty())
+	{
+		Index = 0;
+	}
+	if (Index == INDEX_NONE)
+	{
+		// Only memorials left: no character to play until an admin grants one (GAME_SPEC 6.5, 6.6).
+		PS->bNoCharacter = true;
+		PS->CharacterKey.Reset();
+		PS->LivesRemaining = 0;
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogin: account %s has no living character (%d memorial(s))"), *Account->Name, Account->Memorials.Num());
+		return;
+	}
+	FSVCharacterRecord& Record = Account->Characters[Index];
+	Session->CharacterId = Record.Id;
+	const FString Key = KeyOf(*Account, Record);
+	PS->bNoCharacter = false;
+	PS->CharacterKey = Key;
+	PS->CharacterName = Record.Name;
+	PS->SetPlayerName(Record.Name);
+	++Stats.Logins;
+
+	// The body may still be lying where it logged out (logout_body_seconds): wake it.
+	if (FSleeper* Sleeper = Sleepers.Find(Key))
+	{
+		ASVCharacter* Body = Sleeper->Body.Get();
+		Sleepers.Remove(Key);
+		if (IsValid(Body) && !Body->IsDead())
+		{
+			Controller->Possess(Body);
+			++Stats.Wakes;
+			UpdatePlayerState(Controller);
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogin: %s woke in its body, still in the world"), *Key);
+			return;
+		}
+	}
+
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (Record.bPlaced && Zones && Zones->IsServerRunning())
+	{
+		const FSVZoneRuntimeState* State = Zones->GetZoneState(Record.Zone);
+		const int32 Generation = State ? State->Generation : -1;
+		const bool bAlive = State && SolarVoid::ZoneClock::IsActive(State->State);
+		const ESVLoginResult Result = SolarVoid::Characters::ResolveLogin(Record, Generation, bAlive);
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogin: %s zone %s saved gen %d now gen %d alive %d anchor %d -> %s"), *Key, *Record.Zone.ToString(),
+			Record.ZoneGeneration, Generation, bAlive ? 1 : 0, Record.bInAnchor ? 1 : 0,
+			Result == ESVLoginResult::Wake ? TEXT("wake") : Result == ESVLoginResult::Spawn ? TEXT("spawn") : TEXT("collapse death"));
+		if (Result == ESVLoginResult::CollapseDeath)
+		{
+			// GAME_SPEC 3.4: logging into a reset zone kills; carried items are gone with the zone.
+			const FSVCharacterRecord Before = Record;
+			const FString Cause = TEXT("Your zone reset while you were logged out");
+			const FString Place = FString::Printf(TEXT("Zone %s"), *Before.Zone.ToString());
+			const FSVDeathOutcome Outcome = SolarVoid::Characters::RecordDeath(Data, *Account, Index, ESVDeathKind::Collapse, Cause, Place, FDateTime::UtcNow());
+			++Stats.Deaths;
+			++Stats.LoginDeaths;
+			PS->LastDeath = MakeReport(Outcome, Before, Cause, Place, true, Data);
+			PS->LastDeathAt = GetGameState<AGameStateBase>() ? float(GetGameState<AGameStateBase>()->GetServerWorldTimeSeconds()) : 0.0f;
+			UE_LOG(LogSolarVoidNet, Display, TEXT("SVDeath: %s login death (zone %s reset): remaining %d -> %d%s"), *Key, *Before.Zone.ToString(),
+				Outcome.LivesBefore, Outcome.LivesAfter, Outcome.bFinal ? TEXT(", FINAL - memorial written") : TEXT(""));
+			Store.Save(*Account);
+			if (Outcome.bFinal)
+			{
+				++Stats.FinalDeaths;
+				PS->bNoCharacter = true;
+				PS->LivesRemaining = 0;
+				PS->CharacterKey.Reset();
+				return;
+			}
+			SolarVoid::Characters::PrepareRespawn(Data, Account->Characters[Index]);
+			Store.Save(*Account);
+		}
+	}
+	UpdatePlayerState(Controller);
+	RestartPlayer(Controller);
 }
 
 void ASVGameMode::RestartPlayer(AController* NewPlayer)
 {
+	APlayerController* PC = Cast<APlayerController>(NewPlayer);
+	const ASVPlayerState* PS = PC ? PC->GetPlayerState<ASVPlayerState>() : nullptr;
+	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey) : nullptr;
+	if (!PC || !Record)
+	{
+		return; // no character (memorials only) or not a player
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const double HalfHeight = Data.Player.CapsuleHalfHeightCm;
 	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
-	if (!NewPlayer || !Zones || !Zones->IsServerRunning())
+	if (!Zones || !Zones->IsServerRunning())
 	{
-		Super::RestartPlayer(NewPlayer);
+		// Test maps without zones: the engine's player start.
+		AActor* Start = FindPlayerStart(PC);
+		SpawnBody(PC, Start ? Start->GetActorTransform() : FTransform(FVector(0.0, 0.0, HalfHeight + 100.0)), false);
 		return;
 	}
+	if (Record->bPlaced)
+	{
+		// Wake where it logged out, once that zone's world exists on the server again.
+		const ASVZoneActor* Actor = Zones->FindZoneActor(Record->Zone);
+		if (!Actor || !Actor->HasWorld())
+		{
+			WaitingForZone.AddUnique(PC);
+			return;
+		}
+		WaitingForZone.Remove(PC);
+		++Stats.Wakes;
+		SpawnBody(PC, FTransform(FRotator(0.0, Record->Yaw, 0.0), Record->Position + FVector(0.0, 0.0, 10.0)), false);
+		return;
+	}
+	// New or respawning: a random ground point in a Fresh zone of the Region (GAME_SPEC 6.4).
 	FVector Ground;
-	if (!Zones->FindSpawnPoint(Ground))
+	if (!Zones->FindSpawnPoint(Ground, true))
 	{
-		// No Fresh zone has a world yet (start-up): wait; the HUD says so.
-		WaitingForZone.AddUnique(NewPlayer);
+		WaitingForZone.AddUnique(PC);
 		return;
 	}
-	WaitingForZone.Remove(NewPlayer);
-	const double HalfHeight = FSVGameData::Get().Player.CapsuleHalfHeightCm;
+	WaitingForZone.Remove(PC);
+	const bool bRespawn = Record->Deaths > 0;
 	const FRotator Facing(0.0, FMath::FRandRange(0.0, 360.0), 0.0);
-	RestartPlayerAtTransform(NewPlayer, FTransform(Facing, Ground + FVector(0.0, 0.0, HalfHeight + 20.0)));
-	if (const APawn* Pawn = NewPlayer->GetPawn())
+	SpawnBody(PC, FTransform(Facing, Ground + FVector(0.0, 0.0, HalfHeight + 20.0)), bRespawn);
+}
+
+void ASVGameMode::SpawnBody(APlayerController* Controller, const FTransform& Where, bool bRespawn)
+{
+	ASVPlayerState* PS = Controller->GetPlayerState<ASVPlayerState>();
+	FSVAccount* Account = nullptr;
+	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey, &Account) : nullptr;
+	if (!Record)
 	{
-		UE_LOG(LogSolarVoidNet, Log, TEXT("Spawned %s in zone %s at %s"), *GetNameSafe(NewPlayer->PlayerState.Get()),
-			*Zones->ZoneAt(Pawn->GetActorLocation()).ToString(), *Pawn->GetActorLocation().ToCompactString());
+		return;
 	}
+	if (APawn* Old = Controller->GetPawn())
+	{
+		Controller->UnPossess();
+		Old->Destroy();
+	}
+	RestartPlayerAtTransform(Controller, Where);
+	ASVCharacter* Body = Cast<ASVCharacter>(Controller->GetPawn());
+	if (!Body)
+	{
+		UE_LOG(LogSolarVoidNet, Error, TEXT("SVSpawn: could not spawn a body for %s"), *PS->CharacterKey);
+		return;
+	}
+	Body->ServerLoad(*Record, PS->CharacterKey, Services);
+	StorePlacement(*Record, *Body);
+	PS->RespawnWaitSeconds = -1.0f;
+	++Stats.Spawns;
+
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	FString ZoneText = TEXT("-");
+	if (Zones && Zones->IsServerRunning())
+	{
+		const FZoneCoord Coord = Zones->ZoneAt(Body->GetActorLocation());
+		const FSVZoneRuntimeState* State = Zones->GetZoneState(Coord);
+		ZoneText = FString::Printf(TEXT("%s %s"), *Coord.ToString(), State ? SolarVoid::ZoneClock::StateName(State->State) : TEXT("outside"));
+		if (bRespawn)
+		{
+			++Stats.Respawns;
+			// GAME_SPEC 6.4: only Fresh zones of the same Region (the test option -SVSpawnZone forces a zone and is exempt).
+			const bool bForced = FCString::Stristr(FCommandLine::Get(), TEXT("SVSpawnZone=")) != nullptr;
+			if (!bForced && (!State || State->State != EZoneState::Fresh || Record->Region != FSVGameData::Get().Region.Name))
+			{
+				++Stats.RespawnViolations;
+				UE_LOG(LogSolarVoidNet, Error, TEXT("SVRespawnViolation: %s respawned in %s"), *PS->CharacterKey, *ZoneText);
+			}
+		}
+	}
+	UpdatePlayerState(Controller);
+	SaveAccount(Account->Name);
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVSpawn: %s (%s) %s in zone %s at %s, remaining %d, level %d"), *PS->CharacterKey, *Record->Name,
+		bRespawn ? TEXT("respawned") : Record->Deaths == 0 && Record->SecondsSurvived < 1.0 ? TEXT("spawned") : TEXT("woke"), *ZoneText,
+		*Body->GetActorLocation().ToCompactString(), Record->LivesRemaining, Record->Level(FSVGameData::Get()));
+}
+
+void ASVGameMode::UpdatePlayerState(APlayerController* Controller)
+{
+	ASVPlayerState* PS = Controller ? Controller->GetPlayerState<ASVPlayerState>() : nullptr;
+	const FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey) : nullptr;
+	if (!Record)
+	{
+		return;
+	}
+	const ASVCharacter* Body = Cast<ASVCharacter>(Controller->GetPawn());
+	PS->LivesRemaining = Record->LivesRemaining;
+	PS->Level = (Body && Body->IsLoaded()) ? Body->GetServerAttributes().Level(FSVGameData::Get()) : Record->Level(FSVGameData::Get());
+	PS->CharacterName = Record->Name;
+}
+
+bool ASVGameMode::HandleLeavingGame(ASVPlayerController& Controller)
+{
+	return HandleLeavingGame(static_cast<APlayerController*>(&Controller));
+}
+
+bool ASVGameMode::HandleLeavingGame(APlayerController* PC)
+{
+	ASVPlayerState* PS = PC ? PC->GetPlayerState<ASVPlayerState>() : nullptr;
+	FSVAccount* Account = nullptr;
+	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey, &Account) : nullptr;
+	ASVCharacter* Body = PC ? Cast<ASVCharacter>(PC->GetPawn()) : nullptr;
+	if (!Body)
+	{
+		return false;
+	}
+	if (Record && Body->IsLoaded() && !Body->IsDead())
+	{
+		Body->ServerSave(*Record);
+		StorePlacement(*Record, *Body);
+		PC->UnPossess();
+		if (Record->bInAnchor)
+		{
+			// Safe in an Anchor: the body leaves with the player (GAME_SPEC 3.4).
+			Body->Destroy();
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogout: %s logged out in an Anchor"), *PS->CharacterKey);
+		}
+		else
+		{
+			// The body stays, asleep, for logout_body_seconds (time-scaled).
+			const double Seconds = RealSeconds(FSVGameData::Get().Server.LogoutBodySeconds);
+			Sleepers.Add(PS->CharacterKey, { Body, GetWorld()->GetTimeSeconds() + Seconds });
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogout: %s logged out in zone %s gen %d; body stays %.1f s"), *PS->CharacterKey,
+				*Record->Zone.ToString(), Record->ZoneGeneration, Seconds);
+		}
+	}
+	else
+	{
+		PC->UnPossess();
+		Body->Destroy();
+	}
+	if (Account)
+	{
+		Store.Save(*Account);
+	}
+	return true;
+}
+
+void ASVGameMode::Logout(AController* Exiting)
+{
+	// Normally the body was handled already, when the engine asked the controller to drop it (PawnLeavingGame).
+	if (APlayerController* PC = Cast<APlayerController>(Exiting); PC && PC->GetPawn())
+	{
+		HandleLeavingGame(PC);
+	}
+	const APlayerState* AnyPS = Exiting ? Exiting->GetPlayerState<APlayerState>() : nullptr;
+	UE_LOG(LogSolarVoidNet, Display, TEXT("Player left: %s"), AnyPS ? *AnyPS->GetPlayerName() : TEXT("?"));
+	WaitingForZone.Remove(Exiting);
+	Sessions.Remove(TWeakObjectPtr<AController>(Exiting));
+	Super::Logout(Exiting);
 }
 
 void ASVGameMode::RetryWaitingPlayers()
@@ -108,7 +631,8 @@ void ASVGameMode::RetryWaitingPlayers()
 	const TArray<TObjectPtr<AController>> Waiting = WaitingForZone;
 	for (AController* Controller : Waiting)
 	{
-		if (IsValid(Controller) && !Controller->GetPawn())
+		const ASVCharacter* Body = Controller ? Cast<ASVCharacter>(Controller->GetPawn()) : nullptr;
+		if (IsValid(Controller) && (!Body || Body->IsDead()))
 		{
 			RestartPlayer(Controller);
 		}
@@ -119,6 +643,214 @@ void ASVGameMode::RetryWaitingPlayers()
 	}
 }
 
+double ASVGameMode::EstimateFreshWait() const
+{
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (!Zones || !Zones->IsServerRunning())
+	{
+		return -1.0;
+	}
+	const FDateTime Now = Zones->Now();
+	double Best = -1.0;
+	for (const TPair<FZoneCoord, FSVZoneRuntimeState>& Pair : Zones->GetLifecycle().GetZones())
+	{
+		double Seconds = -1.0;
+		if (Pair.Value.State == EZoneState::Rebuilding)
+		{
+			Seconds = 5.0; // generation takes seconds
+		}
+		else if (Pair.Value.State == EZoneState::Void)
+		{
+			Seconds = FMath::Max(0.0, (Pair.Value.RebuildUtc - Now).GetTotalSeconds()) + 5.0;
+		}
+		if (Seconds >= 0.0 && (Best < 0.0 || Seconds < Best))
+		{
+			Best = Seconds;
+		}
+	}
+	return Best;
+}
+
+void ASVGameMode::Housekeeping()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	// Logged-out bodies leave the world when their time is up; their record already holds where they lie.
+	for (auto It = Sleepers.CreateIterator(); It; ++It)
+	{
+		ASVCharacter* Body = It.Value().Body.Get();
+		if (!IsValid(Body))
+		{
+			It.RemoveCurrent();
+			continue;
+		}
+		if (Now >= It.Value().Until)
+		{
+			FSVAccount* Account = nullptr;
+			if (FSVCharacterRecord* Record = FindRecord(It.Key(), &Account))
+			{
+				Body->ServerSave(*Record);
+				StorePlacement(*Record, *Body);
+				Store.Save(*Account);
+			}
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogout: %s's body left the world"), *It.Key());
+			Body->Destroy();
+			It.RemoveCurrent();
+		}
+	}
+	// Test option (soak): dead players respawn by themselves, as if they pressed Space.
+	static const bool bAutoRespawn = FParse::Param(FCommandLine::Get(), TEXT("SVAutoRespawn"));
+	if (bAutoRespawn)
+	{
+		TArray<ASVPlayerController*> Dead;
+		for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+		{
+			ASVPlayerController* PC = Cast<ASVPlayerController>(Pair.Key.Get());
+			const ASVCharacter* Body = PC ? Cast<ASVCharacter>(PC->GetPawn()) : nullptr;
+			if (PC && (!Body || Body->IsDead()) && !WaitingForZone.Contains(PC))
+			{
+				Dead.Add(PC);
+			}
+		}
+		for (ASVPlayerController* PC : Dead)
+		{
+			HandleRespawnRequest(*PC);
+		}
+	}
+	// HUD numbers and the respawn wait.
+	const double Wait = EstimateFreshWait();
+	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+	{
+		APlayerController* PC = Cast<APlayerController>(Pair.Key.Get());
+		if (!PC)
+		{
+			continue;
+		}
+		UpdatePlayerState(PC);
+		if (ASVPlayerState* PS = PC->GetPlayerState<ASVPlayerState>())
+		{
+			PS->RespawnWaitSeconds = WaitingForZone.Contains(PC) ? float(Wait) : -1.0f;
+		}
+	}
+	if (Now >= NextSaveAt)
+	{
+		NextSaveAt = Now + SaveEveryS;
+		SaveAll();
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Deaths and respawns
+
+void ASVGameMode::HandleBodyDied(ASVCharacter& Body, const FString& Cause)
+{
+	const bool bCollapse = bCollapseDeathPending;
+	bCollapseDeathPending = false;
+	const FString Key = Body.GetPlayerKey();
+	FSVAccount* Account = nullptr;
+	FSVCharacterRecord* Record = FindRecord(Key, &Account);
+	if (!Record)
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	Body.ServerSave(*Record);
+	const FSVCharacterRecord Before = *Record;
+	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	const FString Place = (Zones && Zones->IsServerRunning()) ? FString::Printf(TEXT("Zone %s"), *Zones->ZoneAt(Body.GetActorLocation()).ToString()) : FString(TEXT("-"));
+	const int32 Index = Account->IndexOf(Record->Id);
+	const FSVDeathOutcome Outcome = SolarVoid::Characters::RecordDeath(Data, *Account, Index, bCollapse ? ESVDeathKind::Collapse : ESVDeathKind::Normal,
+		Cause, Place, FDateTime::UtcNow());
+	++Stats.Deaths;
+
+	// A normal death leaves a body holding what was carried; Echoes may eat it (GAME_SPEC 5.3, 6.3).
+	const FVector Feet = Body.GetActorLocation() - FVector(0.0, 0.0, Data.Player.CapsuleHalfHeightCm);
+	if (!bCollapse)
+	{
+		ASVLootContainer* Container = nullptr;
+		if (USVLootSubsystem* Loot = GetWorld()->GetSubsystem<USVLootSubsystem>())
+		{
+			Container = Loot->SpawnContainer(PlayerBody, Feet, Outcome.Dropped, true);
+		}
+		if (USVLifeSubsystem* Life = GetWorld()->GetSubsystem<USVLifeSubsystem>(); Life && Life->IsRunning())
+		{
+			const uint64 FoodId = Life->AddPlayerBody(Feet);
+			if (Container)
+			{
+				Container->BodyFoodId = FoodId;
+			}
+		}
+	}
+
+	APlayerController* PC = FindController(Key);
+	ASVPlayerState* PS = PC ? PC->GetPlayerState<ASVPlayerState>() : nullptr;
+	if (PS)
+	{
+		PS->LastDeath = MakeReport(Outcome, Before, Cause, Place, bCollapse, Data);
+		PS->LastDeathAt = GetGameState<AGameStateBase>() ? float(GetGameState<AGameStateBase>()->GetServerWorldTimeSeconds()) : 0.0f;
+		PS->LivesRemaining = Outcome.LivesAfter;
+	}
+	int32 DroppedItems = 0;
+	for (const FSVItemStack& Stack : Outcome.Dropped)
+	{
+		DroppedItems += Stack.Count;
+	}
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SVDeath: %s (%s) %s at %s: %s; remaining %d -> %d; %s%s"), *Key, *Before.Name, bCollapse ? TEXT("collapse death") : TEXT("died"),
+		*Place, *Cause, Outcome.LivesBefore, Outcome.LivesAfter,
+		bCollapse ? TEXT("carried items destroyed") : *FString::Printf(TEXT("%d item(s) left at the body"), DroppedItems),
+		Outcome.bFinal ? TEXT("; FINAL - only the memorial remains") : TEXT(""));
+
+	if (Outcome.bFinal)
+	{
+		++Stats.FinalDeaths;
+		if (PS)
+		{
+			PS->bNoCharacter = true;
+			PS->CharacterKey.Reset();
+			PS->LivesRemaining = 0;
+		}
+	}
+	else if (FSVCharacterRecord* After = FindRecord(Key))
+	{
+		SolarVoid::Characters::PrepareRespawn(Data, *After);
+	}
+	Store.Save(*Account);
+	Sleepers.Remove(Key);
+	if (!PC)
+	{
+		Body.Destroy(); // a logged-out body: the player learns at the next login
+	}
+}
+
+void ASVGameMode::HandleRespawnRequest(ASVPlayerController& Controller)
+{
+	ASVPlayerState* PS = Controller.GetPlayerState<ASVPlayerState>();
+	if (!PS)
+	{
+		return;
+	}
+	if (PS->bNoCharacter || !FindRecord(PS->CharacterKey))
+	{
+		// After a final death: play on only if an admin granted a new character.
+		const FSession* Session = SessionOf(&Controller);
+		FSVAccount* Account = Session ? GetAccount(Session->Account, false) : nullptr;
+		if (Account && (!Account->Characters.IsEmpty() || Account->FreeSlots() > 0))
+		{
+			LoginCharacter(&Controller);
+		}
+		return;
+	}
+	if (WaitingForZone.Contains(&Controller))
+	{
+		return;
+	}
+	if (APawn* Old = Controller.GetPawn())
+	{
+		Controller.UnPossess();
+		Old->Destroy();
+	}
+	RestartPlayer(&Controller);
+}
+
 void ASVGameMode::HandleZoneCollapsed(const FZoneCoord& Coord)
 {
 	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
@@ -126,18 +858,84 @@ void ASVGameMode::HandleZoneCollapsed(const FZoneCoord& Coord)
 	{
 		return;
 	}
-	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	TArray<ASVCharacter*> Inside;
+	for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
 	{
-		APlayerController* Controller = It->Get();
-		APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
-		if (!Pawn || Zones->ZoneAt(Pawn->GetActorLocation()) != Coord)
+		if (IsValid(*It) && Zones->ZoneAt(It->GetActorLocation()) == Coord)
 		{
+			Inside.Add(*It);
+		}
+	}
+	for (ASVCharacter* Body : Inside)
+	{
+		const FString Key = Body->GetPlayerKey();
+		if (Sleepers.Contains(Key))
+		{
+			// Logged out here: the death happens at the next login, when the reset is found (GAME_SPEC 3.4).
+			Sleepers.Remove(Key);
+			Body->Destroy();
 			continue;
 		}
-		++CollapseDeaths;
-		UE_LOG(LogSolarVoidNet, Display, TEXT("SVCollapseDeath: %s died in the collapse of zone %s"), *GetNameSafe(Controller->PlayerState.Get()), *Coord.ToString());
-		Controller->UnPossess();
-		Pawn->Destroy();
-		RestartPlayer(Controller);
+		AController* Controller = Body->GetController();
+		if (Body->IsLoaded() && !Body->IsDead())
+		{
+			++CollapseDeaths;
+			UE_LOG(LogSolarVoidNet, Display, TEXT("SVCollapseDeath: %s died in the collapse of zone %s"), *Key, *Coord.ToString());
+			bCollapseDeathPending = true;
+			Body->ServerKill(FString::Printf(TEXT("Caught in the collapse of zone %s"), *Coord.ToString()));
+			bCollapseDeathPending = false;
+		}
+		// Nothing is left standing in a Void: the player chooses when to respawn.
+		if (IsValid(Body))
+		{
+			if (Controller)
+			{
+				Controller->UnPossess();
+			}
+			Body->Destroy();
+		}
+	}
+}
+
+void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	++Stats.EchoKills;
+	// Kill credit (GAME_SPEC 7.1): progress split by damage share, method and the method's attributes.
+	const TMap<FString, TArray<double>> Progress = SolarVoid::KillCredit::Progress(Data, Kill.Stage, Kill.Shares,
+		[this](const FString& Key) -> const FSVAttributeSet*
+		{
+			const ASVCharacter* Body = FindBody(Key);
+			return Body ? &Body->GetServerAttributes() : nullptr;
+		});
+	for (const TPair<FString, TArray<double>>& Pair : Progress)
+	{
+		if (ASVCharacter* Body = FindBody(Pair.Key))
+		{
+			Body->ServerAddKillProgress(Pair.Value, Kill.Stage);
+		}
+	}
+	// Catalyst comes only from Echoes (owner ruling 2026-12-30): it drops where the Echo fell.
+	const FSVEchoStageDef* Stage = Data.FindEchoStage(Kill.Stage);
+	const int32 Catalyst = Stage ? Stage->Catalyst : 0;
+	if (Catalyst <= 0)
+	{
+		return;
+	}
+	FVector Feet = Kill.Location;
+	FHitResult Hit;
+	FCollisionObjectQueryParams Objects(ECC_WorldStatic);
+	if (GetWorld()->LineTraceSingleByObjectType(Hit, Kill.Location + FVector(0.0, 0.0, 50.0), Kill.Location - FVector(0.0, 0.0, 2000.0), Objects))
+	{
+		Feet = Hit.ImpactPoint;
+	}
+	FSVItemStack Drop;
+	Drop.Item = Data.Items.CatalystItem;
+	Drop.Count = Catalyst;
+	if (USVLootSubsystem* Loot = GetWorld()->GetSubsystem<USVLootSubsystem>())
+	{
+		Loot->SpawnContainer(CatalystDrop, Feet, { Drop }, true);
+		Stats.CatalystDropped += Catalyst;
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVCatalystDrop: stage %d Echo dropped %d Catalyst at %s"), Kill.Stage, Catalyst, *Feet.ToCompactString());
 	}
 }

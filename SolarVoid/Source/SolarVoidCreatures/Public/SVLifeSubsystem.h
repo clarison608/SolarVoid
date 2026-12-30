@@ -4,11 +4,24 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "SVLifeSim.h"
 #include "SVRegionNav.h"
+#include "SVPlayerRules.h"
 #include "SVLifeSubsystem.generated.h"
 
 class ASVLifeCharacter;
 class USVZoneManagerSubsystem;
 struct FSVNoiseEvent;
+struct FSVHit;
+
+/** An Echo killed by players: who did how much damage, and how (GAME_SPEC 7.1). */
+struct SOLARVOIDCREATURES_API FSVEchoKill
+{
+	uint64 RecordId = 0;
+	int32 Stage = 1;
+	FVector Location = FVector::ZeroVector;
+	TArray<FSVDamageShare> Shares;
+	/** The controller that landed the killing hit. */
+	TWeakObjectPtr<UObject> Killer;
+};
 
 /** Running numbers for logs and the network test. */
 struct SOLARVOIDCREATURES_API FSVLifeLevelStats
@@ -49,6 +62,20 @@ public:
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
 
+	/** Server: a player's hit on an Echo (from ASVLifeCharacter). Applies armour and weak points; returns the damage dealt. */
+	double ApplyHitToEcho(uint64 RecordId, const FSVHit& Hit);
+	/** Whether this Echo is hunting the player who controls Instigator (a controller or pawn). */
+	bool IsHunting(uint64 RecordId, const UObject* Instigator) const;
+	/** A dead player's body that Echoes can eat (biomass.json player_body). */
+	uint64 AddPlayerBody(const FVector& Feet);
+	void RemovePlayerBody(uint64 Id) { Sim.RemoveCarcass(Id); }
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEchoKilled, const FSVEchoKill&);
+	/** Server: an Echo died from players' damage. */
+	FOnEchoKilled OnEchoKilled;
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnBodyEaten, uint64);
+	FOnBodyEaten OnBodyEaten;
+
 	// Debug commands (server). Return a message for the console.
 	FString DebugInfo() const;
 	FString DebugAudit() const;
@@ -64,6 +91,8 @@ private:
 	void OnNoise(const FSVNoiseEvent& Event);
 	void OnRecordRemoved(uint64 Id);
 	void OnRecordTurned(uint64 OldId, uint64 NewId);
+	void OnPlayerHit(int32 PlayerIndex, uint64 EchoId, int32 Stage, double Damage);
+	int32 PlayerIndexOf(const UObject* Instigator) const;
 
 	void GatherPlayers();
 	void ReportPlayerNoise();
@@ -96,6 +125,8 @@ private:
 	FSVRegionNav Nav;
 	FSVLifeSim Sim;
 	TMap<uint64, FActorEntry> Actors;
+	/** Damage players have dealt to each living Echo, by player and method (kill credit). */
+	TMap<uint64, TArray<FSVDamageShare>> Ledger;
 	TArray<TWeakObjectPtr<APawn>> PlayerPawns;
 	TArray<FVector> PlayerFeet;
 	TWeakObjectPtr<USVZoneManagerSubsystem> Zones;

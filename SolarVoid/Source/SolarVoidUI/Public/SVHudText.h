@@ -1,8 +1,10 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "SVZoneCoord.h"
 #include "SVZoneTypes.h"
+
+struct FSVDeathReport;
 
 /** Text shown on the HUD. Kept separate from drawing so it can be tested. */
 namespace SolarVoid::HudText
@@ -19,4 +21,16 @@ namespace SolarVoid::HudText
 
 	/** Fade countdown, whole seconds rounded up: "FADE - collapse in 0:08". */
 	SOLARVOIDUI_API FString FadeCountdown(double SecondsLeft);
+
+	/** "1:05" (minutes:seconds, rounded up); "1:02:03" past an hour. */
+	SOLARVOIDUI_API FString Duration(double Seconds);
+
+	/** "Health 85 / 100". Values are rounded down so a sliver never shows as full. */
+	SOLARVOIDUI_API FString Vital(const TCHAR* Name, double Value, double Max);
+
+	/** Every death is explainable (GAME_SPEC 15): what killed you, where, lives before and after, what happened to your items. */
+	SOLARVOIDUI_API TArray<FString> DeathReport(const FSVDeathReport& Report);
+
+	/** Respawn wait (GAME_SPEC 6.4). Negative means no estimate. */
+	SOLARVOIDUI_API FString RespawnWait(double Seconds);
 }

@@ -1,4 +1,4 @@
-﻿# Soak test (GAME_SPEC 11.5, Milestone 1): a dedicated server and two idle clients for an hour while zones
+# Soak test (GAME_SPEC 11.5, Milestone 1): a dedicated server and two idle clients for an hour while zones
 # collapse and rebuild over and over. Runs on a copy of Data/ with a faster time scale so zones swap often.
 # Pass = no process exits early, every rebuild matches on the clients, memory does not keep growing, and (M2) the
 # life simulation never breaks its speed, water or level-change audits and every Echo traces back to its origin.
@@ -15,13 +15,20 @@ $ServerJsonPath = Join-Path $SoakData 'server.json'
 $ServerJson = Get-Content $ServerJsonPath -Raw | ConvertFrom-Json
 $ServerJson.time_scale = $TimeScale
 $ServerJson | ConvertTo-Json -Depth 10 | Set-Content -Path $ServerJsonPath -Encoding utf8
+# M3: idle soak players must not starve of Stability at this time scale (they would die every few seconds).
+$PlayerJsonPath = Join-Path $SoakData 'player.json'
+$PlayerJson = Get-Content $PlayerJsonPath -Raw | ConvertFrom-Json
+$PlayerJson.survival.stability_minutes_to_empty_scaled = 100000000
+$PlayerJson | ConvertTo-Json -Depth 10 | Set-Content -Path $PlayerJsonPath -Encoding utf8
+$AccountsDir = Join-Path $LogDir 'Soak_Accounts'
+Remove-Item $AccountsDir -Recurse -Force -ErrorAction SilentlyContinue
 
 $Port = Get-ServerPort
 $ServerLog = Join-Path $LogDir 'Soak_Server.log'
 $Csv = Join-Path $LogDir 'Soak_Memory.csv'
 Remove-Item $ServerLog, $Csv -ErrorAction SilentlyContinue
 $DataArg = "-SVDataDir=`"$SoakData`""
-$ServerArgs = @($UProject, $WorldMap, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', $DataArg, '-SVZoneFresh',
+$ServerArgs = @($UProject, $WorldMap, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', $DataArg, '-SVZoneFresh', '-SVAutoRespawn', "-SVAccountsDir=`"$AccountsDir`"",
     "-SVZoneSave=`"$(Join-Path $LogDir 'Soak_zones.json')`"", "-abslog=$ServerLog")
 $Server = Start-Process -FilePath $EditorCmd -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
 
@@ -37,7 +44,7 @@ $Clients = @()
 foreach ($I in 0, 1) {
     $Log = Join-Path $LogDir "Soak_Client$I.log"
     Remove-Item $Log -ErrorAction SilentlyContinue
-    $ClientArgs = @($UProject, "127.0.0.1:$Port", '-game', '-nullrhi', '-nosound', '-unattended', $DataArg, "-abslog=$Log")
+    $ClientArgs = @($UProject, "127.0.0.1:$($Port)?SVAccount=soak$I", '-game', '-nullrhi', '-nosound', '-unattended', $DataArg, "-abslog=$Log")
     $Clients += [pscustomobject]@{ Index = $I; Log = $Log; Proc = (Start-Process -FilePath $EditorCmd -ArgumentList $ClientArgs -PassThru -WindowStyle Hidden) }
 }
 

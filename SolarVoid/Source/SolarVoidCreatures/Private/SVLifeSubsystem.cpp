@@ -17,6 +17,8 @@
 #include "Serialization/JsonWriter.h"
 #include "SVGameData.h"
 #include "SVLifeCharacter.h"
+#include "SVCombat.h"
+#include "SVLifeRules.h"
 #include "SVNoiseSubsystem.h"
 #include "SVRegionInfo.h"
 #include "SVSeed.h"
@@ -143,6 +145,8 @@ void USVLifeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	Sim.Init(Data, Nav, MoveTemp(LifeWorld));
 	Sim.OnRemoved = [this](uint64 Id) { OnRecordRemoved(Id); };
 	Sim.OnTurned = [this](uint64 OldId, uint64 NewId) { OnRecordTurned(OldId, NewId); };
+	Sim.OnPlayerHit = [this](int32 PlayerIndex, uint64 EchoId, int32 Stage, double Damage) { OnPlayerHit(PlayerIndex, EchoId, Stage, Damage); };
+	Sim.OnCarcassEaten = [this](uint64 Id) { OnBodyEaten.Broadcast(Id); };
 
 	BuiltHandle = Manager->OnZoneBuilt.AddUObject(this, &USVLifeSubsystem::OnZoneBuilt);
 	CollapsedHandle = Manager->OnZoneCollapsed.AddUObject(this, &USVLifeSubsystem::OnZoneCollapsed);
@@ -229,6 +233,7 @@ void USVLifeSubsystem::OnNoise(const FSVNoiseEvent& Event)
 
 void USVLifeSubsystem::OnRecordRemoved(uint64 Id)
 {
+	Ledger.Remove(Id);
 	if (FActorEntry* Entry = Actors.Find(Id))
 	{
 		if (ASVLifeCharacter* Actor = Entry->Actor.Get())
@@ -295,7 +300,9 @@ void USVLifeSubsystem::GatherPlayers()
 	{
 		APlayerController* Pc = It->Get();
 		APawn* Pawn = Pc ? Pc->GetPawn() : nullptr;
-		if (!Pawn)
+		const ISVHittable* Hittable = Cast<ISVHittable>(Pawn);
+		// A dead body waiting for its player to respawn is no longer a target (it is a carcass now).
+		if (!Pawn || (Hittable && !Hittable->SVIsAlive()))
 		{
 			continue;
 		}
@@ -333,6 +340,12 @@ void USVLifeSubsystem::ReportPlayerNoise()
 		// Movement noise (GAME_SPEC 5.4): crouch 2 m, walk 8 m, sprint 20 m.
 		const TCHAR* Type = Character->bIsCrouched ? TEXT("crouch") : Speed > Data.Player.WalkSpeedMps * CmPerM * 1.15 ? TEXT("sprint") : TEXT("walk");
 		const double* Radius = Data.Echoes.Sim.NoiseRadiiM.Find(FName(Type));
+		const ISVHittable* Body = Cast<ISVHittable>(Character);
+		const double Multiplier = Body ? Body->SVNoiseMultiplier() : 1.0;
+		if (Multiplier <= 0.0)
+		{
+			continue;
+		}
 		if (Radius)
 		{
 			Noise->ReportNoise(Character->GetActorLocation(), float(*Radius * CmPerM), Character, FName(Type));
@@ -621,7 +634,7 @@ void USVLifeSubsystem::DriveActors(float DeltaTime)
 		Sim.Resolve(Index, T, S.AttackRangeM * CmPerM + Radius + 40.0);
 		if (Sim.GetStats().PlayerHits > HitsBefore)
 		{
-			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVEchoHit: Echo %llu (stage %d) hit player %d (no damage until player Health exists, M3)"), Id, Stage, TargetPlayer);
+			UE_LOG(LogSolarVoidCreatures, Verbose, TEXT("SVEchoHit: Echo %llu (stage %d) hit player %d"), Id, Stage, TargetPlayer);
 		}
 		const int32 After = Sim.IndexOf(Id);
 		if (After != INDEX_NONE)
@@ -629,6 +642,94 @@ void USVLifeSubsystem::DriveActors(float DeltaTime)
 			Actor->ServerSetLook(Sim.At(After));
 		}
 	}
+}
+
+int32 USVLifeSubsystem::PlayerIndexOf(const UObject* Instigator) const
+{
+	const APawn* Pawn = Cast<APawn>(Instigator);
+	if (const AController* Controller = Cast<AController>(Instigator))
+	{
+		Pawn = Controller->GetPawn();
+	}
+	if (!Pawn)
+	{
+		return INDEX_NONE;
+	}
+	return PlayerPawns.IndexOfByPredicate([Pawn](const TWeakObjectPtr<APawn>& P) { return P.Get() == Pawn; });
+}
+
+void USVLifeSubsystem::OnPlayerHit(int32 PlayerIndex, uint64 EchoId, int32 Stage, double Damage)
+{
+	APawn* Pawn = PlayerPawns.IsValidIndex(PlayerIndex) ? PlayerPawns[PlayerIndex].Get() : nullptr;
+	ISVHittable* Target = Cast<ISVHittable>(Pawn);
+	if (!Target || !Target->SVIsAlive())
+	{
+		return;
+	}
+	FSVHit Hit;
+	Hit.Damage = Damage;
+	Hit.Method = ESVHitMethod::Other;
+	Hit.Location = Pawn->GetActorLocation();
+	Hit.Instigator = FindActor(EchoId);
+	Hit.Cause = FString::Printf(TEXT("Echo, stage %d (%s)"), Stage, *FSVGameData::Get().Echoes.StageDef(Stage).Name);
+	Target->SVApplyHit(Hit);
+}
+
+double USVLifeSubsystem::ApplyHitToEcho(uint64 RecordId, const FSVHit& Hit)
+{
+	const int32 Index = Sim.IndexOf(RecordId);
+	if (Index == INDEX_NONE || !Sim.At(Index).IsEcho())
+	{
+		// People and animals cannot be hurt yet (no Health for them in M3).
+		return 0.0;
+	}
+	const FSVLifeRecord& R = Sim.At(Index);
+	const FSVGameData& Data = FSVGameData::Get();
+	const double Dealt = FMath::Min(double(R.Health), SolarVoid::Life::EchoDamageTaken(Data, R.Stage, Hit.Damage, Hit.bWeakPoint));
+	if (Dealt <= 0.0)
+	{
+		return 0.0;
+	}
+	// Kill credit counts the damage that actually landed, by player and by method (GAME_SPEC 7.1).
+	if (!Hit.InstigatorKey.IsEmpty())
+	{
+		TArray<FSVDamageShare>& Shares = Ledger.FindOrAdd(RecordId);
+		FSVDamageShare* Share = Shares.FindByPredicate([&Hit](const FSVDamageShare& S) { return S.PlayerKey == Hit.InstigatorKey; });
+		if (!Share)
+		{
+			Share = &Shares.AddDefaulted_GetRef();
+			Share->PlayerKey = Hit.InstigatorKey;
+		}
+		Share->ByMethod.FindOrAdd(Hit.Method) += Dealt;
+	}
+	FSVEchoKill Kill;
+	Kill.RecordId = RecordId;
+	Kill.Stage = R.Stage;
+	Kill.Location = R.Position;
+	Kill.Killer = Hit.Instigator;
+	if (const TArray<FSVDamageShare>* Shares = Ledger.Find(RecordId))
+	{
+		Kill.Shares = *Shares;
+	}
+	if (Sim.DamageEcho(Index, Dealt, Hit.StaggerS, Now(), PlayerIndexOf(Hit.Instigator.Get())))
+	{
+		UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVEchoKilled: Echo %llu stage %d at %s by %d player(s)"), RecordId, Kill.Stage, *Kill.Location.ToCompactString(), Kill.Shares.Num());
+		OnEchoKilled.Broadcast(Kill);
+	}
+	return Dealt;
+}
+
+bool USVLifeSubsystem::IsHunting(uint64 RecordId, const UObject* Instigator) const
+{
+	const FSVLifeRecord* R = Sim.Find(RecordId);
+	const int32 Player = PlayerIndexOf(Instigator);
+	return R && R->IsEcho() && (R->Mind == ESVMind::Hunt || R->Mind == ESVMind::Attack) && Player != INDEX_NONE && R->TargetPlayer == Player;
+}
+
+uint64 USVLifeSubsystem::AddPlayerBody(const FVector& Feet)
+{
+	const double* Biomass = FSVGameData::Get().Biomass.Sources.Find(TEXT("player_body"));
+	return Sim.AddCarcass(Feet, Biomass ? *Biomass : 0.0);
 }
 
 void USVLifeSubsystem::AuditActors()
@@ -721,12 +822,12 @@ FString USVLifeSubsystem::DebugInfo() const
 	const bool bOrigins = Sim.AuditOrigins(Origins);
 	return FString::Printf(TEXT("people=%d animals=%d echoes=%d stage1=%d stage2=%d stage3=%d stage4plus=%d turned=%d eaten=%d echoes_eaten=%d collapse_lost=%d ")
 		TEXT("travel_updates=%d full=%d reduced=%d promotions=%d demotions=%d level_violations=%d speed_violations=%d actor_speed_violations=%d water_violations=%d water_pushbacks=%d ")
-		TEXT("origins=%s player_hits=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
+		TEXT("origins=%s player_hits=%d echoes_killed=%d bodies_eaten=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
 		Sim.CountKind(ESVLifeKind::Person), Sim.CountKind(ESVLifeKind::Animal), Sim.CountKind(ESVLifeKind::Echo),
 		ByStage[1], ByStage[2], ByStage[3], ByStage[4] + ByStage[5] + ByStage[6], St.Turned, St.Eaten, St.EchoesEaten, St.LostToCollapse,
 		St.TravelUpdates, LevelStats.Full, LevelStats.Reduced, LevelStats.Promotions, LevelStats.Demotions, LevelStats.LevelViolations,
 		St.SpeedViolations, LevelStats.ActorSpeedViolations, St.WaterViolations, LevelStats.WaterPushbacks,
-		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.LongestTickMs, St.MaxSpeedRatio);
+		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.EchoesKilled, St.CarcassesEaten, St.LongestTickMs, St.MaxSpeedRatio);
 }
 
 FString USVLifeSubsystem::DebugAudit() const

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "SVZoneCoord.h"
@@ -246,6 +246,8 @@ struct SOLARVOIDCORE_API FSVEchoSimData
 struct SOLARVOIDCORE_API FSVEchoData
 {
 	double WeakPointMultiplier = 1.0;
+	/** The top fraction of an Echo's capsule that counts as its weak point (placeholder art has no head). */
+	double WeakPointTopFraction = 0.0;
 	/** Ordered by stage, ascending Biomass. */
 	TArray<FSVEchoStageDef> Stages;
 	TMap<FName, int32> HomeStageLimits;
@@ -283,6 +285,35 @@ struct SOLARVOIDCORE_API FSVProgressionData
 	double RunningHitWindowSeconds = 0.0;
 	/** Kill method -> attribute -> share of progress (shares sum to 1). */
 	TMap<FName, TMap<FName, double>> MethodSplits;
+
+	/** What each attribute point above AttributeStart does (GAME_SPEC 7.2). */
+	struct FEffects
+	{
+		double StrengthMeleeDamage = 0.0;
+		double StrengthCarryKg = 0.0;
+		double EnduranceHealth = 0.0;
+		double EnduranceStamina = 0.0;
+		double AgilityMoveSpeed = 0.0;
+		double AgilityNoise = 0.0;
+		double PerceptionDetection = 0.0;
+		double PerceptionAim = 0.0;
+		double ResolveStabilityDrain = 0.0;
+		double ResolveAbilityPower = 0.0;
+	} Effects;
+
+	/** Levels that unlock an ability slot, ascending (GAME_SPEC 7.3). */
+	TArray<int32> AbilitySlotLevels;
+	int32 AbilityChoices = 0;
+	/** Catalyst to reach rank 2, 3, 4, 5. */
+	TArray<int32> AbilityRankCosts;
+	/** Multiplier at rank 1..5. */
+	TArray<double> AbilityRankMultipliers;
+	double AbilityLevelBonus = 0.0;
+	double MaxDamageReduction = 0.0;
+
+	int32 MaxAbilityRank() const { return AbilityRankMultipliers.Num(); }
+	/** Index of an attribute in Attributes, or INDEX_NONE. */
+	int32 AttributeIndex(FName Name) const { return Attributes.IndexOfByKey(Name); }
 };
 
 struct SOLARVOIDCORE_API FSVSunData
@@ -303,7 +334,145 @@ struct SOLARVOIDCORE_API FSVPlayerData
 	double EyeHeightCm = 0.0;
 	double WalkSpeedMps = 0.0;
 	double SprintSpeedMps = 0.0;
+	double CrouchSpeedMps = 0.0;
 	FName VisualId;
+
+	/** Survival stats (GAME_SPEC 6.1, 6.2). *Scaled durations are divided by the time scale. */
+	struct FSurvival
+	{
+		double HealthBase = 0.0;
+		double StaminaBase = 0.0;
+		double StabilityMax = 0.0;
+		double HungerMax = 0.0;
+		double ThirstMax = 0.0;
+		double HealthRegenPerS = 0.0;
+		double HealthRegenCap = 0.0;
+		double StabilityMinutesToEmptyScaled = 0.0;
+		double UpkeepPerLevel = 0.0;
+		double CatalystRestoresStability = 0.0;
+		double TremorBelow = 0.0;
+		double HalfHealthBelow = 0.0;
+		double ZeroStabilityHealthLossPerS = 0.0;
+		/** 0 = no loss. */
+		double HungerMinutesToEmptyScaled = 0.0;
+		double ThirstMinutesToEmptyScaled = 0.0;
+		double LowFoodBelow = 0.0;
+		double LowFoodStaminaRegenMultiplier = 1.0;
+		double StaminaRegenPerS = 0.0;
+		double StaminaRegenDelayS = 0.0;
+		double SprintStaminaPerS = 0.0;
+		double MinStaminaToSprint = 0.0;
+	} Survival;
+
+	double TremorAimSpreadDeg = 0.0;
+	double TremorCameraShakeDeg = 0.0;
+
+	double BaseCarryKg = 0.0;
+	int32 Slots = 0;
+	double InteractReachM = 0.0;
+	/** What a player respawns with (GAME_SPEC 6.4: basic clothing only). */
+	TArray<TPair<FName, int32>> RespawnItems;
+
+	double RequestRatePerS = 0.0;
+	double RequestBurst = 0.0;
+	double AimOriginToleranceCm = 0.0;
+};
+
+enum class ESVWeaponKind : uint8
+{
+	Melee,
+	Firearm,
+};
+
+/** One weapon (GAME_SPEC 8, weapons.json). */
+struct SOLARVOIDCORE_API FSVWeaponDef
+{
+	FName Id;
+	ESVWeaponKind Kind = ESVWeaponKind::Melee;
+	double Damage = 0.0;
+	double RatePerS = 0.0;
+	double NoiseM = 0.0;
+	double RangeM = 0.0;
+	double Stamina = 0.0;
+	double BehindMultiplier = 1.0;
+	double StaggerS = 0.0;
+	int32 Magazine = 0;
+	double ReloadS = 0.0;
+	FName Ammo;
+	double SpreadDeg = 0.0;
+};
+
+struct SOLARVOIDCORE_API FSVWeaponData
+{
+	double MovingShotSpeedMps = 0.0;
+	double BehindAngleDeg = 0.0;
+	double RateTolerance = 0.0;
+	TArray<FSVWeaponDef> Weapons;
+
+	const FSVWeaponDef* Find(FName Id) const { return Weapons.FindByPredicate([Id](const FSVWeaponDef& W) { return W.Id == Id; }); }
+};
+
+enum class ESVItemKind : uint8
+{
+	Catalyst,
+	Weapon,
+	Ammo,
+	Food,
+	Drink,
+	Clothing,
+};
+
+struct SOLARVOIDCORE_API FSVItemDef
+{
+	FName Id;
+	FString Name;
+	ESVItemKind Kind = ESVItemKind::Clothing;
+	FName Tier;
+	double WeightKg = 0.0;
+	int32 Stack = 1;
+	FName Weapon;
+	double Restores = 0.0;
+};
+
+/** A placeholder object in the world: its gameplay size and look. */
+struct SOLARVOIDCORE_API FSVWorldObjectDef
+{
+	FVector SizeCm = FVector::ZeroVector;
+	FName VisualId;
+};
+
+struct SOLARVOIDCORE_API FSVItemData
+{
+	FName CatalystItem;
+	TArray<FSVItemDef> Items;
+	TMap<FName, FSVWorldObjectDef> WorldObjects;
+
+	const FSVItemDef* Find(FName Id) const { return Items.FindByPredicate([Id](const FSVItemDef& I) { return I.Id == Id; }); }
+	const FSVWorldObjectDef& WorldObject(FName Id) const;
+};
+
+enum class ESVAbilityScales : uint8
+{
+	Strength,
+	Duration,
+};
+
+struct SOLARVOIDCORE_API FSVAbilityDef
+{
+	FName Id;
+	FString Name;
+	double Stability = 0.0;
+	double CooldownS = 0.0;
+	double DurationS = 0.0;
+	double Amount = 0.0;
+	ESVAbilityScales Scales = ESVAbilityScales::Strength;
+};
+
+struct SOLARVOIDCORE_API FSVAbilityData
+{
+	TArray<FSVAbilityDef> Abilities;
+
+	const FSVAbilityDef* Find(FName Id) const { return Abilities.FindByPredicate([Id](const FSVAbilityDef& A) { return A.Id == Id; }); }
 };
 
 struct SOLARVOIDCORE_API FSVVisualDef
@@ -334,11 +503,14 @@ struct SOLARVOIDCORE_API FSVLootEntry
 {
 	FName Item;
 	double Weight = 0.0;
+	FSVIntRange Count = { 1, 1 };
 };
 
 struct SOLARVOIDCORE_API FSVLootTable
 {
 	FName Id;
+	/** How many entries one container rolls. */
+	FSVIntRange Rolls = { 1, 1 };
 	TArray<FSVLootEntry> Entries;
 };
 
@@ -356,8 +528,10 @@ public:
 	FSVRegionData Region;
 	TArray<FSVVisualDef> Visuals;
 	FSVLightingData Lighting;
-	/** Optional file; empty until loot_tables.json exists. */
 	TArray<FSVLootTable> LootTables;
+	FSVWeaponData Weapons;
+	FSVItemData Items;
+	FSVAbilityData Abilities;
 
 	/** Files that must exist (without the .json extension). */
 	static const TArray<FString>& RequiredFiles();
@@ -375,6 +549,7 @@ public:
 
 	const FSVVisualDef* FindVisual(FName Id) const;
 	const FSVEchoStageDef* FindEchoStage(int32 Stage) const;
+	const FSVLootTable* FindLootTable(FName Id) const;
 
 	/**
 	 * Process-wide data, loaded once from DefaultDataDirectory() on first use.

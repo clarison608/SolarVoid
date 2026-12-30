@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -54,8 +54,15 @@ public:
 	FZoneCoord ZoneAt(const FVector& WorldLocation) const { return Grid.WorldToZone(WorldLocation); }
 	ASVZoneActor* FindZoneActor(const FZoneCoord& Coord) const;
 
-	/** Server: a random ground point in a Fresh zone (GAME_SPEC 6.4); false if none is ready yet. */
-	bool FindSpawnPoint(FVector& OutLocation) const;
+	/**
+	 * Server: a random ground point in a Fresh zone (GAME_SPEC 6.4); false if none is ready yet.
+	 * Without bFreshOnly it falls back to any living zone that is not fading (used before M3 and by tests).
+	 */
+	bool FindSpawnPoint(FVector& OutLocation, bool bFreshOnly = false) const;
+	/** Server: the reachable dry ground point nearest LocalM (metres from the zone's south-west corner), searched outwards in rings. */
+	bool FindGroundNear(const FZoneCoord& Coord, const FVector2D& LocalM, FVector& OutLocation, bool bRequireWorld = true) const;
+	/** Actors with this tag (the Bank) keep player spawns this far away. */
+	static const FName BlocksSpawnTag;
 	/** Server: true while any zone still has its first generation running. */
 	bool IsWaitingForFirstBuild() const;
 
@@ -116,6 +123,7 @@ private:
 	void OnPostGC();
 
 	bool SpawnNearCentre(const ASVZoneActor& Actor, const FSVZoneLayout& Layout, FVector& OutLocation) const;
+	bool IsSpawnBlocked(const FVector& Location, double ClearanceCm) const;
 
 	FSVZoneGrid Grid = FSVZoneGrid(256.0);
 	FSVRegionLifecycle Lifecycle;

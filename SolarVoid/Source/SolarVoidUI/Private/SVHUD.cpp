@@ -7,12 +7,60 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "SVCharacter.h"
 #include "SVGameData.h"
 #include "SVHudText.h"
+#include "SVPlayerController.h"
+#include "SVPlayerState.h"
 #include "SVRegionInfo.h"
 #include "SVZoneActor.h"
 #include "SVZoneGrid.h"
 #include "SVZoneManagerSubsystem.h"
+
+namespace
+{
+	const FLinearColor Amber(1.0f, 0.85f, 0.6f);
+	const FLinearColor Alarm(1.0f, 0.3f, 0.2f);
+	constexpr float LineH = 22.0f;
+	constexpr double DeathReportShowS = 30.0;
+}
+
+FString ASVHUD::ItemName(FName Item) const
+{
+	const FSVItemDef* Def = FSVGameData::Get().Items.Find(Item);
+	return Def ? Def->Name : Item.ToString();
+}
+
+void ASVHUD::DrawBar(float X, float Y, float W, const FString& Label, double Value, double Max, const FLinearColor& Colour)
+{
+	const float H = 18.0f;
+	DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f), X, Y, W, H);
+	const float Fill = Max > 0.0 ? float(FMath::Clamp(Value / Max, 0.0, 1.0)) : 0.0f;
+	DrawRect(Colour, X + 1.0f, Y + 1.0f, (W - 2.0f) * Fill, H - 2.0f);
+	DrawText(Label, FLinearColor::White, X + 6.0f, Y + 1.0f, GEngine->GetSmallFont());
+}
+
+float ASVHUD::DrawPanel(const TArray<FString>& Lines, float X, float Y, const FLinearColor& Colour, bool bCentre)
+{
+	float MaxW = 0.0f;
+	for (const FString& Line : Lines)
+	{
+		float W = 0.0f;
+		float H = 0.0f;
+		GetTextSize(Line, W, H, GEngine->GetMediumFont());
+		MaxW = FMath::Max(MaxW, W);
+	}
+	const float Height = Lines.Num() * LineH + 16.0f;
+	const float Left = bCentre ? (Canvas->ClipX - MaxW) * 0.5f - 12.0f : X;
+	DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.7f), Left, Y, MaxW + 24.0f, Height);
+	float LineY = Y + 8.0f;
+	for (const FString& Line : Lines)
+	{
+		DrawText(Line, Colour, Left + 12.0f, LineY, GEngine->GetMediumFont());
+		LineY += LineH;
+	}
+	return Height;
+}
 
 void ASVHUD::DrawHUD()
 {
@@ -23,10 +71,11 @@ void ASVHUD::DrawHUD()
 	}
 
 	TArray<FString> Lines;
-	FString Alert;
+	TArray<FString> Alerts;
 	Lines.Add(FString::Printf(TEXT("SOLAR VOID  |  %s"), *SolarVoid::HudText::NetRole(GetNetMode())));
 
 	const AGameStateBase* GameState = GetWorld()->GetGameState();
+	const double ServerNow = GameState ? GameState->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
 	if (GameState)
 	{
 		Lines.Add(FString::Printf(TEXT("Players: %d"), GameState->PlayerArray.Num()));
@@ -36,8 +85,16 @@ void ASVHUD::DrawHUD()
 		Lines.Add(Region->IsDay() ? TEXT("Day") : TEXT("Night"));
 	}
 
+	const ASVPlayerState* PS = PlayerOwner ? PlayerOwner->GetPlayerState<ASVPlayerState>() : nullptr;
+	if (PS && !PS->CharacterName.IsEmpty() && !PS->bNoCharacter)
+	{
+		// Lives are always shown as remaining (GAME_SPEC 6.3).
+		Lines.Add(FString::Printf(TEXT("%s  -  %s  -  level %d"), *PS->CharacterName, *SolarVoid::HudText::LivesRemaining(PS->LivesRemaining), PS->Level));
+	}
+
 	double Saturation = 1.0;
 	const APawn* Pawn = PlayerOwner ? PlayerOwner->GetPawn() : nullptr;
+	const ASVCharacter* Body = Cast<ASVCharacter>(Pawn);
 	const bool bZoneWorld = USVZoneManagerSubsystem::IsZoneWorld(GetWorld());
 	if (Pawn && FSVGameData::IsGlobalValid())
 	{
@@ -74,14 +131,10 @@ void ASVHUD::DrawHUD()
 				Saturation = FMath::Min(Saturation, 1.0 - Drain);
 				if (K == 0)
 				{
-					Alert = SolarVoid::HudText::FadeCountdown(Left);
+					Alerts.Add(SolarVoid::HudText::FadeCountdown(Left));
 				}
 			}
 		}
-	}
-	else if (bZoneWorld)
-	{
-		Alert = TEXT("Waiting for a safe zone...");
 	}
 	if (!FSVGameData::IsGlobalValid())
 	{
@@ -92,19 +145,245 @@ void ASVHUD::DrawHUD()
 	float Y = 20.0f;
 	for (const FString& Line : Lines)
 	{
-		DrawText(Line, FLinearColor(1.0f, 0.85f, 0.6f), 20.0f, Y, GEngine->GetMediumFont());
-		Y += 22.0f;
+		DrawText(Line, Amber, 20.0f, Y, GEngine->GetMediumFont());
+		Y += LineH;
 	}
-	if (!Alert.IsEmpty())
+
+	const ASVPlayerController* PC = Cast<ASVPlayerController>(PlayerOwner);
+	if (Body && FSVGameData::IsGlobalValid() && !Body->IsDead())
+	{
+		DrawCharacter(*Body, PC, ServerNow, Alerts);
+	}
+	else if (PS)
+	{
+		// Dead or waiting: the death report and what happens next (GAME_SPEC 6.4, 15).
+		TArray<FString> Report;
+		if (PS->LastDeath.bValid && ServerNow - PS->LastDeathAt < DeathReportShowS || (Body && Body->IsDead()))
+		{
+			Report = SolarVoid::HudText::DeathReport(PS->LastDeath);
+		}
+		if (PS->bNoCharacter)
+		{
+			Report.Add(TEXT("No living character on this account. An admin can grant one (sv.Admin.GrantCharacter)."));
+		}
+		else if (PS->RespawnWaitSeconds >= 0.0f)
+		{
+			Report.Add(SolarVoid::HudText::RespawnWait(PS->RespawnWaitSeconds));
+		}
+		else if (!Pawn || (Body && Body->IsDead()))
+		{
+			Report.Add(TEXT("Press Space or E to respawn in a Fresh zone."));
+		}
+		if (!Report.IsEmpty())
+		{
+			DrawPanel(Report, 0.0f, Canvas->ClipY * 0.3f, Report.Num() > 0 && PS->LastDeath.bFinal ? Alarm : Amber, true);
+		}
+		else if (bZoneWorld && !Pawn)
+		{
+			Alerts.Add(TEXT("Waiting for a safe zone..."));
+		}
+	}
+
+	if (PC)
+	{
+		const FString Logout = PC->GetLogoutWarning();
+		if (!Logout.IsEmpty())
+		{
+			DrawPanel({ Logout }, 0.0f, Canvas->ClipY * 0.12f, Alarm, true);
+		}
+	}
+
+	float AlertY = Canvas->ClipY * 0.2f;
+	for (const FString& Alert : Alerts)
 	{
 		float W = 0.0f;
 		float H = 0.0f;
 		GetTextSize(Alert, W, H, GEngine->GetLargeFont());
-		DrawText(Alert, FLinearColor(1.0f, 0.3f, 0.2f), (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.2f, GEngine->GetLargeFont());
+		DrawText(Alert, Alarm, (Canvas->ClipX - W) * 0.5f, AlertY, GEngine->GetLargeFont());
+		AlertY += H + 6.0f;
 	}
 
 	// Centre dot, so first-person aim is readable.
 	DrawRect(FLinearColor::White, Canvas->ClipX * 0.5f - 2.0f, Canvas->ClipY * 0.5f - 2.0f, 4.0f, 4.0f);
+}
+
+void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* PC, double ServerNow, TArray<FString>& OutAlerts)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const FSVNetVitals& V = Body.GetVitals();
+	using namespace SolarVoid::HudText;
+
+	// Survival stats, bottom left (GAME_SPEC 6.1).
+	const float BarW = 260.0f;
+	float Y = Canvas->ClipY - 190.0f;
+	DrawBar(20.0f, Y, BarW, Vital(TEXT("Health"), V.Health, V.MaxHealth), V.Health, V.MaxHealth, FLinearColor(0.75f, 0.12f, 0.1f)); Y += 22.0f;
+	DrawBar(20.0f, Y, BarW, Vital(TEXT("Stamina"), V.Stamina, V.MaxStamina), V.Stamina, V.MaxStamina, FLinearColor(0.2f, 0.6f, 0.2f)); Y += 22.0f;
+	DrawBar(20.0f, Y, BarW, Vital(TEXT("Stability"), V.Stability, Data.Player.Survival.StabilityMax), V.Stability, Data.Player.Survival.StabilityMax, FLinearColor(0.55f, 0.3f, 0.8f)); Y += 22.0f;
+	DrawBar(20.0f, Y, BarW, Vital(TEXT("Hunger"), V.Hunger, Data.Player.Survival.HungerMax), V.Hunger, Data.Player.Survival.HungerMax, FLinearColor(0.7f, 0.5f, 0.15f)); Y += 22.0f;
+	DrawBar(20.0f, Y, BarW, Vital(TEXT("Thirst"), V.Thirst, Data.Player.Survival.ThirstMax), V.Thirst, Data.Player.Survival.ThirstMax, FLinearColor(0.2f, 0.45f, 0.8f)); Y += 24.0f;
+
+	int32 Catalyst = 0;
+	for (const FSVNetItem& Stack : Body.GetInventory())
+	{
+		Catalyst += Stack.Item == Data.Items.CatalystItem ? Stack.Count : 0;
+	}
+	DrawText(FString::Printf(TEXT("Catalyst %d   Carry %.1f / %.0f kg"), Catalyst, V.CarriedKg, V.CarryKg), Amber, 20.0f, Y, GEngine->GetMediumFont());
+	Y += LineH;
+	// Noise indicator (GAME_SPEC 5.4): how far Echoes can hear you right now.
+	const double Noise = Body.GetNoiseRadiusM();
+	DrawText(Noise > 0.0 ? FString::Printf(TEXT("Noise %.0f m"), Noise) : FString(TEXT("Noise: silent")), Noise > 20.0 ? Alarm : Amber, 20.0f, Y, GEngine->GetMediumFont());
+
+	if (V.MaxHealth > 0.0f && V.Stability < Data.Player.Survival.TremorBelow)
+	{
+		OutAlerts.Add(V.Stability <= 0.0f ? TEXT("STABILITY GONE - losing Health. Use Catalyst (4).")
+			: V.Stability < Data.Player.Survival.HalfHealthBelow ? TEXT("Stability critical: maximum Health halved, hands shaking")
+			: TEXT("Low Stability: hands shaking"));
+	}
+
+	// Weapon and abilities, bottom right.
+	TArray<FString> Right;
+	const FName Equipped = Body.GetEquipped();
+	if (Equipped.IsNone())
+	{
+		Right.Add(TEXT("Bare hands  (1-3 to equip)"));
+	}
+	else
+	{
+		const FSVItemDef* Item = Data.Items.Find(Equipped);
+		const FSVWeaponDef* Weapon = Item ? Data.Weapons.Find(Item->Weapon) : nullptr;
+		FString Line = ItemName(Equipped);
+		if (Weapon && Weapon->Kind == ESVWeaponKind::Firearm)
+		{
+			int32 Loaded = 0;
+			int32 Spare = 0;
+			for (const FSVNetItem& Stack : Body.GetInventory())
+			{
+				Loaded = Stack.Item == Equipped ? Stack.Loaded : Loaded;
+				Spare += Stack.Item == Weapon->Ammo ? Stack.Count : 0;
+			}
+			Line += FString::Printf(TEXT("  %d / %d"), Loaded, Spare);
+			if (Body.GetReloadUntil() > ServerNow)
+			{
+				Line += TEXT("  reloading...");
+			}
+		}
+		Right.Add(Line);
+	}
+	const TCHAR* AbilityKeys[] = { TEXT("Q"), TEXT("F"), TEXT("G") };
+	const TArray<FSVNetAbility>& Abilities = Body.GetAbilities();
+	for (int32 I = 0; I < Abilities.Num(); ++I)
+	{
+		const FSVNetAbility& A = Abilities[I];
+		const FSVAbilityDef* Def = Data.Abilities.Find(A.Id);
+		FString State = ServerNow < A.ActiveUntil ? FString::Printf(TEXT("active %s"), *Duration(A.ActiveUntil - ServerNow))
+			: ServerNow < A.ReadyAt ? Duration(A.ReadyAt - ServerNow) : FString(TEXT("ready"));
+		Right.Add(FString::Printf(TEXT("[%s] %s %d  (%s, %.0f Stability)"), I < 3 ? AbilityKeys[I] : TEXT("-"), Def ? *Def->Name : *A.Id.ToString(), A.Rank, *State, Def ? Def->Stability : 0.0));
+	}
+	if (!Body.GetAbilityChoices().IsEmpty())
+	{
+		Right.Add(TEXT("New ability slot! Tab to choose"));
+	}
+	float RW = 0.0f;
+	for (const FString& Line : Right)
+	{
+		float W = 0.0f;
+		float H = 0.0f;
+		GetTextSize(Line, W, H, GEngine->GetMediumFont());
+		RW = FMath::Max(RW, W);
+	}
+	DrawPanel(Right, Canvas->ClipX - RW - 44.0f, Canvas->ClipY - Right.Num() * LineH - 36.0f, Amber);
+
+	// Timesense: the zone's exact time left, only while the ability lasts.
+	double ZoneLeft = 0.0;
+	FString ZoneName;
+	if (Body.GetTimesense(ZoneLeft, ZoneName))
+	{
+		OutAlerts.Add(ZoneLeft < 0.0 ? ZoneName : FString::Printf(TEXT("%s collapses in %s"), *ZoneName, *Duration(ZoneLeft)));
+	}
+
+	// Interaction prompt and hit feedback near the crosshair.
+	const FString Focus = Body.GetFocusText();
+	if (!Focus.IsEmpty())
+	{
+		float W = 0.0f;
+		float H = 0.0f;
+		GetTextSize(Focus, W, H, GEngine->GetMediumFont());
+		DrawText(Focus, FLinearColor::White, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.5f + 24.0f, GEngine->GetMediumFont());
+	}
+	float HitAt = 0.0f;
+	const FString& Hit = Body.GetHitText(HitAt);
+	if (!Hit.IsEmpty() && ServerNow - HitAt < 1.5)
+	{
+		float W = 0.0f;
+		float H = 0.0f;
+		GetTextSize(Hit, W, H, GEngine->GetMediumFont());
+		DrawText(Hit, Hit == TEXT("Kill") || Hit == TEXT("Weak point") ? Alarm : FLinearColor::White, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.5f - 40.0f, GEngine->GetMediumFont());
+	}
+
+	// Bank screen (GAME_SPEC 9.4).
+	if (Body.IsBankOpen())
+	{
+		TArray<FString> Panel = { TEXT("BANK"), TEXT("1 deposit everything   2 withdraw everything   3 deposit Catalyst   4 withdraw Catalyst   E close"), TEXT("") };
+		Panel.Add(TEXT("Carried:"));
+		for (const FSVNetItem& Stack : Body.GetInventory())
+		{
+			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));
+		}
+		Panel.Add(TEXT("In the bank:"));
+		for (const FSVNetItem& Stack : Body.GetBank())
+		{
+			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));
+		}
+		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.18f, Amber, true);
+		return;
+	}
+
+	// Character sheet (Tab): attributes and their progress, level, abilities (GAME_SPEC 7).
+	if (PC && PC->IsSheetOpen())
+	{
+		TArray<FString> Panel;
+		const TArray<int32>& Values = Body.GetAttributeValues();
+		const TArray<float>& Progress = Body.GetAttributeProgress();
+		int32 Sum = 0;
+		for (const int32 Value : Values)
+		{
+			Sum += Value;
+		}
+		Panel.Add(FString::Printf(TEXT("CHARACTER  -  level %d (attribute total %d / %d)"), Sum / FMath::Max(1, Data.Progression.LevelDivisor), Sum, Data.Progression.LevelDivisor));
+		for (int32 I = 0; I < Data.Progression.Attributes.Num() && I < Values.Num(); ++I)
+		{
+			Panel.Add(FString::Printf(TEXT("   %-12s %3d   progress %.2f"), *Data.Progression.Attributes[I].ToString(), Values[I], Progress.IsValidIndex(I) ? Progress[I] : 0.0f));
+		}
+		Panel.Add(TEXT(""));
+		const TArray<FName>& Choices = Body.GetAbilityChoices();
+		if (!Choices.IsEmpty())
+		{
+			Panel.Add(TEXT("Choose an ability for your new slot:"));
+			for (int32 I = 0; I < Choices.Num(); ++I)
+			{
+				const FSVAbilityDef* Def = Data.Abilities.Find(Choices[I]);
+				Panel.Add(FString::Printf(TEXT("   %d  %s"), I + 1, Def ? *Def->Name : *Choices[I].ToString()));
+			}
+		}
+		else if (!Abilities.IsEmpty())
+		{
+			Panel.Add(TEXT("1-3: raise an ability's rank with Catalyst"));
+			for (int32 I = 0; I < Abilities.Num(); ++I)
+			{
+				const int32 Cost = SolarVoid::PlayerRules::RankUpCost(Data, Abilities[I].Rank);
+				const FSVAbilityDef* Def = Data.Abilities.Find(Abilities[I].Id);
+				Panel.Add(FString::Printf(TEXT("   %d  %s rank %d  -  %s"), I + 1, Def ? *Def->Name : *Abilities[I].Id.ToString(), Abilities[I].Rank,
+					Cost < 0 ? TEXT("top rank") : *FString::Printf(TEXT("next rank %d Catalyst"), Cost)));
+			}
+		}
+		else
+		{
+			Panel.Add(FString::Printf(TEXT("First ability slot at level %d"), Data.Progression.AbilitySlotLevels.IsEmpty() ? 0 : Data.Progression.AbilitySlotLevels[0]));
+		}
+		Panel.Add(TEXT(""));
+		Panel.Add(TEXT("Keys: 1-3 weapons, 4 Catalyst, 5 eat, 6 drink, 7 holster, R reload, E use, Shift sprint, Ctrl crouch"));
+		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.15f, Amber, true);
+	}
 }
 
 void ASVHUD::ApplySaturation(double Saturation)

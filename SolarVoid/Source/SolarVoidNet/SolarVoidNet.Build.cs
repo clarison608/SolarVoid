@@ -11,5 +11,7 @@ public class SolarVoidNet : ModuleRules
 			"Core", "CoreUObject", "Engine",
 			"SolarVoidCore", "SolarVoidWorld", "SolarVoidCreatures", "SolarVoidPlayer", "SolarVoidBuild"
 		});
+
+		PrivateDependencyModuleNames.AddRange(new string[] { "Json" });
 	}
 }

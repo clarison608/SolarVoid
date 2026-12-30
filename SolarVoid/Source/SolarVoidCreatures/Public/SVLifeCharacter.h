@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "SVCombat.h"
 #include "SVLifeCharacter.generated.h"
 
 class UStaticMeshComponent;
@@ -36,7 +37,7 @@ struct SOLARVOIDCREATURES_API FSVLifeLook
  * so promoting and demoting never changes who it is. Sizes and looks come from data (echoes.json, visuals.json).
  */
 UCLASS()
-class SOLARVOIDCREATURES_API ASVLifeCharacter : public ACharacter
+class SOLARVOIDCREATURES_API ASVLifeCharacter : public ACharacter, public ISVHittable
 {
 	GENERATED_BODY()
 
@@ -55,6 +56,12 @@ public:
 	FVector GetFeet() const;
 	/** Capsule size for a record, from data. */
 	static void BodySize(uint8 Kind, uint8 Stage, double& OutRadiusCm, double& OutHalfHeightCm);
+
+	// ISVHittable (server): players' hits go to the record through USVLifeSubsystem.
+	virtual void SVApplyHit(const FSVHit& Hit) override;
+	virtual bool SVIsHunting(const UObject* Attacker) const override;
+	virtual double SVWeakPointZ() const override;
+	virtual bool SVIsAlive() const override;
 
 	/** Debug: show kind, id and Mind above each one (sv.Life.Labels). */
 	static bool AreLabelsEnabled();

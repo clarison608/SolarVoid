@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -12,6 +12,12 @@
  * -SVNetCheckZones=25 also requires that many zones rebuilt on this client with the server's layout hash (also at the end).
  * -SVNetCheckCollapseAt=10 asks the server (admin command) to collapse this player's zone after 10 s, through a full Fade.
  * -SVNetCheckExpectRespawn requires that this player is killed by a collapse and respawned with a new character.
+ * M3:
+ * -SVNetCheckLoop plays the core loop through real requests: knife, rifle and running heavy-melee kills on Echoes (each must raise
+ *  the right attributes), picks up the Catalyst they drop, banks it in the Anchor, then checks 0 remaining is still playable,
+ *  that dying at 0 leaves only the memorial, and that a granted character shows 99 remaining.
+ * -SVNetCheckLogoutReset logs out in zone (3, 2) after arranging its collapse; -SVNetCheckExpectLoginDeath (same account, later)
+ *  requires the next login to be a collapse death (GAME_SPEC 3.4).
  */
 UCLASS()
 class SOLARVOIDNET_API USVNetCheckSubsystem : public UTickableWorldSubsystem
@@ -26,6 +32,35 @@ public:
 
 private:
 	void Finish(bool bPassed, const FString& Reason);
+	void TickLoop(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	void TickLogoutReset(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	void TickExpectLoginDeath(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	void LoopStep(int32 NewStep, const FString& Note);
+	/** Melee or shoot the target Echo; returns true once it is dead. */
+	bool FightEcho(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime, int32 Style);
+	bool PickUpNear(class APlayerController* PC, class ASVCharacter* Body, const FVector& Where, float DeltaTime);
+
+	bool bLoop = false;
+	bool bLogoutReset = false;
+	bool bExpectLoginDeath = false;
+	int32 Step = 0;
+	double StepSeconds = 0.0;
+	double ActionCooldown = 0.0;
+	double NextRespawnAsk = 0.0;
+	TWeakObjectPtr<AActor> Target;
+	FVector LastTargetAt = FVector::ZeroVector;
+	TArray<float> ProgressBefore;
+	TArray<FString> LoopNotes;
+	int32 TurnRequests = 0;
+	double NearTargetSeconds = 0.0;
+	double StrafeSign = 1.0;
+	int32 CatalystBefore = 0;
+	/** Seconds since the kill was seen (replicated progress arrives a little later); negative before. */
+	double SettleSeconds = -1.0;
+	/** Seconds until the loop may top up Health again during a fight. */
+	double HealCooldown = 0.0;
+	int32 CatalystCarried = 0;
+	FVector StepStart = FVector::ZeroVector;
 	void CountZones();
 	void WatchLife();
 

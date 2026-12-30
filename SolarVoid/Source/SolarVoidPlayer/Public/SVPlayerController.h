@@ -4,13 +4,22 @@
 #include "GameFramework/PlayerController.h"
 #include "SVPlayerController.generated.h"
 
+class ASVCharacter;
 class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
 
 /**
  * Player controller. Builds its Enhanced Input actions and key mappings in code, so no input assets are needed.
- * Keys: WASD move, mouse look, Space jump. (Remappable controls come later, GAME_SPEC 13.)
+ * (Remappable controls come later, GAME_SPEC 13.)
+ *
+ * Keys: WASD move, mouse look, Space jump, Shift sprint (hold), Ctrl crouch (hold), left mouse attack, R reload, E use,
+ * Q/F/G abilities 1-3, Tab character sheet.
+ * Number keys depend on what is open:
+ *   normal: 1-3 equip knife / heavy melee / rifle (data order), 4 use Catalyst, 5 eat, 6 drink, 7 put the weapon away;
+ *   sheet:  1-3 pick an offered ability, or raise the rank of ability 1-3 when nothing is offered;
+ *   bank:   1 deposit everything, 2 withdraw everything, 3 deposit all Catalyst, 4 withdraw all Catalyst.
+ * When dead: Space or E asks to respawn.
  */
 UCLASS()
 class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController
@@ -24,6 +33,26 @@ public:
 	UFUNCTION(Exec)
 	void SVAdmin(const FString& Command);
 
+	/** Console: logs out. The first call warns that the body stays in the world; a second call within 10 s confirms. */
+	UFUNCTION(Exec)
+	void SVLogout();
+
+	/** Console (and Space/E when dead): ask to respawn in a Fresh zone. */
+	UFUNCTION(Exec)
+	void SVRespawn() { ServerRequestRespawn(); }
+
+	bool IsSheetOpen() const { return bSheetOpen; }
+	/** Non-empty while the logout warning is showing. */
+	FString GetLogoutWarning() const;
+
+	/** Server: set by the game mode; called when the dead player asks to respawn. */
+	TFunction<void(ASVPlayerController& Controller)> OnRespawnRequested;
+	/** Server: set by the game mode; the player is leaving and the engine would destroy the body. Return true if handled. */
+	TFunction<bool(ASVPlayerController& Controller)> OnPawnLeavingGame;
+	virtual void PawnLeavingGame() override;
+	/** Server: the caller of the admin command being run, so sv.Admin.* commands can resolve "me". */
+	static TWeakObjectPtr<ASVPlayerController> CurrentAdmin;
+
 protected:
 	UFUNCTION(Server, Reliable)
 	void ServerAdmin(const FString& Command);
@@ -31,25 +60,39 @@ protected:
 	UFUNCTION(Client, Reliable)
 	void ClientAdminReply(const FString& Reply);
 
+	UFUNCTION(Server, Reliable)
+	void ServerRequestRespawn();
+
 	virtual void BeginPlay() override;
 	virtual void SetupInputComponent() override;
 
 private:
 	void CreateInputObjects();
+	UInputAction* NewAction(const TCHAR* Name, bool bAxis2D);
+	ASVCharacter* GetSVCharacter() const;
 	void Move(const FInputActionValue& Value);
 	void Look(const FInputActionValue& Value);
 	void JumpStarted(const FInputActionValue& Value);
 	void JumpCompleted(const FInputActionValue& Value);
+	void Fire();
+	void Interact();
+	void NumberKey(int32 Number);
+	void UseFirstOfKind(uint8 Kind);
 
-	UPROPERTY(Transient)
-	TObjectPtr<UInputMappingContext> MappingContext;
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> MappingContext;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> SprintAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> CrouchAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> FireAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ReloadAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> InteractAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> SheetAction;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInputAction>> AbilityActions;
+	UPROPERTY(Transient) TArray<TObjectPtr<UInputAction>> NumberActions;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> MoveAction;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> LookAction;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> JumpAction;
+	bool bSheetOpen = false;
+	double LastFireAt = -1000.0;
+	double LogoutConfirmUntil = 0.0;
 };
