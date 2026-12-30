@@ -40,4 +40,15 @@ Zones are generated at runtime, so these are surface looks and modular pieces, n
 | `prop_remains` | Grey Zone remains | Bleached tilted boxes; players walk through them | 1-4 m | None | Ghostly outlines of what was there. |
 | `marker_loot` / `marker_person` / `marker_animal` | Debug markers | Not shown yet (server-only data) | - | - | Loot containers and spawns arrive with M2/M3. |
 
+## Milestone 4: Full multiplayer
+
+| Id | Object | Placeholder now | Gameplay size | Animations needed | Purpose / notes |
+|---|---|---|---|---|---|
+| `hud_pvp_on` | "PvP ON" alert | Pulsing red text banner, top centre, 6 s | Screen | Pulse | Must be unmissable without relying on colour: text plus pulse (GAME_SPEC 13). Needs a sound too. |
+| `sfx_pvp_on` | PvP-on sound | None (no audio assets yet) | - | - | Plays with the banner. |
+| `hud_flags` | PvP flags list | Text panel, top right, time left per player | Screen | None | |
+| `hud_group` | Group panel and invites | Text list, left middle | Screen | None | Leader first. |
+| `marker_group` | Group marker in the world | Projected text "[M] name 123 m" | Screen-space | Gentle bob | Needs an icon visible at distance, distinct per group member. |
+| `nametag_tier` | Name tag with alignment tier | Text "Name [Trusted/Neutral/Hostile]" above the head | - | None | Tier needs an icon as well as the word. |
+
 Light: `/Game/Maps/L_World` has a movable directional light that the day/night clock turns (`visuals.json` `lighting`). The Ringed Sun sky (GAME_SPEC 13) is still to come. Test map `/Game/Maps/L_Dev` uses engine basic shapes and a default sky.

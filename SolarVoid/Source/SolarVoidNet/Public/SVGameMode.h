@@ -4,6 +4,9 @@
 #include "GameFramework/GameModeBase.h"
 #include "SVAccountStore.h"
 #include "SVCharacterRecord.h"
+#include "SVGroups.h"
+#include "SVPlayerTypes.h"
+#include "SVPvpRules.h"
 #include "SVZoneCoord.h"
 #include "SVGameMode.generated.h"
 
@@ -11,6 +14,7 @@ class ASVCharacter;
 class ASVPlayerController;
 class ASVPlayerState;
 struct FSVEchoKill;
+struct FSVPersonKill;
 struct FSVPlayerServices;
 
 /** Running numbers for tests and logs. */
@@ -27,6 +31,15 @@ struct SOLARVOIDNET_API FSVPlayerStats
 	int32 FinalDeaths = 0;
 	int32 EchoKills = 0;
 	int32 CatalystDropped = 0;
+	// M4
+	int32 PvpHitsDamage = 0;
+	int32 PvpHitsFlagged = 0;
+	int32 PvpCombatsStarted = 0;
+	int32 PvpHitsIgnored = 0;
+	int32 PlayerKills = 0;
+	int32 CitizenKills = 0;
+	int32 GroupsFormed = 0;
+	int32 MarkersPlaced = 0;
 };
 
 /**
@@ -73,6 +86,16 @@ public:
 	FString AdminInfo(const FString& Target);
 	FString AdminResetZoneOf(const FString& Target);
 	FString AdminList() const;
+	FString AdminSetAlignment(const FString& Target, double Value);
+	FString PvpInfo() const;
+	FString GroupInfo() const;
+	/** Saves everything (characters, social, loot, zones, life), then logs one "SVSnap: <tag> ..." line per zone, character,
+	 *  flag and group: what a restart must bring back (RunRestartTest.ps1). */
+	FString AdminSnapshot(const FString& Tag);
+	/** Snapshot, then a clean exit after Seconds (the stop half of a clean restart). */
+	FString AdminShutdown(double Seconds);
+	/** Saves PvP flags, first-shot records and groups (GAME_SPEC 10.1: flags last through restarts). */
+	void SaveSocial() const;
 
 private:
 	struct FSession
@@ -102,7 +125,24 @@ private:
 	/** Copies where the body is into its record. */
 	void StorePlacement(FSVCharacterRecord& Record, const ASVCharacter& Body) const;
 	void UpdatePlayerState(APlayerController* Controller);
-	void HandleBodyDied(ASVCharacter& Body, const FString& Cause);
+	void HandleBodyDied(ASVCharacter& Body, const FString& Cause, const FString& KillerKey);
+	// M4: PvP, alignment and groups (SVGameModeSocial.cpp).
+	bool HandlePlayerHit(ASVCharacter& Attacker, ASVCharacter& Victim, bool bDirectHit);
+	void HandleGroupRequest(ASVCharacter& Body, ESVGroupOp Op, const FString& Arg, ASVCharacter* Target);
+	void HandleMarker(ASVCharacter& Body, const FVector& Location);
+	void HandlePersonKilled(const FSVPersonKill& Kill);
+	/** Alignment for a player kill, and ends every flag of the dead player. Called for every death. */
+	void HandlePvpDeath(const FString& VictimKey, double VictimAlignment, const FString& KillerKey);
+	void TickSocial(double DeltaSeconds);
+	void PushSocial();
+	void LoadSocial();
+	FString SocialSavePath() const;
+	bool IsInAnchor(const FVector& Location) const;
+	bool IsOnline(const FString& Key) const;
+	FString NameOf(const FString& Key) const;
+	/** An online character by name (case ignored), or empty. */
+	FString KeyByName(const FString& Name) const;
+	void Notify(const FString& Key, const FString& Text, bool bAlert, bool bUrgent = false);
 	void HandleRespawnRequest(ASVPlayerController& Controller);
 	/** The player is leaving: save the character and leave the body asleep (or remove it). True when handled. */
 	bool HandleLeavingGame(APlayerController* PC);
@@ -133,4 +173,7 @@ private:
 	double NextSaveAt = 0.0;
 	int32 CollapseDeaths = 0;
 	FSVPlayerStats Stats;
+	FSVPvpState Pvp;
+	FSVGroupState Groups;
+	double LastSocialTick = 0.0;
 };

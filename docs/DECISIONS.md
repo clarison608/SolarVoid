@@ -3,6 +3,37 @@
 Choices made while building Solar Void that `GAME_SPEC.md` leaves open, with the reason for each.
 Newest milestone first. "Owner" means the project owner decided it.
 
+## Milestone 4: Full multiplayer (2026-12-30)
+
+### Owner rulings
+- **No playtest gate** before M4, and the **editor binary stays the dedicated server** (`UnrealEditor-Cmd -server`).
+- **Alignment** (owner, replacing the plain "cheater client" item of the plan): every character has an alignment from -1000 to +1000 (`Data/alignment.json`), starting at 0 and gone with the character at final death.
+  - Killing Echoes gives a little good alignment by stage: +1/+2/+4/+8/+15/+30, split by damage share like kill credit.
+  - Killing a citizen (a person who has not turned yet) costs 50. People can now be hurt and killed (they flee when hurt); animals still cannot.
+  - Killing a player costs 100 if the killer shot first in that pair, 0 in self-defence. Only the killing blow counts. "Who shot first" is remembered 10 minutes (scaled) after the last hit between them, never forgotten while a flag or fight between them is still on (found by the net test: scaled to 8 s in development, the memory ran out mid-fight and the defender was charged with murder), and forgotten at either death. In an Anchor, the no-damage hit that flags counts as the first shot.
+  - **Hostile victims are free** (owner): killing a player at or below -250 never costs alignment.
+  - **Track and show only** (owner): the number is on the character sheet and a Trusted / Neutral / Hostile tag on the name. No other effect yet.
+  - Player kills give no attributes.
+
+### Assumptions (approved with the plan)
+- A re-attack restarts the flag at the full hour. The flag timer pauses while either player is offline.
+- If the hour ends during a fight, PvP stays on until 60 s (scaled) pass without damage between them.
+- A hit is "in an Anchor" if either player stands in one. Friendly fire (group members) is on outside Anchors.
+- The flag lasts `pvp_flag_seconds` / `time_scale` (50 s in development), like every other duration.
+- Plots will not be damageable by other players in Anchors (M5; recorded only).
+- A group marker lasts 10 minutes of real time; a new one replaces your old one. Markers are not saved.
+
+### How it is built
+- **Rules in Core, tested:** `SVPvpRules.h` (flags, fights, first shots, alignment per kill), `SVGroups.h` (groups of up to 6, invites, markers), `SVSaveFile.h` (atomic saves).
+- **Atomic, versioned saves:** every save (accounts, zones, life, loot, social) is written to a temporary file and then moved over the old one, so a killed server always leaves the previous complete save. A file that does not parse is moved aside (`.bad-<time>`) and the server starts that part fresh. Account saves are version 2; version 1 files load with the start alignment.
+- **Social save:** flags, first shots and groups go to `<zone save>_social.json`, every `save_interval_seconds` (30 s) with the characters.
+- **Server validation:** every refused request is logged `SVRequestRefused: <key> <reason>` through one helper and changes nothing. New checks: no weapon, attack direction, unknown or uncarried items, unusable items, ability slots and choices, objects that are not boxes/bodies/banks, bank op and item, replayed transfer ids. A spoofed aim or marker origin is logged and replaced by the eyes.
+- **Speed hacks:** the engine's movement time-discrepancy detection and resolution are on (`Config/DefaultGame.ini`, 5% drift allowance). `USVMovementComponent` logs `SVMoveRefused` when a client's clock runs ahead; the extra time is paid back. Position errors are corrected by the engine's normal server move checks.
+- **Name tags** show the character name and alignment tier, refreshed on clients each second.
+- **Citizens and Echoes keep no speed from what they stood on.** Characters refuse to be stood on and push anything that lands on them off. A life character pushed off a sprinting player used to keep the player's speed, so it could hop along at 6.5 m/s. The first 2-hour soak caught this: one citizen ran at 6–7 m/s for 3 s against an allowed 3.5. Life characters now have `bImpartBaseVelocityX/Y/Z` off, and the speed audit's warning names the movement mode, what the actor stood on and the nearest player.
+- **Admin stat changes refuse a dead character** ("respawn first"). In the first 2-hour soak a bot's heal landed 2 s after its death and showed 100 Health on a corpse. The soak bots also now press Space when dead; before, they waited for a collapse. The soak report fails if any bot stays dead longer than 60 s.
+- **Test-only admin commands:** `sv.Admin.Snapshot [tag]` saves everything and logs the saved state as `SVSnap:` lines; `sv.Admin.Shutdown [s]` does that and exits cleanly.
+
 ## Milestone 3: Survival and progression (2026-12-30)
 
 ### Owner rulings

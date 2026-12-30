@@ -22,7 +22,6 @@
 
 namespace
 {
-	constexpr double SaveEveryS = 30.0;
 	const FName PlayerBody(TEXT("player_body"));
 	const FName CatalystDrop(TEXT("catalyst_drop"));
 
@@ -146,10 +145,13 @@ void ASVGameMode::BeginPlay()
 	if (USVLifeSubsystem* Life = GetWorld()->GetSubsystem<USVLifeSubsystem>())
 	{
 		Life->OnEchoKilled.AddUObject(this, &ASVGameMode::HandleEchoKilled);
+		Life->OnPersonKilled.AddUObject(this, &ASVGameMode::HandlePersonKilled);
 	}
+	LoadSocial();
+	LastSocialTick = GetWorld()->GetTimeSeconds();
 	GetWorldTimerManager().SetTimer(RetryTimer, this, &ASVGameMode::RetryWaitingPlayers, 0.5f, true);
 	GetWorldTimerManager().SetTimer(HousekeepingTimer, this, &ASVGameMode::Housekeeping, 1.0f, true);
-	NextSaveAt = GetWorld()->GetTimeSeconds() + SaveEveryS;
+	NextSaveAt = GetWorld()->GetTimeSeconds() + FSVGameData::Get().Server.SaveIntervalSeconds;
 }
 
 void ASVGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -199,11 +201,30 @@ void ASVGameMode::BuildServices()
 			Noise->ReportNoise(Location, float(RadiusCm), Source, TEXT("player_action"));
 		}
 	};
-	Services->OnDied = [WeakThis](ASVCharacter& Body, const FString& Cause)
+	Services->OnDied = [WeakThis](ASVCharacter& Body, const FString& Cause, const FString& KillerKey)
 	{
 		if (ASVGameMode* Self = WeakThis.Get())
 		{
-			Self->HandleBodyDied(Body, Cause);
+			Self->HandleBodyDied(Body, Cause, KillerKey);
+		}
+	};
+	Services->ResolvePlayerHit = [WeakThis](ASVCharacter& Attacker, ASVCharacter& Victim, bool bDirectHit) -> bool
+	{
+		ASVGameMode* Self = WeakThis.Get();
+		return Self && Self->HandlePlayerHit(Attacker, Victim, bDirectHit);
+	};
+	Services->GroupRequest = [WeakThis](ASVCharacter& Body, ESVGroupOp Op, const FString& Arg, ASVCharacter* Target)
+	{
+		if (ASVGameMode* Self = WeakThis.Get())
+		{
+			Self->HandleGroupRequest(Body, Op, Arg, Target);
+		}
+	};
+	Services->PlaceMarker = [WeakThis](ASVCharacter& Body, const FVector& Location)
+	{
+		if (ASVGameMode* Self = WeakThis.Get())
+		{
+			Self->HandleMarker(Body, Location);
 		}
 	};
 }
@@ -341,6 +362,7 @@ void ASVGameMode::SaveAll()
 	{
 		Store.Save(Pair.Value);
 	}
+	SaveSocial();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -731,21 +753,27 @@ void ASVGameMode::Housekeeping()
 			PS->RespawnWaitSeconds = WaitingForZone.Contains(PC) ? float(Wait) : -1.0f;
 		}
 	}
+	TickSocial(Now - LastSocialTick);
+	LastSocialTick = Now;
+	PushSocial();
 	if (Now >= NextSaveAt)
 	{
-		NextSaveAt = Now + SaveEveryS;
+		NextSaveAt = Now + FSVGameData::Get().Server.SaveIntervalSeconds;
 		SaveAll();
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVAutosave: characters, accounts and social state saved (every %.0f s)"), FSVGameData::Get().Server.SaveIntervalSeconds);
 	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Deaths and respawns
 
-void ASVGameMode::HandleBodyDied(ASVCharacter& Body, const FString& Cause)
+void ASVGameMode::HandleBodyDied(ASVCharacter& Body, const FString& Cause, const FString& KillerKey)
 {
 	const bool bCollapse = bCollapseDeathPending;
 	bCollapseDeathPending = false;
 	const FString Key = Body.GetPlayerKey();
+	// GAME_SPEC 10.1: every flag ends on either death; a player kill changes the killer's alignment (owner ruling).
+	HandlePvpDeath(Key, Body.GetServerAlignment(), KillerKey);
 	FSVAccount* Account = nullptr;
 	FSVCharacterRecord* Record = FindRecord(Key, &Account);
 	if (!Record)
@@ -913,6 +941,22 @@ void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
 		if (ASVCharacter* Body = FindBody(Pair.Key))
 		{
 			Body->ServerAddKillProgress(Pair.Value, Kill.Stage);
+		}
+	}
+	// Alignment (owner ruling, M4): a little for every Echo, more for stronger stages, split like kill credit.
+	double Total = 0.0;
+	for (const FSVDamageShare& Share : Kill.Shares)
+	{
+		for (const TPair<ESVHitMethod, double>& M : Share.ByMethod) { Total += M.Value; }
+	}
+	for (const FSVDamageShare& Share : Kill.Shares)
+	{
+		double Mine = 0.0;
+		for (const TPair<ESVHitMethod, double>& M : Share.ByMethod) { Mine += M.Value; }
+		ASVCharacter* Body = FindBody(Share.PlayerKey);
+		if (Body && Total > 0.0 && Mine > 0.0)
+		{
+			Body->ServerAddAlignment(Data.Alignment.EchoKill(Kill.Stage) * Mine / Total, FString::Printf(TEXT("stage %d Echo kill, %.0f%% of the damage"), Kill.Stage, 100.0 * Mine / Total));
 		}
 	}
 	// Catalyst comes only from Echoes (owner ruling 2026-12-30): it drops where the Echo fell.

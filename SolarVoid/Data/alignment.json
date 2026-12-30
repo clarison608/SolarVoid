@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "notes": "Alignment (owner ruling, M4): one number per character, saved with it and gone at final death. Killing Echoes earns a little, more for stronger stages (split by damage share like kill credit). Killing a citizen (a person who has not turned) costs. Killing a player costs only if the killer shot first in that pair (pvp_first_shot_memory_seconds in server.json); self-defence costs nothing, and killing a Hostile player is free. M4 only tracks and shows it.",
+  "min": -1000.0,
+  "max": 1000.0,
+  "start": 0.0,
+  "echo_kill_by_stage": [1.0, 2.0, 4.0, 8.0, 15.0, 30.0],
+  "citizen_kill": -50.0,
+  "player_kill_shot_first": -100.0,
+  "player_kill_self_defence": 0.0,
+  "player_kill_hostile": 0.0,
+  "hostile_at_or_below": -250.0,
+  "trusted_at_or_above": 250.0,
+  "tiers": { "hostile": "Hostile", "neutral": "Neutral", "trusted": "Trusted" }
+}

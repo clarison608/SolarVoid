@@ -22,6 +22,14 @@ struct SOLARVOIDCORE_API FSVServerSettings
 	double DayMinutes = 0.0;
 	double LogoutBodySeconds = 0.0;
 	double PvpFlagSeconds = 0.0;
+	/** Real seconds: PvP stays on after the flag ends until neither has damaged the other for this long (GAME_SPEC 10.1). */
+	double PvpGraceSeconds = 0.0;
+	/** Who shot first between two players is remembered this long after their last hit (scaled; alignment). */
+	double PvpFirstShotMemorySeconds = 0.0;
+	int32 GroupMaxPlayers = 0;
+	double GroupInviteSeconds = 0.0;
+	double MarkerSeconds = 0.0;
+	double SaveIntervalSeconds = 0.0;
 	double PlotExpiryDays = 0.0;
 	int32 MaxPlayers = 0;
 	int32 Port = 0;
@@ -191,6 +199,10 @@ struct SOLARVOIDCORE_API FSVPeopleData
 	double PersonCapsuleHalfHeightCm = 0.0;
 	double AnimalCapsuleRadiusCm = 0.0;
 	double AnimalCapsuleHalfHeightCm = 0.0;
+	/** Citizens can be killed from M4 (alignment). Animals still cannot be hurt. */
+	double PersonHealth = 0.0;
+	/** A hurt person runs from the attacker this many seconds (real). */
+	double PersonFleeWhenHurtS = 0.0;
 };
 
 /** How Echoes and people are simulated (GAME_SPEC 5.4, 5.5). Durations named *Scaled are divided by the time scale. */
@@ -376,6 +388,10 @@ struct SOLARVOIDCORE_API FSVPlayerData
 	double RequestRatePerS = 0.0;
 	double RequestBurst = 0.0;
 	double AimOriginToleranceCm = 0.0;
+	/** Inviting the player in front: how far they may stand (M4). */
+	double InviteReachM = 0.0;
+	/** How far away a marker may be placed (M4). */
+	double MarkerRangeM = 0.0;
 };
 
 enum class ESVWeaponKind : uint8
@@ -407,6 +423,8 @@ struct SOLARVOIDCORE_API FSVWeaponData
 	double MovingShotSpeedMps = 0.0;
 	double BehindAngleDeg = 0.0;
 	double RateTolerance = 0.0;
+	/** How early an attack may arrive (network bunching) without being refused; the average rate still holds. */
+	double RateJitterS = 0.0;
 	TArray<FSVWeaponDef> Weapons;
 
 	const FSVWeaponDef* Find(FName Id) const { return Weapons.FindByPredicate([Id](const FSVWeaponDef& W) { return W.Id == Id; }); }
@@ -499,6 +517,30 @@ struct SOLARVOIDCORE_API FSVLightingData
 	double ZoneLabelHeightM = 0.0;
 };
 
+/** alignment.json (owner ruling, M4). */
+struct SOLARVOIDCORE_API FSVAlignmentData
+{
+	double Min = 0.0;
+	double Max = 0.0;
+	double Start = 0.0;
+	/** Index = stage - 1. */
+	TArray<double> EchoKillByStage;
+	double CitizenKill = 0.0;
+	double PlayerKillShotFirst = 0.0;
+	double PlayerKillSelfDefence = 0.0;
+	double PlayerKillHostile = 0.0;
+	double HostileAtOrBelow = 0.0;
+	double TrustedAtOrAbove = 0.0;
+	FString HostileName;
+	FString NeutralName;
+	FString TrustedName;
+
+	double EchoKill(int32 Stage) const { return EchoKillByStage.IsValidIndex(Stage - 1) ? EchoKillByStage[Stage - 1] : 0.0; }
+	bool IsHostile(double Value) const { return Value <= HostileAtOrBelow; }
+	const FString& TierName(double Value) const { return Value <= HostileAtOrBelow ? HostileName : (Value >= TrustedAtOrAbove ? TrustedName : NeutralName); }
+	double Clamp(double Value) const { return FMath::Clamp(Value, Min, Max); }
+};
+
 struct SOLARVOIDCORE_API FSVLootEntry
 {
 	FName Item;
@@ -532,6 +574,7 @@ public:
 	FSVWeaponData Weapons;
 	FSVItemData Items;
 	FSVAbilityData Abilities;
+	FSVAlignmentData Alignment;
 
 	/** Files that must exist (without the .json extension). */
 	static const TArray<FString>& RequiredFiles();

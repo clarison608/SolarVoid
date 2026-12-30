@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
@@ -26,6 +26,8 @@ private:
 	void ApplySaturation(double Saturation);
 
 	void DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* PC, double ServerNow, TArray<FString>& OutAlerts);
+	/** M4: PvP banner and flags, group panel, invites and markers. */
+	void DrawSocial(const ASVCharacter& Body, double ServerNow);
 	void DrawBar(float X, float Y, float W, const FString& Label, double Value, double Max, const FLinearColor& Colour);
 	/** A dark box with lines of text; returns its height. */
 	float DrawPanel(const TArray<FString>& Lines, float X, float Y, const FLinearColor& Colour, bool bCentre = false);

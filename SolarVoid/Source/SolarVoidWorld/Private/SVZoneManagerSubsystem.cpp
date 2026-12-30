@@ -1,4 +1,5 @@
 #include "SVZoneManagerSubsystem.h"
+#include "SVSaveFile.h"
 
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -893,8 +894,10 @@ void USVZoneManagerSubsystem::SaveState() const
 		Zones.Add(MakeShared<FJsonValueObject>(Obj));
 	}
 	Root->SetArrayField(TEXT("zones"), Zones);
-	FString Text;
-	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
-	FJsonSerializer::Serialize(Root, Writer);
-	FFileHelper::SaveStringToFile(Text, *SavePath);
+	// Atomic: a killed server keeps the previous complete save (GAME_SPEC 11.4).
+	FString Error;
+	if (!SolarVoid::SaveFile::Write(SavePath, Root, Error))
+	{
+		UE_LOG(LogSolarVoidWorld, Error, TEXT("SVSave: zones not saved: %s"), *Error);
+	}
 }

@@ -1,4 +1,5 @@
 #include "SVLifeSubsystem.h"
+#include "SVSaveFile.h"
 
 #include "Components/CapsuleComponent.h"
 #include "Dom/JsonObject.h"
@@ -678,10 +679,27 @@ void USVLifeSubsystem::OnPlayerHit(int32 PlayerIndex, uint64 EchoId, int32 Stage
 double USVLifeSubsystem::ApplyHitToEcho(uint64 RecordId, const FSVHit& Hit)
 {
 	const int32 Index = Sim.IndexOf(RecordId);
-	if (Index == INDEX_NONE || !Sim.At(Index).IsEcho())
+	if (Index == INDEX_NONE || Sim.At(Index).Kind == ESVLifeKind::Animal)
 	{
-		// People and animals cannot be hurt yet (no Health for them in M3).
+		// Animals cannot be hurt yet.
 		return 0.0;
+	}
+	if (Sim.At(Index).Kind == ESVLifeKind::Person)
+	{
+		// Citizens can be killed from M4; it costs alignment (owner ruling).
+		FSVPersonKill Kill;
+		Kill.RecordId = RecordId;
+		Kill.Location = Sim.At(Index).Position;
+		Kill.Killer = Hit.Instigator;
+		Kill.KillerKey = Hit.InstigatorKey;
+		const FVector From = Hit.Instigator.IsValid() && Cast<AController>(Hit.Instigator.Get()) && Cast<AController>(Hit.Instigator.Get())->GetPawn()
+			? Cast<AController>(Hit.Instigator.Get())->GetPawn()->GetActorLocation() : Hit.Location;
+		if (Sim.DamagePerson(Index, Hit.Damage, Now(), From))
+		{
+			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVPersonKilled: person %llu at %s by %s"), RecordId, *Kill.Location.ToCompactString(), *Kill.KillerKey);
+			OnPersonKilled.Broadcast(Kill);
+		}
+		return Hit.Damage;
 	}
 	const FSVLifeRecord& R = Sim.At(Index);
 	const FSVGameData& Data = FSVGameData::Get();
@@ -754,7 +772,18 @@ void USVLifeSubsystem::AuditActors()
 		if (Moved > Allowed)
 		{
 			LevelStats.ActorSpeedViolations += 1;
-			UE_LOG(LogSolarVoidCreatures, Warning, TEXT("SVLife speed audit: record %llu moved %.0f cm in %.2f s (allowed %.0f)"), Pair.Key, Moved, Window, Allowed);
+			double Nearest = -1.0;
+			for (const TWeakObjectPtr<APawn>& Weak : PlayerPawns)
+			{
+				if (const APawn* P = Weak.Get())
+				{
+					const double D = FVector::Dist(P->GetActorLocation(), Actor->GetActorLocation());
+					Nearest = Nearest < 0.0 ? D : FMath::Min(Nearest, D);
+				}
+			}
+			const AActor* Base = Actor->GetMovementBaseActor(Actor);
+			UE_LOG(LogSolarVoidCreatures, Warning, TEXT("SVLife speed audit: record %llu moved %.0f cm in %.2f s (allowed %.0f); mode %s, standing on %s, nearest player %.0f cm"),
+				Pair.Key, Moved, Window, Allowed, *Actor->GetCharacterMovement()->GetMovementName(), Base ? *Base->GetName() : TEXT("nothing"), Nearest);
 		}
 		Pair.Value.AuditFrom = Feet;
 		Pair.Value.AuditSince = T;
@@ -822,12 +851,12 @@ FString USVLifeSubsystem::DebugInfo() const
 	const bool bOrigins = Sim.AuditOrigins(Origins);
 	return FString::Printf(TEXT("people=%d animals=%d echoes=%d stage1=%d stage2=%d stage3=%d stage4plus=%d turned=%d eaten=%d echoes_eaten=%d collapse_lost=%d ")
 		TEXT("travel_updates=%d full=%d reduced=%d promotions=%d demotions=%d level_violations=%d speed_violations=%d actor_speed_violations=%d water_violations=%d water_pushbacks=%d ")
-		TEXT("origins=%s player_hits=%d echoes_killed=%d bodies_eaten=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
+		TEXT("origins=%s player_hits=%d echoes_killed=%d people_killed=%d bodies_eaten=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
 		Sim.CountKind(ESVLifeKind::Person), Sim.CountKind(ESVLifeKind::Animal), Sim.CountKind(ESVLifeKind::Echo),
 		ByStage[1], ByStage[2], ByStage[3], ByStage[4] + ByStage[5] + ByStage[6], St.Turned, St.Eaten, St.EchoesEaten, St.LostToCollapse,
 		St.TravelUpdates, LevelStats.Full, LevelStats.Reduced, LevelStats.Promotions, LevelStats.Demotions, LevelStats.LevelViolations,
 		St.SpeedViolations, LevelStats.ActorSpeedViolations, St.WaterViolations, LevelStats.WaterPushbacks,
-		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.EchoesKilled, St.CarcassesEaten, St.LongestTickMs, St.MaxSpeedRatio);
+		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.EchoesKilled, St.PeopleKilled, St.CarcassesEaten, St.LongestTickMs, St.MaxSpeedRatio);
 }
 
 FString USVLifeSubsystem::DebugAudit() const
@@ -894,10 +923,11 @@ void USVLifeSubsystem::SaveLife() const
 	}
 	TSharedRef<FJsonObject> Root = Sim.Save(FDateTime::UtcNow(), Now());
 	Root->SetStringField(TEXT("world_seed"), FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed));
-	FString Text;
-	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
-	FJsonSerializer::Serialize(Root, Writer);
-	FFileHelper::SaveStringToFile(Text, *Path);
+	FString Error;
+	if (!SolarVoid::SaveFile::Write(Path, Root, Error))
+	{
+		UE_LOG(LogSolarVoidCreatures, Error, TEXT("SVSave: life not saved: %s"), *Error);
+	}
 }
 
 void USVLifeSubsystem::LoadLife()

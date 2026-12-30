@@ -228,6 +228,15 @@ namespace
 		Out.DayMinutes = R.Number(Root, TEXT("day_minutes"), FString());
 		Out.LogoutBodySeconds = R.Number(Root, TEXT("logout_body_seconds"), FString());
 		Out.PvpFlagSeconds = R.Number(Root, TEXT("pvp_flag_seconds"), FString());
+		Out.PvpGraceSeconds = R.Number(Root, TEXT("pvp_grace_seconds"), FString());
+		Out.PvpFirstShotMemorySeconds = R.Number(Root, TEXT("pvp_first_shot_memory_seconds"), FString());
+		Out.GroupMaxPlayers = R.Int(Root, TEXT("group_max_players"), FString());
+		Out.GroupInviteSeconds = R.Number(Root, TEXT("group_invite_seconds"), FString());
+		Out.MarkerSeconds = R.Number(Root, TEXT("marker_seconds"), FString());
+		Out.SaveIntervalSeconds = R.Number(Root, TEXT("save_interval_seconds"), FString());
+		if (Out.PvpFlagSeconds <= 0.0) { R.Error(TEXT("pvp_flag_seconds"), TEXT("must be greater than 0")); }
+		if (Out.GroupMaxPlayers < 2) { R.Error(TEXT("group_max_players"), TEXT("must be at least 2")); }
+		if (Out.SaveIntervalSeconds <= 0.0) { R.Error(TEXT("save_interval_seconds"), TEXT("must be greater than 0")); }
 		Out.PlotExpiryDays = R.Number(Root, TEXT("plot_expiry_days"), FString());
 		Out.MaxPlayers = R.Int(Root, TEXT("max_players"), FString());
 		Out.Port = R.Int(Root, TEXT("port"), FString());
@@ -557,6 +566,9 @@ namespace
 			P.PersonCapsuleHalfHeightCm = R.Number(O, TEXT("person_capsule_half_height_cm"), C);
 			P.AnimalCapsuleRadiusCm = R.Number(O, TEXT("animal_capsule_radius_cm"), C);
 			P.AnimalCapsuleHalfHeightCm = R.Number(O, TEXT("animal_capsule_half_height_cm"), C);
+			P.PersonHealth = R.Number(O, TEXT("person_health"), C);
+			P.PersonFleeWhenHurtS = R.Number(O, TEXT("person_flee_when_hurt_s"), C);
+			if (P.PersonHealth <= 0.0) { R.Error(TEXT("people.person_health"), TEXT("must be greater than 0")); }
 			if (P.ResistShare > 1.0) { R.Error(TEXT("people.resist_share"), TEXT("must be 0-1")); }
 			if (P.UneasyAt > P.NearTurningAt) { R.Error(TEXT("people.uneasy_at"), TEXT("thresholds out of order: must not be above near_turning_at")); }
 			if (P.PersonSpeedMps <= 0.0 || P.AnimalSpeedMps <= 0.0) { R.Error(TEXT("people"), TEXT("speeds must be greater than 0")); }
@@ -822,6 +834,8 @@ namespace
 			Out.RequestRatePerS = R.Number(Req, TEXT("rate_per_s"), TEXT("requests"));
 			Out.RequestBurst = R.Number(Req, TEXT("burst"), TEXT("requests"));
 			Out.AimOriginToleranceCm = R.Number(Req, TEXT("aim_origin_tolerance_cm"), TEXT("requests"));
+			Out.InviteReachM = R.Number(Req, TEXT("invite_reach_m"), TEXT("requests"));
+			Out.MarkerRangeM = R.Number(Req, TEXT("marker_range_m"), TEXT("requests"));
 			if (Out.RequestRatePerS <= 0.0 || Out.RequestBurst < 1.0) { R.Error(TEXT("requests"), TEXT("rate_per_s must be above 0 and burst at least 1")); }
 		}
 	}
@@ -832,6 +846,8 @@ namespace
 		Out.MovingShotSpeedMps = R.Number(Root, TEXT("moving_shot_speed_mps"), FString());
 		Out.BehindAngleDeg = R.Number(Root, TEXT("behind_angle_deg"), FString());
 		Out.RateTolerance = R.Number(Root, TEXT("rate_tolerance"), FString());
+		Out.RateJitterS = R.Number(Root, TEXT("rate_jitter_s"), FString());
+		if (Out.RateJitterS < 0.0 || Out.RateJitterS > 1.0) { R.Error(TEXT("rate_jitter_s"), TEXT("must be in [0, 1]")); }
 		if (Out.BehindAngleDeg <= 0.0 || Out.BehindAngleDeg > 180.0) { R.Error(TEXT("behind_angle_deg"), TEXT("must be in (0, 180]")); }
 		if (const FJsonArr* List = R.Array(Root, TEXT("weapons"), FString()))
 		{
@@ -944,6 +960,43 @@ namespace
 				Out.Abilities.Add(Def);
 			}
 		}
+	}
+
+	void ParseAlignment(const FJsonObj& Root, FSVAlignmentData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("alignment"), Errors);
+		Out.Min = R.Number(Root, TEXT("min"), FString(), false);
+		Out.Max = R.Number(Root, TEXT("max"), FString(), false);
+		Out.Start = R.Number(Root, TEXT("start"), FString(), false);
+		Out.CitizenKill = R.Number(Root, TEXT("citizen_kill"), FString(), false);
+		Out.PlayerKillShotFirst = R.Number(Root, TEXT("player_kill_shot_first"), FString(), false);
+		Out.PlayerKillSelfDefence = R.Number(Root, TEXT("player_kill_self_defence"), FString(), false);
+		Out.PlayerKillHostile = R.Number(Root, TEXT("player_kill_hostile"), FString(), false);
+		Out.HostileAtOrBelow = R.Number(Root, TEXT("hostile_at_or_below"), FString(), false);
+		Out.TrustedAtOrAbove = R.Number(Root, TEXT("trusted_at_or_above"), FString(), false);
+		if (const FJsonArr* List = R.Array(Root, TEXT("echo_kill_by_stage"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				double Value = 0.0;
+				if (!(*List)[I].IsValid() || !(*List)[I]->TryGetNumber(Value)) { R.Error(Idx(TEXT("echo_kill_by_stage"), I), TEXT("not a number")); }
+				else if (Value < 0.0) { R.Error(Idx(TEXT("echo_kill_by_stage"), I), TEXT("Echo kills must not lower alignment")); }
+				Out.EchoKillByStage.Add(Value);
+			}
+		}
+		if (const FJsonObj Tiers = R.Object(Root, TEXT("tiers"), FString()))
+		{
+			Out.HostileName = R.String(Tiers, TEXT("hostile"), TEXT("tiers"));
+			Out.NeutralName = R.String(Tiers, TEXT("neutral"), TEXT("tiers"));
+			Out.TrustedName = R.String(Tiers, TEXT("trusted"), TEXT("tiers"));
+		}
+		if (!(Out.Min < Out.Max)) { R.Error(TEXT("min"), TEXT("must be below max")); }
+		if (Out.Start < Out.Min || Out.Start > Out.Max) { R.Error(TEXT("start"), TEXT("must be between min and max")); }
+		if (!(Out.Min <= Out.HostileAtOrBelow && Out.HostileAtOrBelow < Out.TrustedAtOrAbove && Out.TrustedAtOrAbove <= Out.Max))
+		{
+			R.Error(TEXT("hostile_at_or_below"), TEXT("thresholds out of order: need min <= hostile < trusted <= max"));
+		}
+		if (Out.CitizenKill > 0.0 || Out.PlayerKillShotFirst > 0.0) { R.Error(TEXT("citizen_kill"), TEXT("killing citizens or murder must not raise alignment")); }
 	}
 
 	void ParseRegion(const FJsonObj& Root, FSVRegionData& Out, TArray<FString>& Errors)
@@ -1144,6 +1197,11 @@ namespace
 			Errors.Add(FString::Printf(TEXT("progression.json: kill_progress_by_stage has %d entries but echoes.json has %d stages"),
 				Data.Progression.KillProgressByStage.Num(), Data.Echoes.Stages.Num()));
 		}
+		if (Data.Alignment.EchoKillByStage.Num() != Data.Echoes.Stages.Num())
+		{
+			Errors.Add(FString::Printf(TEXT("alignment.json: echo_kill_by_stage has %d entries but echoes.json has %d stages"),
+				Data.Alignment.EchoKillByStage.Num(), Data.Echoes.Stages.Num()));
+		}
 		for (const FSVZoneTypeDef& Type : Data.Zones.Types)
 		{
 			const FName Ground(*FString::Printf(TEXT("ground_%s"), *Type.Id.ToString()));
@@ -1327,7 +1385,7 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
 		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
-		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables")
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment")
 	};
 	return Files;
 }
@@ -1408,6 +1466,7 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("weapons"))) { ParseWeapons(J, Weapons, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("items"))) { ParseItems(J, Items, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("abilities"))) { ParseAbilities(J, Abilities, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("alignment"))) { ParseAlignment(J, Alignment, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;

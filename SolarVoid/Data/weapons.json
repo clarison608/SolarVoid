@@ -1,9 +1,10 @@
 {
   "version": 1,
-  "notes": "Weapons (GAME_SPEC 8). M3 builds three: knife, heavy melee and rifle (owner approved). damage, rate_per_s and noise_m are from the spec table; range_m, stamina, stagger_s, magazine, reload_s and spread_deg are [ASSUMPTION]s. Knife hits from behind on an Echo that is not hunting the attacker are stealth hits (x behind_multiplier, method stealth_kill). A shot is 'moving' when the shooter is faster than moving_shot_speed_mps. Strength adds melee damage (progression.json attribute_effects).",
+  "notes": "Weapons (GAME_SPEC 8). M3 builds three: knife, heavy melee and rifle (owner approved). damage, rate_per_s and noise_m are from the spec table; range_m, stamina, stagger_s, magazine, reload_s and spread_deg are [ASSUMPTION]s. Knife hits from behind on an Echo that is not hunting the attacker are stealth hits (x behind_multiplier, method stealth_kill). A shot is 'moving' when the shooter is faster than moving_shot_speed_mps. Strength adds melee damage (progression.json attribute_effects). The server keeps each weapon to rate_per_s / (1 - rate_tolerance) on average; an attack may arrive up to rate_jitter_s early (network bunching) without being refused (M4).",
   "moving_shot_speed_mps": 0.5,
   "behind_angle_deg": 100.0,
   "rate_tolerance": 0.15,
+  "rate_jitter_s": 0.25,
   "weapons": [
     { "id": "knife",       "kind": "melee",   "damage": 20.0, "rate_per_s": 2.0, "noise_m": 5.0,   "range_m": 1.8,   "stamina": 5.0,  "behind_multiplier": 3.0, "stagger_s": 0.0 },
     { "id": "heavy_melee", "kind": "melee",   "damage": 55.0, "rate_per_s": 0.8, "noise_m": 15.0,  "range_m": 2.3,   "stamina": 15.0, "behind_multiplier": 1.0, "stagger_s": 0.8 },

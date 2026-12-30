@@ -41,6 +41,17 @@ public:
 	UFUNCTION(Exec)
 	void SVRespawn() { ServerRequestRespawn(); }
 
+	// Groups (GAME_SPEC 10). Keys: T invites the player in front, Y accepts the newest invite, M places a marker.
+	/** Console: invite a player by character name (or the player in front with no name). */
+	UFUNCTION(Exec) void SVInvite(const FString& Name);
+	/** Console: accept the invite from Name (newest invite with no name). */
+	UFUNCTION(Exec) void SVAccept(const FString& Name);
+	UFUNCTION(Exec) void SVLeave();
+	/** Console: the leader removes a member. */
+	UFUNCTION(Exec) void SVKick(const FString& Name);
+	/** Console: place a marker where the camera points. */
+	UFUNCTION(Exec) void SVMarker();
+
 	bool IsSheetOpen() const { return bSheetOpen; }
 	/** Non-empty while the logout warning is showing. */
 	FString GetLogoutWarning() const;
@@ -90,6 +101,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> InteractAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> SheetAction;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInputAction>> AbilityActions;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> InviteAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> AcceptAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MarkerAction;
 	UPROPERTY(Transient) TArray<TObjectPtr<UInputAction>> NumberActions;
 
 	bool bSheetOpen = false;

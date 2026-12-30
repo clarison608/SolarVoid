@@ -40,6 +40,11 @@ ASVLifeCharacter::ASVLifeCharacter()
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	GetCharacterMovement()->RotationRate = FRotator(0.0, 540.0, 0.0);
 	GetCharacterMovement()->bUseRVOAvoidance = false;
+	// Characters refuse to be stood on (ECB_No), so one that lands on a player is pushed off at once. It must not keep the
+	// player's speed when it leaves: otherwise a citizen on a sprinting player's head hops along at sprint speed (M4 soak).
+	GetCharacterMovement()->bImpartBaseVelocityX = false;
+	GetCharacterMovement()->bImpartBaseVelocityY = false;
+	GetCharacterMovement()->bImpartBaseVelocityZ = false;
 	GetCapsuleComponent()->SetCollisionProfileName(TEXT("Pawn"));
 	GetMesh()->SetVisibility(false);
 

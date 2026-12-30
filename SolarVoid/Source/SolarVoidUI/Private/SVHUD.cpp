@@ -320,6 +320,8 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		DrawText(Hit, Hit == TEXT("Kill") || Hit == TEXT("Weak point") ? Alarm : FLinearColor::White, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.5f - 40.0f, GEngine->GetMediumFont());
 	}
 
+	DrawSocial(Body, ServerNow);
+
 	// Bank screen (GAME_SPEC 9.4).
 	if (Body.IsBankOpen())
 	{
@@ -350,6 +352,7 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 			Sum += Value;
 		}
 		Panel.Add(FString::Printf(TEXT("CHARACTER  -  level %d (attribute total %d / %d)"), Sum / FMath::Max(1, Data.Progression.LevelDivisor), Sum, Data.Progression.LevelDivisor));
+		Panel.Add(FString::Printf(TEXT("Alignment %.0f  (%s)   Echo kills raise it; killing citizens, or players you shot first, lowers it"), Body.GetAlignment(), *Body.GetAlignmentTierName()));
 		for (int32 I = 0; I < Data.Progression.Attributes.Num() && I < Values.Num(); ++I)
 		{
 			Panel.Add(FString::Printf(TEXT("   %-12s %3d   progress %.2f"), *Data.Progression.Attributes[I].ToString(), Values[I], Progress.IsValidIndex(I) ? Progress[I] : 0.0f));
@@ -382,6 +385,7 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		}
 		Panel.Add(TEXT(""));
 		Panel.Add(TEXT("Keys: 1-3 weapons, 4 Catalyst, 5 eat, 6 drink, 7 holster, R reload, E use, Shift sprint, Ctrl crouch"));
+		Panel.Add(TEXT("Group: T invite the player in front, Y accept, M marker; console SVInvite/SVAccept/SVLeave/SVKick <name>"));
 		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.15f, Amber, true);
 	}
 }
@@ -404,4 +408,77 @@ void ASVHUD::ApplySaturation(double Saturation)
 	const float S = float(Saturation);
 	ColourDrain->Settings.ColorSaturation = FVector4(S, S, S, 1.0f);
 	ColourDrain->BlendWeight = Saturation < 1.0 ? 1.0f : 0.0f;
+}
+
+void ASVHUD::DrawSocial(const ASVCharacter& Body, double ServerNow)
+{
+	using namespace SolarVoid::HudText;
+	const FSVGameData& Data = FSVGameData::Get();
+
+	// A big message in the middle: PvP turning on must be impossible to miss (GAME_SPEC 10.1).
+	float AlertAt = 0.0f;
+	bool bUrgent = false;
+	const FString& Alert = Body.GetAlert(AlertAt, bUrgent);
+	if (!Alert.IsEmpty() && ServerNow - AlertAt < 6.0)
+	{
+		const float Pulse = bUrgent ? 0.6f + 0.4f * FMath::Abs(FMath::Sin(float(ServerNow) * 6.0f)) : 1.0f;
+		DrawPanel({ Alert }, 0.0f, Canvas->ClipY * 0.3f, bUrgent ? FLinearColor(1.0f, 0.15f, 0.1f, Pulse) : Amber, true);
+	}
+
+	// PvP flags with time left (GAME_SPEC 13), top right.
+	TArray<FString> Flags;
+	for (const FSVNetPvpFlag& F : Body.GetPvpFlags())
+	{
+		Flags.Add(F.bCombat ? FString::Printf(TEXT("PvP ON with %s  (%s)"), *F.Other, *Duration(F.SecondsLeft))
+			: F.bOutgoing ? FString::Printf(TEXT("You attacked %s: they may fight back  %s"), *F.Other, *Duration(F.SecondsLeft))
+			: FString::Printf(TEXT("%s attacked you: hit back to fight  %s"), *F.Other, *Duration(F.SecondsLeft)));
+	}
+	if (!Flags.IsEmpty())
+	{
+		float W = 0.0f;
+		for (const FString& Line : Flags)
+		{
+			float LW = 0.0f;
+			float LH = 0.0f;
+			GetTextSize(Line, LW, LH, GEngine->GetMediumFont());
+			W = FMath::Max(W, LW);
+		}
+		bool bCombat = false;
+		for (const FSVNetPvpFlag& F : Body.GetPvpFlags()) { bCombat |= F.bCombat; }
+		DrawPanel(Flags, Canvas->ClipX - W - 44.0f, 20.0f, bCombat ? Alarm : Amber);
+	}
+
+	// Group panel and invites, left middle.
+	TArray<FString> Group;
+	if (!Body.GetGroup().IsEmpty())
+	{
+		Group.Add(TEXT("GROUP"));
+		for (const FSVNetGroupMember& M : Body.GetGroup())
+		{
+			const double Dist = FVector::Dist(M.Location, Body.GetActorLocation()) / 100.0;
+			Group.Add(FString::Printf(TEXT("%s%s  %s"), *M.Name, M.bLeader ? TEXT(" (lead)") : TEXT(""),
+				!M.bOnline ? TEXT("offline") : *FString::Printf(TEXT("%.0f%% health, %.0f m"), M.HealthFraction * 100.0f, Dist)));
+		}
+	}
+	for (const FString& From : Body.GetInvites())
+	{
+		Group.Add(FString::Printf(TEXT("%s invites you: Y to accept"), *From));
+	}
+	if (!Group.IsEmpty())
+	{
+		DrawPanel(Group, 20.0f, Canvas->ClipY * 0.35f, Amber);
+	}
+
+	// Markers: a tag on screen with owner and distance, seen through walls (GAME_SPEC 10: shared map markers).
+	const APlayerController* PC = GetOwningPlayerController();
+	for (const FSVNetMarker& M : Body.GetMarkers())
+	{
+		FVector2D Screen;
+		if (PC && PC->ProjectWorldLocationToScreen(M.Location, Screen, true))
+		{
+			const FString Tag = FString::Printf(TEXT("v %s  %.0f m"), *M.Owner, FVector::Dist(M.Location, Body.GetActorLocation()) / 100.0);
+			DrawText(Tag, FLinearColor(0.3f, 0.9f, 1.0f), Screen.X - 6.0f, Screen.Y - 18.0f, GEngine->GetMediumFont());
+		}
+	}
+	(void)Data;
 }

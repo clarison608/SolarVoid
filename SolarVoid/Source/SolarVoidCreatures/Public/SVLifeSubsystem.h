@@ -23,6 +23,15 @@ struct SOLARVOIDCREATURES_API FSVEchoKill
 	TWeakObjectPtr<UObject> Killer;
 };
 
+/** A player killed a citizen (M4). */
+struct SOLARVOIDCREATURES_API FSVPersonKill
+{
+	uint64 RecordId = 0;
+	FVector Location = FVector::ZeroVector;
+	TWeakObjectPtr<UObject> Killer;
+	FString KillerKey;
+};
+
 /** Running numbers for logs and the network test. */
 struct SOLARVOIDCREATURES_API FSVLifeLevelStats
 {
@@ -61,6 +70,8 @@ public:
 	const FSVRegionNav& GetNav() const { return Nav; }
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
+	/** Server: write the life save now (admin save, clean shutdown). */
+	void SaveNow() const { SaveLife(); }
 
 	/** Server: a player's hit on an Echo (from ASVLifeCharacter). Applies armour and weak points; returns the damage dealt. */
 	double ApplyHitToEcho(uint64 RecordId, const FSVHit& Hit);
@@ -73,6 +84,9 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEchoKilled, const FSVEchoKill&);
 	/** Server: an Echo died from players' damage. */
 	FOnEchoKilled OnEchoKilled;
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPersonKilled, const FSVPersonKill&);
+	/** Server: a player killed a citizen (M4, alignment). */
+	FOnPersonKilled OnPersonKilled;
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnBodyEaten, uint64);
 	FOnBodyEaten OnBodyEaten;
 

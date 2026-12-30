@@ -18,6 +18,10 @@
  *  that dying at 0 leaves only the memorial, and that a granted character shows 99 remaining.
  * -SVNetCheckLogoutReset logs out in zone (3, 2) after arranging its collapse; -SVNetCheckExpectLoginDeath (same account, later)
  *  requires the next login to be a collapse death (GAME_SPEC 3.4).
+ * M4:
+ * -SVNetCheckRestart=setup|verify|final plays one phase of Scripts/RunRestartTest.ps1.
+ * -SVNetCheckCheat plays a cheating client: every malformed request must be refused with no change.
+ * -SVNetCheckPvp=A|B|C plays one role of the Anchor flag test (GAME_SPEC 10.1) with accounts netc0, netc1 and netc2.
  */
 UCLASS()
 class SOLARVOIDNET_API USVNetCheckSubsystem : public UTickableWorldSubsystem
@@ -39,6 +43,37 @@ private:
 	/** Melee or shoot the target Echo; returns true once it is dead. */
 	bool FightEcho(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime, int32 Style);
 	bool PickUpNear(class APlayerController* PC, class ASVCharacter* Body, const FVector& Where, float DeltaTime);
+	/** M4 (-SVNetCheckPvp=A|B|C): the Anchor flag rules with three players (SVNetCheckPvp.cpp). */
+	void TickPvp(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	/** Walks up to another player and swings the weapon in hand. True when a swing was sent. */
+	bool SwingAt(class APlayerController* PC, class ASVCharacter* Body, class ASVCharacter* Other, float DeltaTime);
+	FString PvpRole;
+	/** M4 (-SVNetCheckCheat): malformed requests straight to the server; all must be refused (SVNetCheckCheat.cpp). */
+	void TickCheat(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	bool bCheat = false;
+	/** M4 (-SVNetCheckRestart=setup|verify|final): one phase of the restart test (SVNetCheckRestart.cpp). */
+	void TickRestart(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	FString RestartRole;
+	/** M4 (-SVNetCheckBot=<index>): a bot that keeps playing for -SVNetCheckSeconds (SVNetCheckBot.cpp). */
+	void TickBot(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	void BotActivity(int32 Next);
+	int32 BotIndex = -1;
+	int32 BotState = 0;
+	int32 BotCycle = 0;
+	int32 BotSocialStep = 0;
+	int32 BotSwings = 0;
+	double BotUpkeep = 0.0;
+	double BotReport = 0.0;
+	double BotAcceptCooldown = 0.0;
+	FName BotWeapon;
+	TWeakObjectPtr<class ASVCharacter> BotBody;
+	TMap<FString, int32> BotCounts;
+	int32 CheatIndex = 0;
+	FString CheatBefore;
+	bool bSawFlagFromC = false;
+	double SwingLog = 0.0;
+	double SidestepSeconds = 0.0;
+	int32 SwingsSinceSidestep = 0;
 
 	bool bLoop = false;
 	bool bLogoutReset = false;

@@ -38,6 +38,10 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bLoop = FParse::Param(Cmd, TEXT("SVNetCheckLoop"));
 	bLogoutReset = FParse::Param(Cmd, TEXT("SVNetCheckLogoutReset"));
 	bExpectLoginDeath = FParse::Param(Cmd, TEXT("SVNetCheckExpectLoginDeath"));
+	FParse::Value(Cmd, TEXT("SVNetCheckPvp="), PvpRole);
+	bCheat = FParse::Param(Cmd, TEXT("SVNetCheckCheat"));
+	FParse::Value(Cmd, TEXT("SVNetCheckRestart="), RestartRole);
+	FParse::Value(Cmd, TEXT("SVNetCheckBot="), BotIndex);
 }
 
 TStatId USVNetCheckSubsystem::GetStatId() const
@@ -58,7 +62,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	// Only a real network client counts: the point is to prove replication through a dedicated server.
 	APlayerController* PC = World->GetFirstPlayerController();
 	APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
-	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
+	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop || BotIndex >= 0) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
 	{
 		// After a collapse death the player chooses when to respawn (M3): ask, as Space would.
 		NextRespawnAsk = WallSeconds + 2.0;
@@ -77,7 +81,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	{
 		FirstPawn = LocalPawn;
 	}
-	if (bLoop || bLogoutReset || bExpectLoginDeath)
+	if (bLoop || bLogoutReset || bExpectLoginDeath || !PvpRole.IsEmpty() || bCheat || !RestartRole.IsEmpty() || BotIndex >= 0)
 	{
 		ActiveSeconds += DeltaTime;
 		if (ActiveSeconds > TimeoutSeconds)
@@ -88,7 +92,11 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		ASVCharacter* Body = Cast<ASVCharacter>(LocalPawn);
 		if (Body)
 		{
-			if (bLoop) { TickLoop(PC, Body, DeltaTime); }
+			if (BotIndex >= 0) { TickBot(PC, Body, DeltaTime); }
+			else if (!RestartRole.IsEmpty()) { TickRestart(PC, Body, DeltaTime); }
+			else if (bCheat) { TickCheat(PC, Body, DeltaTime); }
+			else if (!PvpRole.IsEmpty()) { TickPvp(PC, Body, DeltaTime); }
+			else if (bLoop) { TickLoop(PC, Body, DeltaTime); }
 			else if (bLogoutReset) { TickLogoutReset(PC, Body, DeltaTime); }
 			else { TickExpectLoginDeath(PC, Body, DeltaTime); }
 		}

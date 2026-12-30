@@ -64,6 +64,9 @@ void ASVPlayerController::CreateInputObjects()
 	ReloadAction = NewAction(TEXT("IA_Reload"), false);
 	InteractAction = NewAction(TEXT("IA_Interact"), false);
 	SheetAction = NewAction(TEXT("IA_Sheet"), false);
+	InviteAction = NewAction(TEXT("IA_Invite"), false);
+	AcceptAction = NewAction(TEXT("IA_Accept"), false);
+	MarkerAction = NewAction(TEXT("IA_Marker"), false);
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -96,6 +99,9 @@ void ASVPlayerController::CreateInputObjects()
 	MappingContext->MapKey(InteractAction, EKeys::Gamepad_FaceButton_Right);
 	MappingContext->MapKey(SheetAction, EKeys::Tab);
 	MappingContext->MapKey(SheetAction, EKeys::Gamepad_Special_Right);
+	MappingContext->MapKey(InviteAction, EKeys::T);
+	MappingContext->MapKey(AcceptAction, EKeys::Y);
+	MappingContext->MapKey(MarkerAction, EKeys::M);
 
 	const FKey AbilityKeys[] = { EKeys::Q, EKeys::F, EKeys::G };
 	for (int32 I = 0; I < UE_ARRAY_COUNT(AbilityKeys); ++I)
@@ -153,6 +159,9 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindActionValueLambda(ReloadAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestReload(); } });
 	Input->BindActionValueLambda(InteractAction, ETriggerEvent::Started, [this](const FInputActionValue&) { Interact(); });
 	Input->BindActionValueLambda(SheetAction, ETriggerEvent::Started, [this](const FInputActionValue&) { bSheetOpen = !bSheetOpen; });
+	Input->BindActionValueLambda(InviteAction, ETriggerEvent::Started, [this](const FInputActionValue&) { SVInvite(FString()); });
+	Input->BindActionValueLambda(AcceptAction, ETriggerEvent::Started, [this](const FInputActionValue&) { SVAccept(FString()); });
+	Input->BindActionValueLambda(MarkerAction, ETriggerEvent::Started, [this](const FInputActionValue&) { SVMarker(); });
 	for (int32 I = 0; I < AbilityActions.Num(); ++I)
 	{
 		Input->BindActionValueLambda(AbilityActions[I], ETriggerEvent::Started, [this, I](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestAbility(I); } });
@@ -399,4 +408,29 @@ void ASVPlayerController::ClientAdminReply_Implementation(const FString& Reply)
 {
 	UE_LOG(LogSolarVoidPlayer, Display, TEXT("SVAdmin: %s"), *Reply);
 	ClientMessage(Reply);
+}
+
+void ASVPlayerController::SVInvite(const FString& Name)
+{
+	if (ASVCharacter* C = GetSVCharacter()) { C->RequestGroup(ESVGroupOp::Invite, Name); }
+}
+
+void ASVPlayerController::SVAccept(const FString& Name)
+{
+	if (ASVCharacter* C = GetSVCharacter()) { C->RequestGroup(ESVGroupOp::Accept, Name); }
+}
+
+void ASVPlayerController::SVLeave()
+{
+	if (ASVCharacter* C = GetSVCharacter()) { C->RequestGroup(ESVGroupOp::Leave, FString()); }
+}
+
+void ASVPlayerController::SVKick(const FString& Name)
+{
+	if (ASVCharacter* C = GetSVCharacter()) { C->RequestGroup(ESVGroupOp::Kick, Name); }
+}
+
+void ASVPlayerController::SVMarker()
+{
+	if (ASVCharacter* C = GetSVCharacter()) { C->RequestMarker(); }
 }

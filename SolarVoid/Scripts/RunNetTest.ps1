@@ -1,4 +1,4 @@
-# Network test: one dedicated server and two clients.
+﻿# Network test: one dedicated server and two clients.
 # Each client walks in a circle and must see the OTHER client's character move (via the server).
 # In the zone world (default) each client must also rebuild all zones with the server's layout hash.
 # In the zone world each client must also see people, animals or Echoes replicated and moving (M2), and the
@@ -12,10 +12,29 @@
 #   Scripts\RunNetTest.ps1 -Loop        M3: client 0 plays the core loop (kills with knife, rifle and running heavy melee, takes
 #                                       the Catalyst, banks it), then 0 remaining / final death / granted character; client 1
 #                                       logs out in a zone that then resets, logs in again and must die at login (GAME_SPEC 3.4)
+#   Scripts\RunNetTest.ps1 -Pvp         M4: three clients in the Anchor follow GAME_SPEC 10.1 with real knife swings: A hits B
+#                                       (no damage, flag), A cannot force the fight, B answers (no damage, PvP on), later hits
+#                                       kill A, the death ends the flags, a third player C is never hurt or in a fight, and
+#                                       C's own flag on B ends by time. The server log must show the same order.
+#   Scripts\RunNetTest.ps1 -Cheat       M4: one cheating client sends malformed requests straight to the server (bank from afar,
+#                                       items it does not carry, spoofed aim, fake invites, request floods, a 3x clock speed hack,
+#                                       a local teleport, replayed bank transfers). Every one must be refused and change nothing.
+#   Scripts\RunNetTest.ps1 -Players 8 -Lag 100 -Minutes 120
+#                                       M4: 8 bot players (SVNetCheckBot.cpp) play for 120 minutes with 100 ms round trip
+#                                       (-PktLag=50 each way); every bot must stay connected and playing to the end, and a 9th
+#                                       player must be refused. Server memory and CPU go to NetTest_Players.csv every minute.
 # Every run uses fresh accounts (?SVAccount=netc0 / netc1) in Saved\Logs\Scripts\NetTest_Accounts.
-param([switch]$Rendered, [int]$Seconds = 0, [ValidateSet('World', 'Dev')][string]$Map = 'World', [switch]$Collapse, [switch]$Loop)
+param([switch]$Rendered, [int]$Seconds = 0, [ValidateSet('World', 'Dev')][string]$Map = 'World', [switch]$Collapse, [switch]$Loop, [switch]$Pvp, [switch]$Cheat, [int]$Players = 0, [int]$Lag = 0, [double]$Minutes = 0)
+$Bots = $Players -gt 0
+if ($Bots -and $Minutes -le 0) { $Minutes = 5 }
+if ($Bots) { $Seconds = [int]($Minutes * 60) }
+$LagArgs = if ($Lag -gt 0) { @("-PktLag=$([int]($Lag / 2))") } else { @() }
 if ($Seconds -le 0) { $Seconds = if ($Collapse) { 80 } else { 40 } }
 . "$PSScriptRoot\Common.ps1"
+# A long run must not be frozen by Windows sleep (the second 2-hour soak lost 25 minutes to it). This only holds while this
+# PowerShell process runs; the power settings are not changed. ES_CONTINUOUS | ES_SYSTEM_REQUIRED.
+Add-Type -Namespace SolarVoid -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);' -ErrorAction SilentlyContinue
+[void][SolarVoid.Power]::SetThreadExecutionState([uint32]"0x80000001")
 $MapPath = if ($Map -eq 'World') { $WorldMap } else { $DevMap }
 $ZoneCount = 0
 $ServerExtra = @()
@@ -34,7 +53,7 @@ $Port = Get-ServerPort
 $ServerLog = Join-Path $LogDir 'NetTest_Server.log'
 $AccountsDir = Join-Path $LogDir 'NetTest_Accounts'
 Remove-Item $AccountsDir -Recurse -Force -ErrorAction SilentlyContinue
-$ServerArgs = @($UProject, $MapPath, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$ServerLog", "-SVAccountsDir=$AccountsDir") + $ServerExtra
+$ServerArgs = @($UProject, $MapPath, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$ServerLog", "-SVAccountsDir=$AccountsDir") + $ServerExtra + $LagArgs
 Remove-Item $ServerLog -ErrorAction SilentlyContinue
 $ServerProc = Start-Process -FilePath $EditorCmd -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
 
@@ -50,9 +69,10 @@ Write-Host "Server ready on port $Port (pid $($ServerProc.Id))."
 function Start-Client([int]$I, [string[]]$Extra, [string]$LogName) {
     $Log = Join-Path $LogDir $LogName
     Remove-Item $Log -ErrorAction SilentlyContinue
-    $Remotes = if ($Loop) { 0 } else { 1 }
+    $Remotes = if ($Loop -or $Pvp -or $Cheat -or $Bots) { 0 } else { 1 }
     $Common = @($UProject, "127.0.0.1:$($Port)?SVAccount=netc$I", '-game', '-SVNetCheck', "-SVNetCheckRemotes=$Remotes", "-SVNetCheckSeconds=$Seconds", "-SVNetCheckZones=$ZoneCount", '-nosound', '-unattended', "-abslog=$Log") + $Extra
-    if ($Map -eq 'World' -and -not $Loop) { $Common += @('-SVNetCheckLife=3') }
+    if ($Map -eq 'World' -and -not $Loop -and -not $Pvp -and -not $Cheat -and -not $Bots) { $Common += @('-SVNetCheckLife=3') }
+    $Common += $LagArgs
     if ($Rendered) {
         $ClientArgs = $Common + @('-windowed', '-ResX=960', '-ResY=540', "-WinX=$(20 + 980 * $I)", '-WinY=60', '-SVNetCheckShot')
         $Exe = $Editor
@@ -64,8 +84,12 @@ function Start-Client([int]$I, [string[]]$Extra, [string]$LogName) {
 }
 
 $Clients = @()
-foreach ($I in 0, 1) {
+$ClientIndexes = if ($Pvp) { 0, 1, 2 } elseif ($Cheat) { @(0) } elseif ($Bots) { 0..($Players - 1) } else { 0, 1 }
+foreach ($I in $ClientIndexes) {
     $Extra = @()
+    if ($Cheat) { $Extra += @('-SVNetCheckCheat', '-SVNetCheckTimeout=240') }
+    if ($Bots) { $Extra += @("-SVNetCheckBot=$I", "-SVNetCheckTimeout=$([int]($Minutes * 60 + 600))") }
+    if ($Pvp) { $Extra += @("-SVNetCheckPvp=$(@('A', 'B', 'C')[$I])", '-SVNetCheckTimeout=300') }
     if ($Collapse) {
         $Extra += @('-SVNetCheckExpectRespawn')
         if ($I -eq 0) { $Extra += @('-SVNetCheckCollapseAt=10') }
@@ -83,12 +107,33 @@ if ($Loop) {
     $Clients += Start-Client 1 @('-SVNetCheckExpectLoginDeath', '-SVNetCheckTimeout=180') 'NetTest_Client1_Relogin.log'
 }
 
-# Wait for both clients to finish (they quit themselves after the check).
-$Deadline = (Get-Date).AddMinutes($(if ($Loop) { 9 } else { 6 }))
+$Extra9 = $null
+if ($Bots) {
+    # Once every bot is in, a 9th player must be turned away.
+    $Deadline = (Get-Date).AddMinutes(5)
+    while (@(Select-String -Path $ServerLog -Pattern 'Player joined' -ErrorAction SilentlyContinue).Count -lt $Players -and (Get-Date) -lt $Deadline) { Start-Sleep -Seconds 2 }
+    $Extra9 = Start-Client $Players @('-SVNetCheckTimeout=60') "NetTest_Client$($Players)_Refused.log"
+    Write-Host "All $Players bots joined; a 9th player tries to join."
+}
+
+# Wait for the clients to finish (they quit themselves after the check). Bots: sample the server every minute.
+$Csv = Join-Path $LogDir 'NetTest_Players.csv'
+if ($Bots) { 'minute,server_mb,server_cpu_s,clients_running' | Set-Content $Csv }
+$Started = Get-Date
+$NextSample = $Started
+$Deadline = (Get-Date).AddMinutes($(if ($Bots) { $Minutes + 12 } elseif ($Loop -or $Pvp -or $Cheat) { 9 } else { 6 }))
 while (@($Clients | Where-Object { -not $_.Proc.HasExited }).Count -gt 0) {
     if ((Get-Date) -gt $Deadline) { Write-Warning "Clients timed out."; break }
+    if ($Bots -and (Get-Date) -ge $NextSample) {
+        $NextSample = $NextSample.AddMinutes(1)
+        $ServerProc.Refresh()
+        $Running = @($Clients | Where-Object { -not $_.Proc.HasExited }).Count
+        '{0},{1},{2},{3}' -f [int]((Get-Date) - $Started).TotalMinutes, [int]($ServerProc.WorkingSet64 / 1MB), [int]$ServerProc.TotalProcessorTime.TotalSeconds, $Running | Add-Content $Csv
+        if ($ServerProc.HasExited) { Write-Warning 'The server exited during the run.'; break }
+    }
     Start-Sleep -Seconds 2
 }
+if ($Extra9 -and -not $Extra9.Proc.HasExited) { Stop-Process -Id $Extra9.Proc.Id -Force }
 
 $AllPassed = $true
 foreach ($C in $Clients) {
@@ -134,6 +179,95 @@ if ($Map -eq 'World') {
         Write-Host "Loop: login death for netc1: $LoginDeath; final death for netc0: $Final; $(if ($Banked) { $Banked.Matches[0].Value } else { 'no bank deposit' })"
         if ($LoginDeath -lt 1 -or $Final -lt 1 -or -not $Banked) { $AllPassed = $false }
     }
+    if ($Pvp) {
+        # The server's own record of every player-on-player hit, in order (GAME_SPEC 10.1).
+        $Hits = @(Select-String -Path $ServerLog -Pattern 'SVPvpHit: (\S+) -> (\S+) (\w+) anchor=(\d)' -ErrorAction SilentlyContinue | ForEach-Object {
+            [pscustomobject]@{ From = $_.Matches[0].Groups[1].Value.Split('/')[0]; To = $_.Matches[0].Groups[2].Value.Split('/')[0]; Outcome = $_.Matches[0].Groups[3].Value; Anchor = $_.Matches[0].Groups[4].Value } })
+        $Problems = @()
+        $FirstAB = $Hits | Where-Object { $_.From -eq 'netc0' -and $_.To -eq 'netc1' } | Select-Object -First 1
+        if (-not $FirstAB -or $FirstAB.Outcome -ne 'flagged' -or $FirstAB.Anchor -ne '1') { $Problems += "A's first hit on B was not a no-damage flag in the Anchor ($($FirstAB.Outcome))" }
+        $Start = [array]::FindIndex([object[]]$Hits, [Predicate[object]]{ param($h) $h.Outcome -eq 'combat_started' })
+        if ($Start -lt 0) { $Problems += 'no fight ever started' }
+        else {
+            $Starter = $Hits[$Start]
+            if ($Starter.From -ne 'netc1' -or $Starter.To -ne 'netc0') { $Problems += "the fight was started by $($Starter.From) on $($Starter.To), not by B answering A" }
+            $Before = @($Hits[0..([Math]::Max(0, $Start - 1))] | Where-Object { $_.Outcome -eq 'damage' -and $Start -gt 0 })
+            if ($Before.Count -gt 0) { $Problems += "$($Before.Count) damaging hit(s) before the fight started" }
+            $ForceTries = @($Hits[0..$Start] | Where-Object { $_.From -eq 'netc0' -and $_.To -eq 'netc1' }).Count
+            if ($ForceTries -lt 2) { $Problems += "A tried to force the fight only $ForceTries time(s)" }
+            $Later = @($Hits | Select-Object -Skip ($Start + 1) | Where-Object { $_.From -eq 'netc1' -and $_.To -eq 'netc0' -and $_.Outcome -eq 'damage' }).Count
+            if ($Later -lt 1) { $Problems += 'no later hit by B on A did damage' }
+        }
+        $ThirdHurt = @($Hits | Where-Object { ($_.From -eq 'netc2' -or $_.To -eq 'netc2') -and $_.Outcome -in 'damage', 'combat_started' }).Count
+        if ($ThirdHurt -gt 0) { $Problems += "the third player C took part in $ThirdHurt damaging hit(s)" }
+        $AC = @($Hits | Where-Object { $_.From -eq 'netc0' -and $_.To -eq 'netc2' -and $_.Outcome -eq 'flagged' }).Count
+        if ($AC -lt 1) { $Problems += 'A never hit C' }
+        $KillA = Select-String -Path $ServerLog -Pattern 'SVDeath: netc0/.*Killed by netc1' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $KillA) { $Problems += 'A was not killed by B' }
+        $DeathEnds = Select-String -Path $ServerLog -Pattern 'SVPvp: netc0/\S+ died; \d+ flag\(s\) ended' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $DeathEnds) { $Problems += 'A''s death did not end the flags' }
+        $TimeEnds = Select-String -Path $ServerLog -Pattern 'SVPvp: flag netc2/\S+ -> netc1/\S+ ended \(time\)' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $TimeEnds) { $Problems += 'C''s flag on B did not end by time' }
+        $SelfDefence = Select-String -Path $ServerLog -Pattern 'SVPlayerKill: netc1/\S+ killed netc0/\S+: killed a player in self-defence' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $SelfDefence) { $Problems += 'B''s kill of A (who shot first) was not counted as self-defence' }
+        $Counts = $Hits | Group-Object Outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }
+        Write-Host "PvP: $($Hits.Count) player hit(s): $($Counts -join ', ')"
+        if ($Problems.Count -gt 0) { Write-Host "PvP problems: $($Problems -join '; ')"; $AllPassed = $false } else { Write-Host 'PvP order matches GAME_SPEC 10.1' }
+    }
+    if ($Bots) {
+        $Full = Select-String -Path $ServerLog -Pattern 'Refused .*: Server full.*' -ErrorAction SilentlyContinue | Select-Object -First 1
+        Write-Host "9th player: $(if ($Full) { $Full.Matches[0].Value } else { 'NOT refused' })"
+        if (-not $Full) { $AllPassed = $false }
+        $Honest = @(Select-String -Path $ServerLog -Pattern 'SVRequestRefused: (\S+) (.*)$' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[2].Value -replace '\d+(\.\d+)?', '#' })
+        $MoveRefused = @(Select-String -Path $ServerLog -Pattern 'SVMoveRefused' -ErrorAction SilentlyContinue).Count
+        Write-Host "Refused requests from the honest bots: $($Honest.Count); movement-clock detections: $MoveRefused"
+        $Honest | Group-Object | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,5} x {1}" -f $_.Count, $_.Name) }
+        $Deaths = @(Select-String -Path $ServerLog -Pattern 'SVDeath: ' -ErrorAction SilentlyContinue).Count
+        $Left = @(Select-String -Path $ServerLog -Pattern 'Player left|SVLogout' -ErrorAction SilentlyContinue).Count
+        $Hits = @(Select-String -Path $ServerLog -Pattern 'SVPvpHit: ' -ErrorAction SilentlyContinue).Count
+        $Groups = @(Select-String -Path $ServerLog -Pattern 'SVGroup: .*: ok' -ErrorAction SilentlyContinue).Count
+        $Markers = @(Select-String -Path $ServerLog -Pattern 'SVMarker' -ErrorAction SilentlyContinue).Count
+        $Banked = @(Select-String -Path $ServerLog -Pattern 'SVBank: .* deposit catalyst moved [1-9]' -ErrorAction SilentlyContinue).Count
+        $Collapses = @(Select-String -Path $ServerLog -Pattern 'SVZone \(\d+, \d+\) collapsed' -ErrorAction SilentlyContinue).Count
+        Write-Host "Server: $Deaths death(s), $Collapses zone collapse(s), $Hits player hit(s), $Groups group action(s), $Markers marker line(s), $Banked Catalyst deposit(s), $Left leave line(s)"
+        # Every death must be followed by a respawn within a minute (the bots press Space at once).
+        $DeadSince = @{}; $LongestDead = 0.0; $LongestWho = ''
+        foreach ($M in (Select-String -Path $ServerLog -Pattern '^\[(\d{4})\.(\d\d)\.(\d\d)-(\d\d)\.(\d\d)\.(\d\d):(\d{3})\].*(SVDeath|SVSpawn): (\S+) .*?(died|collapse death|respawned)' -ErrorAction SilentlyContinue)) {
+            $G = $M.Matches[0].Groups
+            $At = [datetime]::new([int]$G[1].Value, [int]$G[2].Value, [int]$G[3].Value, [int]$G[4].Value, [int]$G[5].Value, [int]$G[6].Value, [int]$G[7].Value)
+            if ($G[10].Value -eq 'respawned') {
+                if ($DeadSince.ContainsKey($G[9].Value)) { $S = ($At - $DeadSince[$G[9].Value]).TotalSeconds; if ($S -gt $LongestDead) { $LongestDead = $S; $LongestWho = $G[9].Value }; $DeadSince.Remove($G[9].Value) }
+            } else { $DeadSince[$G[9].Value] = $At }
+        }
+        Write-Host ("Longest time dead before respawning: {0:N0} s ({1}); still dead at the end: {2}" -f $LongestDead, $LongestWho, $DeadSince.Count)
+        if ($LongestDead -gt 60) { Write-Host 'A bot stayed dead for more than 60 s'; $AllPassed = $false }
+        $Rows = @(Import-Csv $Csv)
+        if ($Rows.Count -gt 0) { Write-Host "Server memory: first $($Rows[0].server_mb) MB, max $(($Rows | ForEach-Object { [double]$_.server_mb } | Measure-Object -Maximum).Maximum) MB, last $($Rows[-1].server_mb) MB over $($Rows.Count) sample(s); CPU $($Rows[-1].server_cpu_s) s" }
+        $Clients | ForEach-Object { Select-String -Path $_.Log -Pattern 'SVBot: .*' -ErrorAction SilentlyContinue | Select-Object -Last 1 } | ForEach-Object { Write-Host "  $($_.Matches[0].Value)" }
+    }
+    if ($Cheat) {
+        # Each kind of cheat must show up as a refusal on the server, and no cheat may move anything.
+        $Refused = @(Select-String -Path $ServerLog -Pattern 'SVRequestRefused: netc0/\S+ (.*)$' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        $Expect = [ordered]@{
+            'bank from afar' = 'used a bank from too far away'; 'object from afar' = 'from too far away'; 'not a usable object' = 'which is not a box, body or bank'
+            'equip not carried' = 'tried to equip rifle, which it does not carry'; 'use not carried' = 'tried to use rifle, which it does not carry'
+            'unknown item' = 'tried to use no_such_item'; 'unusable item' = 'tried to use knife, which cannot be used'
+            'ability slot' = 'used ability slot 5'; 'ability choice' = 'chose ability 9'; 'rank up' = 'ranked up ability slot 3'
+            'spoofed aim' = 'claimed an aim origin'; 'no direction' = 'attacked in no direction'; 'spoofed marker' = 'claimed a marker origin'
+            'invite self' = 'invited a player out of reach'; 'malformed group' = 'sent a malformed group request'; 'bad bank op' = 'sent a malformed bank transfer'
+            'flood' = 'is sending requests too fast'; 'bank replay' = 'repeated a bank transfer'
+        }
+        $Missing = @($Expect.Keys | Where-Object { $Want = $Expect[$_]; -not ($Refused | Where-Object { $_.Contains($Want) }) })
+        $NoOne = @(Select-String -Path $ServerLog -Pattern 'SVGroup: netc0/\S+ ESVGroupOp::(Invite|Kick) nobody_by_this_name: no such player online' -ErrorAction SilentlyContinue).Count
+        if ($NoOne -lt 2) { $Missing += 'invite/kick of a player who does not exist' }
+        $Speed = @(Select-String -Path $ServerLog -Pattern 'SVMoveRefused: netc0/' -ErrorAction SilentlyContinue).Count
+        if ($Speed -lt 1) { $Missing += 'speed hack never detected' }
+        $Moved = @(Select-String -Path $ServerLog -Pattern 'SVBank: netc0/\S+ (deposit|withdraw) catalyst moved (\d+)' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Matches[0].Groups[1].Value) $($_.Matches[0].Groups[2].Value)" })
+        Write-Host "Cheat: $($Refused.Count) refused request(s), $Speed speed-hack detection line(s); bank transfers that went through: $($Moved -join ', ')"
+        $Refused | Group-Object { $_ -replace '\d+(\.\d+)?', '#' } | ForEach-Object { Write-Host ("  {0,3} x {1}" -f $_.Count, $_.Name) }
+        if (($Moved -join ',') -ne 'deposit 3,withdraw 3,withdraw 0') { $Missing += "bank moves were [$($Moved -join ', ')], expected only the honest deposit 3, withdraw 3, withdraw 0" }
+        if ($Missing.Count -gt 0) { Write-Host "Cheats not refused: $($Missing -join '; ')"; $AllPassed = $false } else { Write-Host 'Every cheat was refused' }
+    }
     # Life simulation (M2): the last SVLife line from the server.
     $Life = Select-String -Path $ServerLog -Pattern 'SVLife people=.*' -ErrorAction SilentlyContinue | Select-Object -Last 1
     if ($Life) {
@@ -166,6 +300,6 @@ if ($Rendered) {
     foreach ($S in $Shots) { Write-Host "Screenshot: $($S.FullName)" }
 }
 
-if ($AllPassed -and $Joined -ge 2) { Write-Host 'NET TEST PASSED'; exit 0 }
+if ($AllPassed -and $Joined -ge $(if ($Cheat) { 1 } elseif ($Bots) { $Players } else { 2 })) { Write-Host 'NET TEST PASSED'; exit 0 }
 # (-Loop: three joins - client 1 logs in twice.)
 Write-Host 'NET TEST FAILED'; exit 1

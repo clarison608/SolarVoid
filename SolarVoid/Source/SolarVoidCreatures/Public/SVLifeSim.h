@@ -74,6 +74,8 @@ struct SOLARVOIDCREATURES_API FSVLifeRecord
 	int32 TargetPlayer = INDEX_NONE;
 	double BusyUntil = 0.0;
 	double NextAttack = 0.0;
+	/** A hurt person keeps running from the attacker until then (not saved). */
+	double ScaredUntil = 0.0;
 	TArray<FVector> Route;
 	int32 RouteIndex = 0;
 	int64 RouteVersion = -1;
@@ -117,6 +119,8 @@ struct SOLARVOIDCREATURES_API FSVLifeStats
 	int32 WaterViolations = 0;
 	int32 PlayerHits = 0;
 	int32 EchoesKilled = 0;
+	/** Citizens killed by players (M4). */
+	int32 PeopleKilled = 0;
 	int32 CarcassesEaten = 0;
 	double LongestTickMs = 0.0;
 	double MaxSpeedRatio = 0.0;
@@ -181,6 +185,11 @@ public:
 	 * players given to SetPlayers, or INDEX_NONE) and kills it at 0 Health. Returns true if it died; the record is then gone.
 	 */
 	bool DamageEcho(int32 Index, double Damage, double StaggerS, double Now, int32 AttackerPlayer);
+	/**
+	 * A player hurts a citizen (M4). Health starts at people.person_health on the first hit. A hurt person runs from
+	 * From; at 0 the person dies, leaves a body Echoes can eat, and the record is gone. Animals are not affected.
+	 */
+	bool DamagePerson(int32 Index, double Damage, double Now, const FVector& From);
 
 	/** A body Echoes can eat once (a dead player's, GAME_SPEC 5.2). Not saved: bodies vanish with a restart. */
 	uint64 AddCarcass(const FVector& Position, double Biomass);

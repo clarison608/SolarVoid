@@ -49,6 +49,10 @@ struct SOLARVOIDCORE_API FSVCharacterRecord
 	TArray<int32> KillsByStage;
 	int32 Deaths = 0;
 	FString LastDeathCause;
+	/** alignment.json min..max (owner ruling, M4). Gone with the character at final death. */
+	double Alignment = 0.0;
+	int32 CitizensKilled = 0;
+	int32 PlayersKilled = 0;
 	/** Bank and transfer request ids already applied, so a repeated request never moves anything twice (GAME_SPEC 11.4). */
 	TArray<FString> AppliedTransfers;
 
@@ -72,7 +76,8 @@ struct SOLARVOIDCORE_API FSVMemorial
 /** One player account: character slots, living characters and memorials (GAME_SPEC 6.6). */
 struct SOLARVOIDCORE_API FSVAccount
 {
-	static constexpr int32 SaveVersion = 1;
+	/** 2 (M4): characters gained alignment, citizens_killed and players_killed. Version 1 saves load with the defaults. */
+	static constexpr int32 SaveVersion = 2;
 
 	FString Name;
 	/** Buying the game includes one; admins grant more (GAME_SPEC 6.6, M3). */

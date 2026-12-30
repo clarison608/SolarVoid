@@ -100,6 +100,8 @@ public:
 
 	/** Server clock. Exact timers never leave the server (GAME_SPEC 10). */
 	FDateTime Now() const { return FDateTime::UtcNow(); }
+	/** Server: write the zone save now (admin save, clean shutdown). */
+	void SaveNow() const { SaveState(); }
 
 private:
 	struct FPendingBuild

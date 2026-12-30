@@ -44,6 +44,8 @@
   "requests": {
     "rate_per_s": 20.0,
     "burst": 40.0,
-    "aim_origin_tolerance_cm": 120.0
+    "aim_origin_tolerance_cm": 120.0,
+    "invite_reach_m": 10.0,
+    "marker_range_m": 500.0
   }
 }

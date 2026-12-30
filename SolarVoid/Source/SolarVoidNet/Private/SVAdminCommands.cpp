@@ -8,6 +8,8 @@
 #include "HAL/IConsoleManager.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
+#include "Misc/CoreMisc.h"
+#include "SVLifeSubsystem.h"
 #include "SVLootSubsystem.h"
 #include "SVPlayerController.h"
 #include "SVPlayerState.h"
@@ -228,6 +230,10 @@ FString ASVGameMode::AdminSetStat(const FString& Target, FName Stat, double Valu
 	{
 		return Error;
 	}
+	if (Body->IsDead())
+	{
+		return TEXT("That character is dead: respawn first");
+	}
 	return Body->ServerSetVital(Stat, Value) ? FString::Printf(TEXT("%s = %.1f"), *Stat.ToString(), Value)
 		: FString(TEXT("Stats: health, stamina, stability, hunger, thirst"));
 }
@@ -262,6 +268,81 @@ FString ASVGameMode::AdminInfo(const FString& Target)
 	return FString::Printf(TEXT("%s (%s): remaining %d, level %d, sum %d\n  health %.1f stamina %.1f stability %.1f hunger %.1f thirst %.1f\n  attributes:%s\n  carried:%s\n  bank:%s"),
 		*Record->Name, *Body->GetPlayerKey(), Record->LivesRemaining, A.Level(Data), A.Sum(), V.Health, V.Stamina, V.Stability, V.Hunger, V.Thirst,
 		*Attributes, Items.IsEmpty() ? TEXT(" nothing") : *Items, Banked.IsEmpty() ? TEXT(" nothing") : *Banked);
+}
+
+namespace
+{
+	FString StacksText(const FSVInventory& Inventory)
+	{
+		TArray<FString> Out;
+		for (const FSVItemStack& S : Inventory.Stacks)
+		{
+			Out.Add(FString::Printf(TEXT("%s x%d/%d"), *S.Item.ToString(), S.Count, S.Loaded));
+		}
+		Out.Sort();
+		return FString::Join(Out, TEXT(","));
+	}
+}
+
+FString ASVGameMode::AdminSnapshot(const FString& Tag)
+{
+	UWorld* World = GetWorld();
+	SaveAll();
+	if (USVLootSubsystem* Loot = World->GetSubsystem<USVLootSubsystem>()) { Loot->Save(); }
+	USVZoneManagerSubsystem* Zones = World->GetSubsystem<USVZoneManagerSubsystem>();
+	if (Zones && Zones->IsServerRunning()) { Zones->SaveNow(); }
+	if (USVLifeSubsystem* Life = World->GetSubsystem<USVLifeSubsystem>(); Life && Life->IsRunning()) { Life->SaveNow(); }
+
+	int32 Lines = 0;
+	auto Line = [&](const FString& Text) { ++Lines; UE_LOG(LogSolarVoidNet, Display, TEXT("SVSnap: %s %s"), *Tag, *Text); };
+	Line(FString::Printf(TEXT("time utc=%lld"), FDateTime::UtcNow().GetTicks()));
+	if (Zones && Zones->IsServerRunning())
+	{
+		TArray<FZoneCoord> Coords;
+		Zones->GetLifecycle().GetZones().GetKeys(Coords);
+		Coords.Sort([](const FZoneCoord& L, const FZoneCoord& R) { return L.Y != R.Y ? L.Y < R.Y : L.X < R.X; });
+		for (const FZoneCoord& C : Coords)
+		{
+			const FSVZoneRuntimeState& Z = Zones->GetLifecycle().GetZones()[C];
+			Line(FString::Printf(TEXT("zone %d,%d gen=%d state=%s collapse=%lld rebuild=%lld"), C.X, C.Y, Z.Generation,
+				SolarVoid::ZoneClock::StateName(Z.State), Z.CollapseUtc.GetTicks(), Z.RebuildUtc.GetTicks()));
+		}
+	}
+	TArray<FString> Names;
+	Accounts.GetKeys(Names);
+	Names.Sort();
+	for (const FString& Name : Names)
+	{
+		const FSVAccount& Account = Accounts[Name];
+		for (const FSVCharacterRecord& R : Account.Characters)
+		{
+			Line(FString::Printf(TEXT("char %s lives=%d alignment=%.1f citizens=%d players=%d deaths=%d level=%d equipped=%s carried=[%s] bank=[%s]"),
+				*KeyOf(Account, R), R.LivesRemaining, R.Alignment, R.CitizensKilled, R.PlayersKilled, R.Deaths, R.Level(FSVGameData::Get()),
+				*R.Equipped.ToString(), *StacksText(R.Inventory), *StacksText(R.Bank)));
+		}
+	}
+	for (const FSVPvpFlag& F : Pvp.GetFlags())
+	{
+		Line(FString::Printf(TEXT("flag %s->%s combat=%d left=%.1f"), *F.Attacker, *F.Target, F.bCombatActive ? 1 : 0, F.SecondsRemaining));
+	}
+	for (const FSVGroup& G : Groups.GetGroups())
+	{
+		Line(FString::Printf(TEXT("group %s"), *FString::Join(G.Members, TEXT(","))));
+	}
+	return FString::Printf(TEXT("Saved everything; snapshot \"%s\" logged (%d lines)"), *Tag, Lines);
+}
+
+FString ASVGameMode::AdminShutdown(double Seconds)
+{
+	FTimerHandle Handle;
+	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		const FString Result = AdminSnapshot(TEXT("shutdown"));
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVShutdown: %s; exiting"), *Result);
+		GLog->Flush();
+		RequestEngineExit(TEXT("sv.Admin.Shutdown"));
+	}), FMath::Max(0.1, Seconds), false);
+	return FString::Printf(TEXT("Saving and shutting down in %.1f s"), Seconds);
 }
 
 FString ASVGameMode::AdminResetZoneOf(const FString& Target)
@@ -344,6 +425,10 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminInfo(A[0]); });
 			Add(TEXT("sv.Admin.ResetZoneOf"), TEXT("sv.Admin.ResetZoneOf <me|player>: collapse the zone the player stands in after 1 s."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminResetZoneOf(A[0]); });
+			Add(TEXT("sv.Admin.Snapshot"), TEXT("sv.Admin.Snapshot [tag]: save everything now and log the saved state (SVSnap lines)."), 0,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSnapshot(A.Num() > 0 ? A[0] : FString(TEXT("admin"))); });
+			Add(TEXT("sv.Admin.Shutdown"), TEXT("sv.Admin.Shutdown [seconds]: save everything, log a snapshot and exit cleanly."), 0,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminShutdown(A.Num() > 0 ? FCString::Atod(*A[0]) : 1.0); });
 			Add(TEXT("sv.Admin.Save"), TEXT("sv.Admin.Save: save every character and the loot now."), 0,
 				[](ASVGameMode& M, const TArray<FString>&)
 				{
@@ -354,6 +439,12 @@ namespace
 					}
 					return FString(TEXT("Saved"));
 				});
+			Add(TEXT("sv.Admin.SetAlignment"), TEXT("sv.Admin.SetAlignment <me|player> <value>: set alignment (alignment.json min..max)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetAlignment(A[0], FCString::Atod(*A[1])); });
+			Add(TEXT("sv.Pvp.Info"), TEXT("sv.Pvp.Info: PvP flags, fights and counts (GAME_SPEC 10.1)."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.PvpInfo(); });
+			Add(TEXT("sv.Group.Info"), TEXT("sv.Group.Info: groups and their members."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.GroupInfo(); });
 			Add(TEXT("sv.Loot.Info"), TEXT("sv.Loot.Info: loot boxes, bodies, Catalyst drops and banks in the world."), 0,
 				[](ASVGameMode& M, const TArray<FString>&)
 				{

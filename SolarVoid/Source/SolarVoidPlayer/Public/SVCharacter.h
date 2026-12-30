@@ -37,7 +37,7 @@ class SOLARVOIDPLAYER_API ASVCharacter : public ACharacter, public ISVHittable
 	GENERATED_BODY()
 
 public:
-	ASVCharacter();
+	ASVCharacter(const FObjectInitializer& ObjectInitializer);
 
 	virtual void PostInitializeComponents() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -63,7 +63,18 @@ public:
 	void ServerSetAttribute(FName Attribute, int32 Value);
 	/** Admin: health, stamina, stability, hunger or thirst. */
 	bool ServerSetVital(FName Vital, double Value);
-	void ServerKill(const FString& Cause);
+	void ServerKill(const FString& Cause, const FString& KillerKey = FString());
+	/** Alignment (owner ruling, M4): adds Delta, clamped to alignment.json min..max, and logs the reason. */
+	void ServerAddAlignment(double Delta, const FString& Reason);
+	double GetServerAlignment() const { return Alignment; }
+	void ServerCountKill(bool bPlayer) { (bPlayer ? PlayersKilled : CitizensKilled) += 1; }
+	/** PvP flags, group and markers for this player's HUD (owner only). */
+	void ServerSetSocial(TArray<FSVNetPvpFlag> Flags, TArray<FSVNetGroupMember> Group, TArray<FSVNetMarker> Markers, TArray<FString> Invites);
+	/** A message shown large in the middle of the screen (PvP turning on, GAME_SPEC 10.1). */
+	UFUNCTION(Client, Reliable) void ClientAlert(const FString& Text, bool bUrgent);
+	UFUNCTION(Client, Reliable) void ClientNotice(const FString& Text);
+	/** Name with the alignment tier (for death reports). */
+	FString GetCharacterName() const;
 	bool IsDead() const { return bDead; }
 	bool IsLoaded() const { return bLoaded; }
 	const FString& GetPlayerKey() const { return PlayerKey; }
@@ -88,6 +99,10 @@ public:
 	void RequestBank(ESVBankOp Op, FName Item, int32 Count);
 	void SetSprinting(bool bWant);
 	void CloseBank() { bBankOpen = false; }
+	/** Group: Invite with an empty name invites the player in front of the camera. */
+	void RequestGroup(ESVGroupOp Op, const FString& Name);
+	/** Places this player's marker where the camera points. */
+	void RequestMarker();
 
 	// ---- Read by the HUD (owning client) ----
 
@@ -110,6 +125,15 @@ public:
 	double GetNoiseRadiusM() const;
 	/** Short feedback after a hit ("Hit", "Weak point", "Kill"), with the server time it happened. */
 	const FString& GetHitText(float& OutAt) const { OutAt = HitTextAt; return HitText; }
+	float GetAlignment() const { return NetAlignment; }
+	/** 0 Hostile, 1 Neutral, 2 Trusted: replicated to everyone (name tag). */
+	uint8 GetAlignmentTier() const { return AlignmentTier; }
+	FString GetAlignmentTierName() const;
+	const TArray<FSVNetPvpFlag>& GetPvpFlags() const { return NetPvpFlags; }
+	const TArray<FSVNetGroupMember>& GetGroup() const { return NetGroup; }
+	const TArray<FSVNetMarker>& GetMarkers() const { return NetMarkers; }
+	const TArray<FString>& GetInvites() const { return NetInvites; }
+	const FString& GetAlert(float& OutAt, bool& bOutUrgent) const { OutAt = AlertAt; bOutUrgent = bAlertUrgent; return AlertText; }
 	double ServerNow() const;
 
 	// ---- ISVHittable ----
@@ -117,7 +141,16 @@ public:
 	virtual bool SVIsAlive() const override { return !bDead; }
 	virtual double SVNoiseMultiplier() const override;
 
+	/** Server: requests refused for bad input (each one logged "SVRequestRefused: <key> <reason>"). */
+	int32 GetRefusedRequests() const { return RefusedRequests; }
+
 private:
+	/** The M4 cheater check (USVNetCheckSubsystem, -SVNetCheckCheat) sends malformed requests straight to these. */
+	friend class USVNetCheckSubsystem;
+	/** Logs and counts a refused request. The caller then changes nothing. */
+	void Refuse(const FString& Why);
+	int32 RefusedRequests = 0;
+
 	UFUNCTION(Server, Reliable) void ServerAttack(FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
 	UFUNCTION(Server, Reliable) void ServerReload();
 	UFUNCTION(Server, Reliable) void ServerEquip(FName Item);
@@ -128,11 +161,13 @@ private:
 	UFUNCTION(Server, Reliable) void ServerRankUp(int32 Slot);
 	UFUNCTION(Server, Reliable) void ServerBank(ESVBankOp Op, FName Item, int32 Count, const FString& RequestId);
 	UFUNCTION(Server, Reliable) void ServerSetSprint(bool bWant);
+	UFUNCTION(Server, Reliable) void ServerGroup(ESVGroupOp Op, const FString& Name, ASVCharacter* Target);
+	UFUNCTION(Server, Reliable) void ServerMarker(FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION() void OnRep_AlignmentTier();
 
 	UFUNCTION(Client, Reliable) void ClientOpenBank(bool bOpen);
 	UFUNCTION(Client, Reliable) void ClientTimesense(float SecondsLeft, float Duration, const FString& Zone);
 	UFUNCTION(Client, Unreliable) void ClientHitConfirm(bool bWeakPoint, bool bKilled);
-	UFUNCTION(Client, Reliable) void ClientNotice(const FString& Text);
 
 	/** Applies player.json and visuals.json. Gameplay code never names a model directly. */
 	void ApplyGameData();
@@ -175,10 +210,16 @@ private:
 	UPROPERTY(Replicated) TArray<FSVNetAbility> NetAbilities;
 	UPROPERTY(Replicated) TArray<FName> NetChoices;
 	UPROPERTY(Replicated) float ReloadUntil = 0.0f;
+	UPROPERTY(Replicated) float NetAlignment = 0.0f;
+	UPROPERTY(Replicated) TArray<FSVNetPvpFlag> NetPvpFlags;
+	UPROPERTY(Replicated) TArray<FSVNetGroupMember> NetGroup;
+	UPROPERTY(Replicated) TArray<FSVNetMarker> NetMarkers;
+	UPROPERTY(Replicated) TArray<FString> NetInvites;
 	// Replicated to everyone.
 	UPROPERTY(Replicated) FName Equipped;
 	UPROPERTY(Replicated) bool bSprinting = false;
 	UPROPERTY(Replicated) bool bDead = false;
+	UPROPERTY(ReplicatedUsing = OnRep_AlignmentTier) uint8 AlignmentTier = 1;
 
 	// Server state.
 	TSharedPtr<FSVPlayerServices> Services;
@@ -198,12 +239,17 @@ private:
 	FVector LastServerLocation = FVector::ZeroVector;
 	double SecondsSurvived = 0.0;
 	double LastAttackAt = -1000.0;
+	/** Fire rate on the server (weapons.json rate_tolerance, rate_jitter_s). */
+	FSVAttackClock AttackClock;
 	double HushUntil = 0.0;
 	double MendUntil = 0.0;
 	double MendPerS = 0.0;
 	double NextPublish = 0.0;
 	FString LastDamageCause;
 	int32 BankTransfers = 0;
+	double Alignment = 0.0;
+	int32 CitizensKilled = 0;
+	int32 PlayersKilled = 0;
 	FSVRateLimiter Requests = FSVRateLimiter(20.0, 40.0);
 	FTimerHandle ReloadTimer;
 
@@ -216,4 +262,9 @@ private:
 	FString HitText;
 	float HitTextAt = -1000.0f;
 	FRotator TremorOffset = FRotator::ZeroRotator;
+	/** Clients refresh the name tag now and then: the character name and tier replicate after the body. */
+	double NextLabelRefresh = 0.0;
+	FString AlertText;
+	float AlertAt = -1000.0f;
+	bool bAlertUrgent = false;
 };

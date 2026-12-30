@@ -406,6 +406,10 @@ void FSVLifeSim::ThinkPerson(int32 Index, double Now)
 {
 	FSVLifeRecord& R = Records[Index];
 	const FSVPeopleData& P = Data->Echoes.People;
+	if (Now < R.ScaredUntil && R.Mind == ESVMind::Flee)
+	{
+		return;
+	}
 	TArray<int32> Around;
 	auto NearestOf = [&](double RadiusCm, TFunctionRef<bool(const FSVLifeRecord&)> Pred) -> int32
 	{
@@ -860,6 +864,50 @@ bool FSVLifeSim::DamageEcho(int32 Index, double Damage, double StaggerS, double 
 		R.TargetCarcass = 0;
 		R.Goal = Players[AttackerPlayer].Position;
 	}
+	return false;
+}
+
+bool FSVLifeSim::DamagePerson(int32 Index, double Damage, double Now, const FVector& From)
+{
+	if (!Records.IsValidIndex(Index) || Records[Index].Kind != ESVLifeKind::Person || Damage <= 0.0)
+	{
+		return false;
+	}
+	FSVLifeRecord& R = Records[Index];
+	const FSVPeopleData& P = Data->Echoes.People;
+	if (R.Health <= 0.0f)
+	{
+		R.Health = float(P.PersonHealth);
+	}
+	R.Health = float(R.Health - Damage);
+	if (R.Health <= 0.0f)
+	{
+		const uint64 Id = R.Id;
+		const FVector Where = R.Position;
+		Origins.Remove(R.Id);
+		Remove(Index);
+		Stats.PeopleKilled += 1;
+		// The body is food like any other (GAME_SPEC 5.2).
+		AddCarcass(Where, SolarVoid::Life::PreyBiomass(*Data, false, false));
+		if (OnRemoved)
+		{
+			OnRemoved(Id);
+		}
+		return true;
+	}
+	FVector Away = (R.Position - From).GetSafeNormal2D();
+	if (Away.IsNearlyZero())
+	{
+		Away = R.Heading;
+	}
+	const double RangeCm = P.FleeRangeM * CmPerM;
+	FVector Goal;
+	if (Nav->NearestPassable(R.Position + Away * RangeCm * 2.0, RangeCm, Goal))
+	{
+		R.Goal = Goal;
+	}
+	R.Mind = ESVMind::Flee;
+	R.ScaredUntil = Now + P.PersonFleeWhenHurtS;
 	return false;
 }
 

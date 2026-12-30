@@ -78,6 +78,62 @@ struct SOLARVOIDPLAYER_API FSVDeathReport
 	UPROPERTY() TArray<int32> KillsByStage;
 };
 
+/** One PvP flag as one of its two players sees it (GAME_SPEC 13: active flags with time left, in Anchors). */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetPvpFlag
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FString Other;
+	/** True: I attacked them (they may start a fight). False: they attacked me (I may). */
+	UPROPERTY() bool bOutgoing = false;
+	UPROPERTY() bool bCombat = false;
+	UPROPERTY() float SecondsLeft = 0.0f;
+
+	bool operator==(const FSVNetPvpFlag& O) const { return Other == O.Other && bOutgoing == O.bOutgoing && bCombat == O.bCombat && FMath::RoundToInt(SecondsLeft) == FMath::RoundToInt(O.SecondsLeft); }
+};
+
+/** A group member for the group panel. */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetGroupMember
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FString Name;
+	UPROPERTY() bool bLeader = false;
+	UPROPERTY() bool bOnline = false;
+	UPROPERTY() float HealthFraction = 0.0f;
+	UPROPERTY() FVector_NetQuantize Location = FVector::ZeroVector;
+
+	bool operator==(const FSVNetGroupMember& O) const
+	{
+		return Name == O.Name && bLeader == O.bLeader && bOnline == O.bOnline && HealthFraction == O.HealthFraction && FVector(Location).Equals(O.Location, 100.0);
+	}
+};
+
+/** A shared marker the owner can see (their own or a group member's). */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetMarker
+{
+	GENERATED_BODY()
+
+	UPROPERTY() FString Owner;
+	UPROPERTY() FVector_NetQuantize Location = FVector::ZeroVector;
+	UPROPERTY() float SecondsLeft = 0.0f;
+
+	bool operator==(const FSVNetMarker& O) const { return Owner == O.Owner && FVector(Location).Equals(O.Location, 1.0) && FMath::RoundToInt(SecondsLeft / 10.0f) == FMath::RoundToInt(O.SecondsLeft / 10.0f); }
+};
+
+/** Group requests (GAME_SPEC 10). Arg is a character name; Invite with an empty Arg uses the player in front. */
+UENUM()
+enum class ESVGroupOp : uint8
+{
+	Invite,
+	Accept,
+	Leave,
+	Kick,
+};
+
 /**
  * What a player body needs from the rest of the game. The Player module depends only on Core (GAME_SPEC 11.1), so the
  * game mode (SolarVoidNet) fills these in when it spawns a character. All are called on the server.
@@ -90,6 +146,15 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<bool(const FVector& Location, double& OutSecondsLeft, FString& OutZone)> ZoneSecondsLeft;
 	/** A noise every Echo may hear (GAME_SPEC 5.4: one noise system). */
 	TFunction<void(const FVector& Location, double RadiusCm, AActor* Instigator)> ReportNoise;
-	/** The body reached 0 Health. */
-	TFunction<void(ASVCharacter& Body, const FString& Cause)> OnDied;
+	/** The body reached 0 Health. KillerKey: the player whose hit killed it, or empty. */
+	TFunction<void(ASVCharacter& Body, const FString& Cause, const FString& KillerKey)> OnDied;
+	/**
+	 * A direct weapon hit by one player on another (GAME_SPEC 10, 10.1). True: apply the damage. The game mode decides
+	 * flags and tells both players.
+	 */
+	TFunction<bool(ASVCharacter& Attacker, ASVCharacter& Victim, bool bDirectHit)> ResolvePlayerHit;
+	/** A validated group request. Target: the player in front, for Invite with no name. */
+	TFunction<void(ASVCharacter& Body, ESVGroupOp Op, const FString& Arg, ASVCharacter* Target)> GroupRequest;
+	/** A validated marker request. */
+	TFunction<void(ASVCharacter& Body, const FVector& Location)> PlaceMarker;
 };

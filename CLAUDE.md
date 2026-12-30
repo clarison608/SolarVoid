@@ -4,7 +4,7 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 
 - Repo root: `D:\SolarVoid` (GitHub: clarison608/SolarVoid). Unreal project: `SolarVoid/SolarVoid.uproject`.
 - Engine: UE 5.8.4 launcher build at `D:\Epic Games\UE_5.8` (override with env `UE_ROOT`). Check engine APIs against its source in `Engine/Source`, not memory.
-- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** done 2026-12-30: people, animals and Echoes, stages 1-3 only. **M3 (Survival and progression)** built 2026-12-30. Next: M4. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
+- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** done 2026-12-30: people, animals and Echoes, stages 1-3 only. **M3 (Survival and progression)** built 2026-12-30. **M4 (Full multiplayer)** built 2026-12-30. Next: M5. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
 
 ## Commands (PowerShell, from `SolarVoid/`)
 
@@ -13,6 +13,8 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 | Build | `Scripts\Build.ps1` | Builds `SolarVoidEditor Win64 Development`. **Close the editor first.** |
 | Tests | `Scripts\RunTests.ps1 [-Filter SolarVoid.Core]` | Headless automation tests; prints pass/fail per test. Report in `Saved/Logs/Scripts/TestReport`. |
 | Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Loop] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move, rebuild all 25 zones with the server's layout hash and see people/Echoes replicated and moving; the server's `SVLife` line must show no audit violations and `origins=ok`. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Loop` (M3): client 0 plays the core loop through real requests (knife, standing rifle and running heavy-melee kills must raise the right attributes; take the Catalyst; bank it in the Anchor), then 0 remaining, final death and a granted character; client 1 logs out in a zone that then resets and must die at its next login. Fresh accounts each run. `-Rendered` shows windows and saves screenshots. |
+| Net test M4 | `Scripts\RunNetTest.ps1 -Pvp` / `-Cheat` / `-Players 8 -Lag 100 -Minutes 120` | `-Pvp`: three clients act out GAME_SPEC 10.1 in the Anchor with real knife swings; the server's `SVPvpHit` order is checked too. `-Cheat`: one client sends malformed requests straight to the server functions (bank from afar, items it does not carry, spoofed aim, fake invites, floods, a 3x clock speed hack, a local teleport, replayed bank ids); each must be refused (`SVRequestRefused` / `SVMoveRefused`) with no change. `-Players N -Lag ms -Minutes m`: N bots (`SVNetCheckBot.cpp`) play for m minutes at `-PktLag=ms/2` each way; all must stay connected; a 9th player must be refused; server memory/CPU per minute in `NetTest_Players.csv`. |
+| Restart | `Scripts\RunRestartTest.ps1` | Three server runs on one save: set up items, bank, alignment, group and a PvP flag; clean shutdown (`sv.Admin.Shutdown`); verify and change; autosave; `Stop-Process -Force`; verify. Compares the server's `SVSnap` snapshots (zone timers exactly) and checks every save file still parses. |
 | Soak | `Scripts\RunSoak.ps1 [-Minutes 60] [-TimeScale 720]` | Server + 2 idle clients while zones swap; memory per minute in `Soak_Memory.csv`; fails on a crash, a hash mismatch, >10% memory growth or any `SVLife` audit problem. |
 | Server | `Scripts\RunServer.ps1 [-Map ...] [-Extra '-SVZoneFresh']` | Dedicated server on `Data/server.json` port (7777), default map `L_World`. Zone states persist in `Saved/SolarVoid/zones.json` (delete or `-SVZoneFresh` to reset). |
 | Client | `Scripts\RunClient.ps1 -Index 0` / `-Index 1` | Windowed client connecting to 127.0.0.1. |
@@ -82,7 +84,19 @@ Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that 
 - **Log lines tests read:** `SVSpawn`, `SVDeath`, `SVRespawnViolation` (must never appear), `SVLootViolation` (must never appear), `SVBank`, `SVLoot`, `SVProgress`, `SVHit`, `SVCatalystDrop`.
 - **Keys:** WASD, mouse, Space, Shift sprint, Ctrl crouch, LMB attack, R reload, E use, Q/F/G abilities, Tab sheet; 1-3 weapons / ability choice / rank up / bank actions depending on what is open, 4 Catalyst, 5 eat, 6 drink, 7 holster.
 
+## Full multiplayer (M4)
+
+- **Core:** `SVPvpRules.h` (Anchor flags, fights, first shots, alignment per kill), `SVGroups.h` (groups of 6, invites, markers), `SVSaveFile.h` (atomic writes: temp file then move; unreadable files moved aside). Alignment numbers: `Data/alignment.json`.
+- **Net:** `SVGameModeSocial.cpp` (player hits through `ResolvePlayerHit`, flags, deaths, alignment, groups, markers, social save `<zone save>_social.json`, HUD feed each second).
+- **Player:** every bad request goes through `ASVCharacter::Refuse` (`SVRequestRefused: <key> <reason>`). `USVMovementComponent` logs speed hacks (`SVMoveRefused`); detection is switched on in `Config/DefaultGame.ini`.
+- **Keys:** T invite the player in front, Y accept, M marker. **Client console:** `SVInvite [name]`, `SVAccept`, `SVLeave`, `SVKick name`, `SVMarker`.
+- **Admin:** `sv.Admin.SetAlignment <t> v`, `sv.Pvp.Info`, `sv.Group.Info`, `sv.Admin.Snapshot [tag]`, `sv.Admin.Shutdown [s]`.
+- **Log lines tests read:** `SVPvpHit`, `SVPvp`, `SVPlayerKill`, `SVCitizenKill`, `SVPersonKilled`, `SVAlignment`, `SVGroup`, `SVMarker`, `SVRequestRefused`, `SVMoveRefused`, `SVAutosave`, `SVSnap`, `SVShutdown`, `SVBot`.
+- **Test harness:** `USVNetCheckSubsystem` modes live in `SVNetCheck*.cpp` (Loop, Pvp, Cheat, Restart, Bot); it is a friend of `ASVCharacter` so the cheat mode can call the server functions directly.
+
 ## Gotchas
+
+- A UENUM sent in an RPC is packed into just enough bits for its values: an out-of-range value arrives as a different valid one. Plain `enum class : uint8` arrives whole.
 
 - Never pass `-NoShaderCompile` to the headless editor: it crashes on its first frame ("Null assigned to TNotNull").
 - PowerShell 5.1 `Start-Process -ArgumentList` does not quote array items with spaces; quote them yourself (see `RunTests.ps1`).

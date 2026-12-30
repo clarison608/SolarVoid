@@ -147,6 +147,9 @@ namespace
 		O->SetBoolField(TEXT("in_anchor"), C.bInAnchor);
 		O->SetNumberField(TEXT("seconds_survived"), C.SecondsSurvived);
 		O->SetArrayField(TEXT("kills_by_stage"), IntList(C.KillsByStage));
+		O->SetNumberField(TEXT("alignment"), C.Alignment);
+		O->SetNumberField(TEXT("citizens_killed"), C.CitizensKilled);
+		O->SetNumberField(TEXT("players_killed"), C.PlayersKilled);
 		O->SetNumberField(TEXT("deaths"), C.Deaths);
 		O->SetStringField(TEXT("last_death_cause"), C.LastDeathCause);
 		FJsonVals Transfers;
@@ -238,6 +241,11 @@ namespace
 		C.KillsByStage = ReadIntList(O, TEXT("kills_by_stage"));
 		C.KillsByStage.SetNumZeroed(Data.Echoes.Stages.Num());
 		C.Deaths = int32(O.GetNumberField(TEXT("deaths")));
+		// Version 1 had no alignment: migrate to the starting value.
+		double Number = 0.0;
+		C.Alignment = Data.Alignment.Clamp(O.TryGetNumberField(TEXT("alignment"), Number) ? Number : Data.Alignment.Start);
+		C.CitizensKilled = O.TryGetNumberField(TEXT("citizens_killed"), Number) ? int32(Number) : 0;
+		C.PlayersKilled = O.TryGetNumberField(TEXT("players_killed"), Number) ? int32(Number) : 0;
 		C.LastDeathCause = O.GetStringField(TEXT("last_death_cause"));
 		const FJsonVals* Transfers = nullptr;
 		if (O.TryGetArrayField(TEXT("applied_transfers"), Transfers))
@@ -332,6 +340,7 @@ namespace SolarVoid::Characters
 		C.LivesRemaining = FSVLives::NewCharacter(Data.Progression).LivesRemaining;
 		C.Attributes = FSVAttributeSet::NewCharacter(Data);
 		C.KillsByStage.SetNumZeroed(Data.Echoes.Stages.Num());
+		C.Alignment = Data.Alignment.Start;
 		PrepareRespawn(Data, C);
 		OutCharacter = &Account.Characters.Add_GetRef(MoveTemp(C));
 		return true;

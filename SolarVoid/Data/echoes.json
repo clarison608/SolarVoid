@@ -98,6 +98,8 @@
     "person_capsule_radius_cm": 34,
     "person_capsule_half_height_cm": 90,
     "animal_capsule_radius_cm": 40,
-    "animal_capsule_half_height_cm": 45
+    "animal_capsule_half_height_cm": 45,
+    "person_health": 50.0,
+    "person_flee_when_hurt_s": 20.0
   }
 }

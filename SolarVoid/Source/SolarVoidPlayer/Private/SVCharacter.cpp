@@ -1,4 +1,6 @@
 #include "SVCharacter.h"
+#include "SVMovementComponent.h"
+#include "SVPlayerState.h"
 
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -43,7 +45,8 @@ namespace
 	}
 }
 
-ASVCharacter::ASVCharacter()
+ASVCharacter::ASVCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<USVMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
@@ -87,6 +90,12 @@ void ASVCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetAbilities, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetChoices, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, ReloadUntil, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetAlignment, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetPvpFlags, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetGroup, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetMarkers, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetInvites, COND_OwnerOnly);
+	DOREPLIFETIME(ASVCharacter, AlignmentTier);
 	DOREPLIFETIME(ASVCharacter, Equipped);
 	DOREPLIFETIME(ASVCharacter, bSprinting);
 	DOREPLIFETIME(ASVCharacter, bDead);
@@ -163,10 +172,64 @@ void ASVCharacter::ApplyGameData()
 	RefreshLabel();
 }
 
-FString ASVCharacter::GetLabelText() const
+FString ASVCharacter::GetCharacterName() const
 {
 	const APlayerState* PS = GetPlayerState();
+	const ASVPlayerState* SVPS = Cast<ASVPlayerState>(PS);
+	if (SVPS && !SVPS->CharacterName.IsEmpty())
+	{
+		return SVPS->CharacterName;
+	}
 	return PS ? PS->GetPlayerName() : FString();
+}
+
+FString ASVCharacter::GetAlignmentTierName() const
+{
+	const FSVAlignmentData& A = FSVGameData::Get().Alignment;
+	return AlignmentTier == 0 ? A.HostileName : (AlignmentTier == 2 ? A.TrustedName : A.NeutralName);
+}
+
+FString ASVCharacter::GetLabelText() const
+{
+	// Others see the alignment tier next to the name (owner ruling, M4: shown, no other effect yet).
+	const FString Name = GetCharacterName();
+	return Name.IsEmpty() ? Name : FString::Printf(TEXT("%s [%s]"), *Name, *GetAlignmentTierName());
+}
+
+void ASVCharacter::OnRep_AlignmentTier()
+{
+	RefreshLabel();
+}
+
+void ASVCharacter::ServerAddAlignment(double Delta, const FString& Reason)
+{
+	if (!bLoaded)
+	{
+		return;
+	}
+	const FSVAlignmentData& A = FSVGameData::Get().Alignment;
+	const double Before = Alignment;
+	Alignment = A.Clamp(Alignment + Delta);
+	NetAlignment = float(Alignment);
+	AlignmentTier = A.IsHostile(Alignment) ? 0 : (Alignment >= A.TrustedAtOrAbove ? 2 : 1);
+	RefreshLabel();
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVAlignment: %s %+.2f (%s): %.2f -> %.2f %s"), *PlayerKey, Delta, *Reason, Before, Alignment, *GetAlignmentTierName());
+}
+
+void ASVCharacter::ServerSetSocial(TArray<FSVNetPvpFlag> Flags, TArray<FSVNetGroupMember> Group, TArray<FSVNetMarker> Markers, TArray<FString> Invites)
+{
+	if (NetPvpFlags != Flags) { NetPvpFlags = MoveTemp(Flags); }
+	if (NetGroup != Group) { NetGroup = MoveTemp(Group); }
+	if (NetMarkers != Markers) { NetMarkers = MoveTemp(Markers); }
+	if (NetInvites != Invites) { NetInvites = MoveTemp(Invites); }
+}
+
+void ASVCharacter::ClientAlert_Implementation(const FString& Text, bool bUrgent)
+{
+	AlertText = Text;
+	AlertAt = float(ServerNow());
+	bAlertUrgent = bUrgent;
+	UE_LOG(LogSolarVoidPlayer, Display, TEXT("SVAlert: %s"), *Text);
 }
 
 void ASVCharacter::RefreshLabel()
@@ -232,6 +295,11 @@ void ASVCharacter::Tick(float DeltaSeconds)
 	if (GetNetMode() == NM_DedicatedServer)
 	{
 		return;
+	}
+	if (GetWorld()->GetTimeSeconds() >= NextLabelRefresh)
+	{
+		NextLabelRefresh = GetWorld()->GetTimeSeconds() + 1.0;
+		RefreshLabel();
 	}
 
 	if (IsLocallyControlled())
@@ -301,9 +369,13 @@ void ASVCharacter::ServerLoad(const FSVCharacterRecord& Record, const FString& I
 	KillsByStage.SetNumZeroed(Data.Echoes.Stages.Num());
 	AppliedTransfers = Record.AppliedTransfers;
 	SecondsSurvived = Record.SecondsSurvived;
+	CitizensKilled = Record.CitizensKilled;
+	PlayersKilled = Record.PlayersKilled;
+	Alignment = Record.Alignment;
+	bLoaded = true;
+	ServerAddAlignment(0.0, TEXT("loaded"));
 	LastServerLocation = GetActorLocation();
 	bDead = false;
-	bLoaded = true;
 	CheckAbilitySlots();
 	PublishInventory();
 	UpdateMovementSpeed();
@@ -325,6 +397,9 @@ void ASVCharacter::ServerSave(FSVCharacterRecord& Record) const
 	Record.KillsByStage = KillsByStage;
 	Record.AppliedTransfers = AppliedTransfers;
 	Record.SecondsSurvived = SecondsSurvived;
+	Record.Alignment = Alignment;
+	Record.CitizensKilled = CitizensKilled;
+	Record.PlayersKilled = PlayersKilled;
 }
 
 void ASVCharacter::ServerTick(float DeltaSeconds)
@@ -462,7 +537,7 @@ bool ASVCharacter::ServerSetVital(FName Vital, double Value)
 	return true;
 }
 
-void ASVCharacter::ServerKill(const FString& Cause)
+void ASVCharacter::ServerKill(const FString& Cause, const FString& KillerKey)
 {
 	if (bDead || !HasAuthority())
 	{
@@ -477,7 +552,7 @@ void ASVCharacter::ServerKill(const FString& Cause)
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVBodyDied: %s at %s: %s"), *PlayerKey, *GetActorLocation().ToCompactString(), *Cause);
 	if (Services && Services->OnDied)
 	{
-		Services->OnDied(*this, Cause);
+		Services->OnDied(*this, Cause, KillerKey);
 	}
 }
 
@@ -491,7 +566,7 @@ void ASVCharacter::SVApplyHit(const FSVHit& Hit)
 	LastDamageCause = Hit.Cause;
 	if (Vitals.Health <= 0.0)
 	{
-		ServerKill(Hit.Cause);
+		ServerKill(Hit.Cause, Hit.InstigatorKey);
 	}
 	else
 	{
@@ -508,6 +583,12 @@ double ASVCharacter::SVNoiseMultiplier() const
 	return bLoaded ? SolarVoid::PlayerRules::NoiseMultiplier(FSVGameData::Get(), Attributes) : 1.0;
 }
 
+void ASVCharacter::Refuse(const FString& Why)
+{
+	RefusedRequests += 1;
+	UE_LOG(LogSolarVoidPlayer, Warning, TEXT("SVRequestRefused: %s %s"), *PlayerKey, *Why);
+}
+
 bool ASVCharacter::ConsumeRequest()
 {
 	if (!bLoaded || bDead)
@@ -516,7 +597,7 @@ bool ASVCharacter::ConsumeRequest()
 	}
 	if (!Requests.TryConsume(ServerNow()))
 	{
-		UE_LOG(LogSolarVoidPlayer, Warning, TEXT("SVRequestRefused: %s is sending requests too fast"), *PlayerKey);
+		Refuse(TEXT("is sending requests too fast"));
 		return false;
 	}
 	return true;
@@ -587,25 +668,29 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 	const FSVWeaponDef* Weapon = EquippedWeapon(&Stack);
 	if (!Weapon || !Stack)
 	{
+		Refuse(TEXT("attacked with no weapon in hand"));
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		Refuse(TEXT("attacked in no direction"));
 		return;
 	}
 	const double Now = ServerNow();
 	// Rate: never faster than the weapon allows (with a little tolerance for network jitter).
 	const double MinGap = (1.0 / Weapon->RatePerS) * (1.0 - Data.Weapons.RateTolerance);
-	if (Now - LastAttackAt < MinGap)
+	if (!AttackClock.TryAttack(Now, MinGap, Data.Weapons.RateJitterS))
 	{
+		Refuse(TEXT("attacked faster than the weapon allows"));
 		return;
 	}
 	// The attack starts at this body's eyes, wherever the client claims.
 	FVector From = Origin;
 	if (FVector::Dist(From, EyeLocation()) > Data.Player.AimOriginToleranceCm)
 	{
+		Refuse(FString::Printf(TEXT("claimed an aim origin %.1f m from its eyes (the eyes are used)"), FVector::Dist(From, EyeLocation()) / CmPerM));
 		From = EyeLocation();
-	}
-	const FVector Dir = FVector(Direction).GetSafeNormal();
-	if (Dir.IsNearlyZero())
-	{
-		return;
 	}
 	if (Weapon->Kind == ESVWeaponKind::Melee)
 	{
@@ -650,8 +735,8 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	{
 		AActor* Actor = Hit.GetActor();
 		const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
-		// No player-against-player damage before M4 (PvP and Anchor flags).
-		if (Hittable && !Cast<ASVCharacter>(Actor) && Hittable->SVIsAlive())
+		// Players too (M4): whether a hit on a player does damage is the game mode's call (GAME_SPEC 10.1).
+		if (Hittable && Hittable->SVIsAlive())
 		{
 			Target = Actor;
 			Where = Hit.ImpactPoint;
@@ -663,6 +748,20 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 		}
 	}
 	MakeNoise(Weapon.NoiseM);
+	if (UE_LOG_ACTIVE(LogSolarVoidPlayer, Verbose))
+	{
+		FString Others;
+		for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It != this)
+			{
+				Others += FString::Printf(TEXT(" %s@%s(%.0f cm)"), *It->GetPlayerKey().Left(5), *It->GetActorLocation().ToCompactString(), FVector::Dist(It->GetActorLocation(), Origin));
+			}
+		}
+		UE_LOG(LogSolarVoidPlayer, Verbose, TEXT("SVSwing: %s from %s dir %s range %.1f m: %d contact(s), first %s, target %s; others:%s"), *PlayerKey,
+			*Origin.ToCompactString(), *Direction.ToCompactString(), Weapon.RangeM, Hits.Num(),
+			Hits.Num() > 0 && Hits[0].GetActor() ? *Hits[0].GetActor()->GetName() : TEXT("none"), Target ? *Target->GetName() : TEXT("none"), *Others);
+	}
 	if (!Target)
 	{
 		return;
@@ -712,7 +811,7 @@ void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, c
 	}
 	AActor* Actor = Hit.GetActor();
 	const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
-	if (!Hittable || Cast<ASVCharacter>(Actor) || !Hittable->SVIsAlive())
+	if (!Hittable || !Hittable->SVIsAlive())
 	{
 		return;
 	}
@@ -727,6 +826,15 @@ void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, 
 	{
 		return;
 	}
+	if (ASVCharacter* Victim = Cast<ASVCharacter>(Target))
+	{
+		// GAME_SPEC 10.1: inside Anchors a hit may only flag, or start a fight, and do no damage.
+		if (!Victim->IsLoaded() || !Services || !Services->ResolvePlayerHit || !Services->ResolvePlayerHit(*this, *Victim, true))
+		{
+			UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVHit: %s %s 0.0 (no damage) on %s"), *PlayerKey, *HitMethodName(Method).ToString(), *Victim->GetPlayerKey());
+			return;
+		}
+	}
 	FSVHit Hit;
 	Hit.Damage = Damage;
 	Hit.Method = Method;
@@ -735,7 +843,7 @@ void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, 
 	Hit.Location = Where;
 	Hit.Instigator = GetController();
 	Hit.InstigatorKey = PlayerKey;
-	Hit.Cause = GetLabelText();
+	Hit.Cause = FString::Printf(TEXT("Killed by %s"), *GetLabelText());
 	Hittable->SVApplyHit(Hit);
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVHit: %s %s %.1f%s on %s"), *PlayerKey, *HitMethodName(Method).ToString(), Damage, Hit.bWeakPoint ? TEXT(" weak point") : TEXT(""), *Target->GetName());
 	ClientHitConfirm(Hit.bWeakPoint, !Hittable->SVIsAlive());
@@ -818,6 +926,7 @@ void ASVCharacter::ServerEquip_Implementation(FName Item)
 		const FSVItemDef* Def = FSVGameData::Get().Items.Find(Item);
 		if (!Def || Def->Kind != ESVItemKind::Weapon || Inventory.Find(Item) == INDEX_NONE)
 		{
+			Refuse(FString::Printf(TEXT("tried to equip %s, which it does not carry"), *Item.ToString().Left(64)));
 			return;
 		}
 		Equipped = Item;
@@ -844,6 +953,7 @@ void ASVCharacter::ServerUseItem_Implementation(FName Item)
 	const FSVItemDef* Def = Data.Items.Find(Item);
 	if (!Def || Inventory.Count(Item) <= 0)
 	{
+		Refuse(FString::Printf(TEXT("tried to use %s, which it does not carry"), *Item.ToString().Left(64)));
 		return;
 	}
 	switch (Def->Kind)
@@ -861,6 +971,7 @@ void ASVCharacter::ServerUseItem_Implementation(FName Item)
 		Vitals.Thirst = FMath::Min(Data.Player.Survival.ThirstMax, Vitals.Thirst + Def->Restores);
 		break;
 	default:
+		Refuse(FString::Printf(TEXT("tried to use %s, which cannot be used"), *Item.ToString()));
 		return;
 	}
 	PublishInventory();
@@ -921,8 +1032,13 @@ void ASVCharacter::RequestInteract()
 
 void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 {
-	if (!ConsumeRequest() || !IsValid(Target))
+	if (!ConsumeRequest())
 	{
+		return;
+	}
+	if (!IsValid(Target) || (!Cast<ASVLootContainer>(Target) && !Cast<ASVBank>(Target)))
+	{
+		Refuse(FString::Printf(TEXT("tried to use %s, which is not a box, body or bank"), IsValid(Target) ? *Target->GetClass()->GetName() : TEXT("nothing")));
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
@@ -934,7 +1050,7 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 	const FVector Closest = Centre + (GetActorLocation() - Centre).BoundToBox(-Half, Half);
 	if (FVector::Dist(GetActorLocation(), Closest) > Data.Player.InteractReachM * CmPerM + Data.Player.CapsuleHalfHeightCm)
 	{
-		UE_LOG(LogSolarVoidPlayer, Warning, TEXT("SVRequestRefused: %s tried to use %s from too far away"), *PlayerKey, *Target->GetName());
+		Refuse(FString::Printf(TEXT("tried to use %s from too far away"), *Target->GetName()));
 		return;
 	}
 	if (ASVLootContainer* Container = Cast<ASVLootContainer>(Target))
@@ -979,12 +1095,18 @@ void ASVCharacter::ServerBank_Implementation(ESVBankOp Op, FName Item, int32 Cou
 	}
 	if (!IsNearBank())
 	{
-		UE_LOG(LogSolarVoidPlayer, Warning, TEXT("SVRequestRefused: %s used a bank from too far away"), *PlayerKey);
+		Refuse(TEXT("used a bank from too far away"));
 		return;
 	}
 	// One request id moves items at most once (GAME_SPEC 11.4: transfers are atomic and never duplicate).
 	if (RequestId.IsEmpty() || RequestId.Len() > 64 || AppliedTransfers.Contains(RequestId))
 	{
+		Refuse(AppliedTransfers.Contains(RequestId) ? TEXT("repeated a bank transfer that was already made") : TEXT("sent a bank transfer without a valid id"));
+		return;
+	}
+	if (uint8(Op) > uint8(ESVBankOp::Withdraw) || (!Item.IsNone() && !FSVGameData::Get().Items.Find(Item)))
+	{
+		Refuse(TEXT("sent a malformed bank transfer"));
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
@@ -1033,8 +1155,13 @@ void ASVCharacter::RequestAbility(int32 Slot)
 
 void ASVCharacter::ServerUseAbility_Implementation(int32 Slot)
 {
-	if (!ConsumeRequest() || !Abilities.IsValidIndex(Slot))
+	if (!ConsumeRequest())
 	{
+		return;
+	}
+	if (!Abilities.IsValidIndex(Slot))
+	{
+		Refuse(FString::Printf(TEXT("used ability slot %d, which it does not have"), Slot));
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
@@ -1109,8 +1236,13 @@ void ASVCharacter::RequestChooseAbility(int32 Index)
 
 void ASVCharacter::ServerChooseAbility_Implementation(int32 Index)
 {
-	if (!ConsumeRequest() || !Choices.IsValidIndex(Index))
+	if (!ConsumeRequest())
 	{
+		return;
+	}
+	if (!Choices.IsValidIndex(Index))
+	{
+		Refuse(FString::Printf(TEXT("chose ability %d, which it was not offered"), Index));
 		return;
 	}
 	FSVAbilitySlot Slot;
@@ -1132,8 +1264,13 @@ void ASVCharacter::RequestRankUp(int32 Slot)
 
 void ASVCharacter::ServerRankUp_Implementation(int32 Slot)
 {
-	if (!ConsumeRequest() || !Abilities.IsValidIndex(Slot))
+	if (!ConsumeRequest())
 	{
+		return;
+	}
+	if (!Abilities.IsValidIndex(Slot))
+	{
+		Refuse(FString::Printf(TEXT("ranked up ability slot %d, which it does not have"), Slot));
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
@@ -1198,4 +1335,105 @@ double ASVCharacter::GetNoiseRadiusM() const
 	const double* Radius = Data.Echoes.Sim.NoiseRadiiM.Find(FName(Type));
 	const FSVAttributeSet A = AttributesFrom(NetAttributes);
 	return (Radius ? *Radius : 0.0) * (A.Values.IsEmpty() ? 1.0 : SolarVoid::PlayerRules::NoiseMultiplier(Data, A));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Groups and markers (GAME_SPEC 10)
+
+void ASVCharacter::RequestGroup(ESVGroupOp Op, const FString& Name)
+{
+	ASVCharacter* Target = nullptr;
+	if (Op == ESVGroupOp::Invite && Name.IsEmpty())
+	{
+		// The player in front of the camera.
+		if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			FVector Origin;
+			FRotator Rotation;
+			PC->GetPlayerViewPoint(Origin, Rotation);
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(SVInvite), false, this);
+			const double Reach = FSVGameData::Get().Player.InviteReachM * CmPerM;
+			if (GetWorld()->SweepSingleByChannel(Hit, Origin, Origin + Rotation.Vector() * Reach, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(30.0f), Params))
+			{
+				Target = Cast<ASVCharacter>(Hit.GetActor());
+			}
+		}
+		if (!Target)
+		{
+			HitText = TEXT("No player in front of you to invite");
+			HitTextAt = float(ServerNow());
+			return;
+		}
+	}
+	ServerGroup(Op, Name, Target);
+}
+
+void ASVCharacter::ServerGroup_Implementation(ESVGroupOp Op, const FString& Name, ASVCharacter* Target)
+{
+	if (!ConsumeRequest())
+	{
+		return;
+	}
+	if (Name.Len() > 64 || uint8(Op) > uint8(ESVGroupOp::Kick))
+	{
+		Refuse(TEXT("sent a malformed group request"));
+		return;
+	}
+	if (Target)
+	{
+		// Reach: the client may only name a player that really stands in front of it.
+		const double Reach = FSVGameData::Get().Player.InviteReachM * CmPerM + 150.0;
+		if (Target == this || !Target->IsLoaded() || Target->IsDead() || FVector::Dist(Target->GetActorLocation(), GetActorLocation()) > Reach)
+		{
+			Refuse(TEXT("invited a player out of reach"));
+			ClientNotice(TEXT("That player is too far away"));
+			return;
+		}
+	}
+	if (Services && Services->GroupRequest)
+	{
+		Services->GroupRequest(*this, Op, Name, Target);
+	}
+}
+
+void ASVCharacter::RequestMarker()
+{
+	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		FVector Origin;
+		FRotator Rotation;
+		PC->GetPlayerViewPoint(Origin, Rotation);
+		ServerMarker(Origin, Rotation.Vector());
+	}
+}
+
+void ASVCharacter::ServerMarker_Implementation(FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction)
+{
+	if (!ConsumeRequest())
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	FVector From = Origin;
+	if (FVector::Dist(From, EyeLocation()) > Data.Player.AimOriginToleranceCm)
+	{
+		Refuse(FString::Printf(TEXT("claimed a marker origin %.1f m from its eyes (the eyes are used)"), FVector::Dist(From, EyeLocation()) / CmPerM));
+		From = EyeLocation();
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		Refuse(TEXT("placed a marker in no direction"));
+		return;
+	}
+	// The marker goes where the view meets the world, never further than marker_range_m.
+	const FVector To = From + Dir * Data.Player.MarkerRangeM * CmPerM;
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVMarker), false, this);
+	const FVector Where = GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) ? Hit.ImpactPoint : To;
+	if (Services && Services->PlaceMarker)
+	{
+		Services->PlaceMarker(*this, Where);
+	}
 }
