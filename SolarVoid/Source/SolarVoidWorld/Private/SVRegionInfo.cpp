@@ -71,6 +71,21 @@ bool ASVRegionInfo::IsDay() const
 	return SolarVoid::DayClock::IsDay(GetPhase(), DayFraction);
 }
 
+double ASVRegionInfo::GetPhaseAt(double ServerTime) const
+{
+	if (CycleSeconds <= 0.0)
+	{
+		return 0.0;
+	}
+	const double Phase = PhaseAtRef + (ServerTime - RefServerTime) / CycleSeconds;
+	return Phase - FMath::FloorToDouble(Phase);
+}
+
+bool ASVRegionInfo::IsDayAt(double ServerTime) const
+{
+	return SolarVoid::DayClock::IsDay(GetPhaseAt(ServerTime), DayFraction);
+}
+
 void ASVRegionInfo::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);

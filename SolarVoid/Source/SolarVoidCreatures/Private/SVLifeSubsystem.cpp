@@ -1,0 +1,831 @@
+#include "SVLifeSubsystem.h"
+
+#include "Components/CapsuleComponent.h"
+#include "Dom/JsonObject.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "HAL/FileManager.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "SVGameData.h"
+#include "SVLifeCharacter.h"
+#include "SVNoiseSubsystem.h"
+#include "SVRegionInfo.h"
+#include "SVSeed.h"
+#include "SVZoneActor.h"
+#include "SVZoneManagerSubsystem.h"
+#include "SolarVoidCreaturesLog.h"
+
+namespace
+{
+	constexpr double CmPerM = 100.0;
+	/** How often simulation levels are re-evaluated. */
+	constexpr double LevelIntervalS = 0.25;
+	/** A record keeps its level until it is this much further out (no flicker at the boundary). */
+	constexpr double LevelHysteresis = 1.05;
+	/** Within this distance a hunting Echo steers straight at its target instead of along its route. */
+	constexpr double DirectChaseCm = 600.0;
+
+	USVLifeSubsystem* LifeFor(UWorld* World, FOutputDevice& Ar)
+	{
+		USVLifeSubsystem* Life = World ? World->GetSubsystem<USVLifeSubsystem>() : nullptr;
+		if (!Life || !Life->IsRunning())
+		{
+			Ar.Log(TEXT("No life simulation here (server, zone world only)."));
+			return nullptr;
+		}
+		return Life;
+	}
+
+	bool ParseXY(const TArray<FString>& Args, int32 First, FVector& Out)
+	{
+		if (Args.Num() < First + 2)
+		{
+			return false;
+		}
+		Out = FVector(FCString::Atod(*Args[First]), FCString::Atod(*Args[First + 1]), 0.0) * CmPerM;
+		return true;
+	}
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdLifeInfo(
+		TEXT("sv.Life.Info"), TEXT("sv.Life.Info: people, animals and Echoes by stage; turning, feeding and audit counters."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			if (USVLifeSubsystem* L = LifeFor(World, Ar)) { Ar.Log(L->DebugInfo()); }
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdLifeAudit(
+		TEXT("sv.Life.Audit"), TEXT("sv.Life.Audit: check every Echo traces back to a person or animal, and the speed and water audits."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			if (USVLifeSubsystem* L = LifeFor(World, Ar)) { Ar.Log(L->DebugAudit()); }
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdTurnNear(
+		TEXT("sv.Life.TurnNear"), TEXT("sv.Life.TurnNear x y: the person or animal nearest world point (x, y) in metres turns now (test; it stays traceable)."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FVector At;
+			if (USVLifeSubsystem* L = LifeFor(World, Ar)) { Ar.Log(ParseXY(Args, 0, At) ? L->DebugTurnNearest(At) : TEXT("Usage: sv.Life.TurnNear x y")); }
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdNoise(
+		TEXT("sv.Noise"), TEXT("sv.Noise x y radius: report a noise at world point (x, y) in metres with this radius in metres."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FVector At;
+			if (USVLifeSubsystem* L = LifeFor(World, Ar))
+			{
+				Ar.Log(ParseXY(Args, 0, At) && Args.Num() >= 3 ? L->DebugNoise(At, FCString::Atod(*Args[2])) : TEXT("Usage: sv.Noise x y radius_m"));
+			}
+		}));
+}
+
+bool USVLifeSubsystem::ShouldCreateSubsystem(UObject* Outer) const
+{
+	const UWorld* World = Cast<UWorld>(Outer);
+	return World && World->IsGameWorld() && Super::ShouldCreateSubsystem(Outer);
+}
+
+TStatId USVLifeSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(USVLifeSubsystem, STATGROUP_Tickables);
+}
+
+double USVLifeSubsystem::Now() const
+{
+	const UWorld* World = GetWorld();
+	return World ? World->GetTimeSeconds() : 0.0;
+}
+
+void USVLifeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (InWorld.GetNetMode() == NM_Client || !USVZoneManagerSubsystem::IsZoneWorld(&InWorld) || !FSVGameData::IsGlobalValid())
+	{
+		return;
+	}
+	USVZoneManagerSubsystem* Manager = InWorld.GetSubsystem<USVZoneManagerSubsystem>();
+	if (!Manager)
+	{
+		return;
+	}
+	Zones = Manager;
+	const FSVGameData& Data = FSVGameData::Get();
+	Nav.Init(Data, FZoneCoord(Data.Region.OriginX, Data.Region.OriginY), Data.Region.Width, Data.Region.Height);
+
+	FSVLifeWorld LifeWorld;
+	TWeakObjectPtr<USVZoneManagerSubsystem> WeakZones = Manager;
+	TWeakObjectPtr<UWorld> WeakWorld = &InWorld;
+	LifeWorld.ZoneState = [WeakZones](const FZoneCoord& Coord)
+	{
+		const FSVZoneRuntimeState* State = WeakZones.IsValid() ? WeakZones->GetZoneState(Coord) : nullptr;
+		return State ? State->State : EZoneState::Void;
+	};
+	LifeWorld.ZoneGeneration = [WeakZones](const FZoneCoord& Coord)
+	{
+		const FSVZoneRuntimeState* State = WeakZones.IsValid() ? WeakZones->GetZoneState(Coord) : nullptr;
+		return State ? State->Generation : INDEX_NONE;
+	};
+	LifeWorld.IsDay = [WeakWorld](double ServerTime)
+	{
+		const ASVRegionInfo* Info = WeakWorld.IsValid() ? ASVRegionInfo::Find(WeakWorld.Get()) : nullptr;
+		return Info ? Info->IsDayAt(ServerTime) : true;
+	};
+	Sim.Init(Data, Nav, MoveTemp(LifeWorld));
+	Sim.OnRemoved = [this](uint64 Id) { OnRecordRemoved(Id); };
+	Sim.OnTurned = [this](uint64 OldId, uint64 NewId) { OnRecordTurned(OldId, NewId); };
+
+	BuiltHandle = Manager->OnZoneBuilt.AddUObject(this, &USVLifeSubsystem::OnZoneBuilt);
+	CollapsedHandle = Manager->OnZoneCollapsed.AddUObject(this, &USVLifeSubsystem::OnZoneCollapsed);
+	FadeHandle = Manager->OnZoneFadeStarted.AddUObject(this, &USVLifeSubsystem::OnZoneFade);
+	if (USVNoiseSubsystem* Noise = InWorld.GetSubsystem<USVNoiseSubsystem>())
+	{
+		NoiseHandle = Noise->OnNoise.AddUObject(this, &USVLifeSubsystem::OnNoise);
+	}
+	FParse::Value(FCommandLine::Get(), TEXT("SVLifeStatsSeconds="), StatsIntervalS);
+	StatsIntervalS = FMath::Max(StatsIntervalS, 1.0);
+	bRunning = true;
+	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife started: %d x %d zones, %d coarse nodes, time scale %.1f (turning outdoors by day takes %.1f s)"),
+		Data.Region.Width, Data.Region.Height, Nav.CoarseNodeCount(), Data.Server.TimeScale,
+		Data.Sun.BaseMinutesToTurn * 60.0 / FMath::Max(Data.Server.TimeScale, 1e-6));
+}
+
+void USVLifeSubsystem::Deinitialize()
+{
+	if (bRunning)
+	{
+		if (bLoaded)
+		{
+			SaveLife();
+		}
+		if (USVZoneManagerSubsystem* Manager = Zones.Get())
+		{
+			Manager->OnZoneBuilt.Remove(BuiltHandle);
+			Manager->OnZoneCollapsed.Remove(CollapsedHandle);
+			Manager->OnZoneFadeStarted.Remove(FadeHandle);
+		}
+		if (USVNoiseSubsystem* Noise = GetWorld() ? GetWorld()->GetSubsystem<USVNoiseSubsystem>() : nullptr)
+		{
+			Noise->OnNoise.Remove(NoiseHandle);
+		}
+		Sim.OnRemoved = nullptr;
+		Sim.OnTurned = nullptr;
+		bRunning = false;
+	}
+	Super::Deinitialize();
+}
+
+uint64 USVLifeSubsystem::PopulationSeed(const FZoneCoord& Coord, int32 Generation) const
+{
+	const uint64 ZoneSeed = SolarVoid::Seed::ZoneSeed(FSVGameData::Get().Server.WorldSeed, Coord, Generation);
+	return SolarVoid::Seed::Combine(SolarVoid::Seed::Combine(ZoneSeed, Zones.IsValid() ? Zones->GetSecretSeed() : 0), 0x9e091eull);
+}
+
+void USVLifeSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
+{
+	ASVZoneActor* Actor = Zones.IsValid() ? Zones->FindZoneActor(Coord) : nullptr;
+	TSharedPtr<const FSVZoneLayout> Layout = Actor ? Actor->GetLayout() : nullptr;
+	if (!Layout.IsValid())
+	{
+		return;
+	}
+	Nav.SetZone(Coord, Layout, true);
+	if (bRestored && !bLoaded)
+	{
+		RestoredZones.AddUnique(Coord);
+		return;
+	}
+	const int32 Before = Sim.Num();
+	Sim.SpawnPopulation(*Layout, Nav.GetGrid().ZoneOrigin(Coord), PopulationSeed(Coord, Layout->Generation), Now());
+	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife zone %s gen %d: %d people and animals placed"), *Coord.ToString(), Layout->Generation, Sim.Num() - Before);
+}
+
+void USVLifeSubsystem::OnZoneCollapsed(const FZoneCoord& Coord)
+{
+	const int32 Before = Sim.Num();
+	Sim.OnZoneCollapsed(Coord);
+	Nav.SetZone(Coord, nullptr, false);
+	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife zone %s collapsed: %d records deleted"), *Coord.ToString(), Before - Sim.Num());
+}
+
+void USVLifeSubsystem::OnZoneFade(const FZoneCoord& Coord)
+{
+	Sim.OnZoneFade(Coord);
+}
+
+void USVLifeSubsystem::OnNoise(const FSVNoiseEvent& Event)
+{
+	Sim.ReportNoise(Event.Location, Event.RadiusCm, Now());
+}
+
+void USVLifeSubsystem::OnRecordRemoved(uint64 Id)
+{
+	if (FActorEntry* Entry = Actors.Find(Id))
+	{
+		if (ASVLifeCharacter* Actor = Entry->Actor.Get())
+		{
+			Actor->Destroy();
+		}
+		Actors.Remove(Id);
+	}
+}
+
+void USVLifeSubsystem::OnRecordTurned(uint64 OldId, uint64 NewId)
+{
+	const FSVLifeRecord* Echo = Sim.Find(NewId);
+	if (FActorEntry* Old = Actors.Find(OldId))
+	{
+		// The same actor becomes the Echo: it turns where it stands.
+		FActorEntry Entry = *Old;
+		Actors.Remove(OldId);
+		if (Echo)
+		{
+			Entry.OriginId = Echo->OriginId;
+			Entry.Home = Echo->Home;
+			Entry.HomeGeneration = Echo->HomeGeneration;
+			if (ASVLifeCharacter* Actor = Entry.Actor.Get())
+			{
+				Actor->ServerSetLook(*Echo);
+				// A fleeing animal or person can be faster than the Echo it becomes: it must not coast on at its old
+				// speed, and the speed audit starts a fresh window judged by the Echo's own speed.
+				UCharacterMovementComponent* Move = Actor->GetCharacterMovement();
+				const double Top = FSVGameData::Get().Echoes.StageDef(Echo->Stage).SpeedMps * CmPerM;
+				Move->MaxWalkSpeed = float(Top);
+				const FVector Flat(Move->Velocity.X, Move->Velocity.Y, 0.0);
+				if (Flat.Size() > Top)
+				{
+					const FVector Clamped = Flat.GetSafeNormal() * Top;
+					Move->Velocity = FVector(Clamped.X, Clamped.Y, Move->Velocity.Z);
+				}
+				Entry.AuditFrom = Actor->GetFeet();
+				Entry.AuditSince = Now();
+			}
+		}
+		Actors.Add(NewId, Entry);
+	}
+	if (Echo)
+	{
+		UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife %s %llu turned into Echo %llu in zone %s%s"),
+			Echo->OriginKind == ESVLifeKind::Animal ? TEXT("animal") : TEXT("person"), OldId, NewId, *Echo->Home.ToString(),
+			Echo->bHasActor ? TEXT(" (seen by a player)") : TEXT(""));
+	}
+}
+
+ASVLifeCharacter* USVLifeSubsystem::FindActor(uint64 RecordId) const
+{
+	const FActorEntry* Entry = Actors.Find(RecordId);
+	return Entry ? Entry->Actor.Get() : nullptr;
+}
+
+void USVLifeSubsystem::GatherPlayers()
+{
+	PlayerPawns.Reset();
+	PlayerFeet.Reset();
+	TArray<FSVLifePlayer> Players;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* Pc = It->Get();
+		APawn* Pawn = Pc ? Pc->GetPawn() : nullptr;
+		if (!Pawn)
+		{
+			continue;
+		}
+		const ACharacter* Character = Cast<ACharacter>(Pawn);
+		const double Half = Character ? Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.0;
+		const FVector Feet = Pawn->GetActorLocation() - FVector(0.0, 0.0, Half);
+		PlayerPawns.Add(Pawn);
+		PlayerFeet.Add(Feet);
+		Players.Add({ Feet, Pc->PlayerState ? Pc->PlayerState->GetPlayerName() : Pawn->GetName() });
+	}
+	Sim.SetPlayers(MoveTemp(Players));
+}
+
+void USVLifeSubsystem::ReportPlayerNoise()
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	USVNoiseSubsystem* Noise = GetWorld()->GetSubsystem<USVNoiseSubsystem>();
+	if (!Noise || Now() < NextNoiseReport)
+	{
+		return;
+	}
+	NextNoiseReport = Now() + Data.Echoes.Sim.NoiseReportIntervalS;
+	for (const TWeakObjectPtr<APawn>& Weak : PlayerPawns)
+	{
+		ACharacter* Character = Cast<ACharacter>(Weak.Get());
+		if (!Character)
+		{
+			continue;
+		}
+		const double Speed = Character->GetVelocity().Size2D();
+		if (Speed < 20.0 || Character->GetCharacterMovement()->IsFalling())
+		{
+			continue;
+		}
+		// Movement noise (GAME_SPEC 5.4): crouch 2 m, walk 8 m, sprint 20 m.
+		const TCHAR* Type = Character->bIsCrouched ? TEXT("crouch") : Speed > Data.Player.WalkSpeedMps * CmPerM * 1.15 ? TEXT("sprint") : TEXT("walk");
+		const double* Radius = Data.Echoes.Sim.NoiseRadiiM.Find(FName(Type));
+		if (Radius)
+		{
+			Noise->ReportNoise(Character->GetActorLocation(), float(*Radius * CmPerM), Character, FName(Type));
+		}
+	}
+}
+
+void USVLifeSubsystem::UpdateLevels()
+{
+	const FSVEchoSimData& S = FSVGameData::Get().Echoes.Sim;
+	const double Full = S.FullRangeM * CmPerM;
+	const double Reduced = S.ReducedRangeM * CmPerM;
+	struct FWant
+	{
+		int32 Index;
+		double Distance;
+		int32 Level; // 0 travel, 1 reduced, 2 full
+	};
+	TArray<FWant> Wants;
+	Sim.ForEach([&](int32 Index, const FSVLifeRecord& R)
+	{
+		double Nearest = TNumericLimits<double>::Max();
+		for (const FVector& Feet : PlayerFeet)
+		{
+			Nearest = FMath::Min(Nearest, FVector::Dist2D(Feet, R.Position));
+		}
+		const FActorEntry* Entry = R.bHasActor ? Actors.Find(R.Id) : nullptr;
+		const double FullEdge = (Entry && Entry->bFull) ? Full * LevelHysteresis : Full;
+		const double ReducedEdge = Entry ? Reduced * LevelHysteresis : Reduced;
+		const int32 Level = Nearest < FullEdge ? 2 : Nearest < ReducedEdge ? 1 : 0;
+		if (Level > 0 || R.bHasActor)
+		{
+			Wants.Add({ Index, Nearest, Level });
+		}
+	});
+	// No more than max_full at Full: the nearest win, the rest run Reduced (GAME_SPEC 5.5).
+	Wants.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });
+	int32 FullCount = 0;
+	int32 PromotionsLeft = S.MaxPromotionsPerFrame;
+	LevelStats.Full = 0;
+	LevelStats.Reduced = 0;
+	for (FWant& W : Wants)
+	{
+		if (W.Level == 2 && ++FullCount > S.MaxFull)
+		{
+			W.Level = 1;
+		}
+	}
+	for (const FWant& W : Wants)
+	{
+		if (!Sim.IsValidIndex(W.Index))
+		{
+			continue;
+		}
+		FSVLifeRecord& R = Sim.At(W.Index);
+		if (W.Level == 0)
+		{
+			Demote(R.Id);
+			continue;
+		}
+		if (!R.bHasActor)
+		{
+			// Only on ground that exists: a rebuilt zone's collision is built over a few frames after its people are placed.
+			const ASVZoneActor* Ground = Zones.IsValid() ? Zones->FindZoneActor(Nav.ZoneAt(R.Position)) : nullptr;
+			if (!Ground || !Ground->HasWorld() || PromotionsLeft <= 0)
+			{
+				continue; // the rest wait for the next pass (0.25 s), nearest first
+			}
+			--PromotionsLeft;
+			Promote(W.Index, W.Level == 2);
+		}
+		else if (FActorEntry* Entry = Actors.Find(R.Id))
+		{
+			const bool bFull = W.Level == 2;
+			if (Entry->bFull != bFull)
+			{
+				Entry->bFull = bFull;
+				if (ASVLifeCharacter* Actor = Entry->Actor.Get())
+				{
+					Actor->GetCharacterMovement()->SetComponentTickInterval(bFull ? 0.0f : float(S.ReducedTickS));
+				}
+			}
+		}
+		LevelStats.Full += W.Level == 2 ? 1 : 0;
+		LevelStats.Reduced += W.Level == 1 ? 1 : 0;
+	}
+}
+
+void USVLifeSubsystem::Promote(int32 Index, bool bFull)
+{
+	FSVLifeRecord& R = Sim.At(Index);
+	double Radius = 0.0;
+	double Half = 0.0;
+	ASVLifeCharacter::BodySize(uint8(R.Kind), R.Stage, Radius, Half);
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+	ASVLifeCharacter* Actor = GetWorld()->SpawnActor<ASVLifeCharacter>(ASVLifeCharacter::StaticClass(), R.Position + FVector(0.0, 0.0, Half + 5.0), FRotator(0.0, R.Heading.Rotation().Yaw, 0.0), Params);
+	if (!Actor)
+	{
+		return;
+	}
+	const FSVEchoSimData& S = FSVGameData::Get().Echoes.Sim;
+	Actor->SetNetCullDistanceSquared(FMath::Square(S.ReducedRangeM * LevelHysteresis * 1.1 * CmPerM));
+	Actor->ServerSetLook(R);
+	Actor->GetCharacterMovement()->SetComponentTickInterval(bFull ? 0.0f : float(S.ReducedTickS));
+	R.bHasActor = true;
+	FActorEntry Entry;
+	Entry.Actor = Actor;
+	Entry.bFull = bFull;
+	Entry.NextThink = Now();
+	Entry.AuditFrom = R.Position;
+	Entry.AuditSince = Now();
+	Entry.LastDry = R.Position;
+	Entry.OriginId = R.OriginId;
+	Entry.Home = R.Home;
+	Entry.HomeGeneration = R.HomeGeneration;
+	Actors.Add(R.Id, Entry);
+	LevelStats.Promotions += 1;
+}
+
+void USVLifeSubsystem::Demote(uint64 Id)
+{
+	FActorEntry Entry;
+	if (!Actors.RemoveAndCopyValue(Id, Entry))
+	{
+		return;
+	}
+	const int32 Index = Sim.IndexOf(Id);
+	if (Index != INDEX_NONE)
+	{
+		FSVLifeRecord& R = Sim.At(Index);
+		if (ASVLifeCharacter* Actor = Entry.Actor.Get())
+		{
+			Sim.MoveTo(Index, Actor->GetFeet(), -1.0);
+		}
+		// Changing level must never change who it is (M2 acceptance).
+		if (R.OriginId != Entry.OriginId || R.Home != Entry.Home || R.HomeGeneration != Entry.HomeGeneration)
+		{
+			LevelStats.LevelViolations += 1;
+			UE_LOG(LogSolarVoidCreatures, Error, TEXT("SVLife level change altered record %llu"), Id);
+		}
+		R.bHasActor = false;
+		R.LastTravel = Now();
+		R.NextTravel = Now() + FSVGameData::Get().Echoes.Sim.TravelIntervalS;
+		R.Route.Reset();
+	}
+	if (ASVLifeCharacter* Actor = Entry.Actor.Get())
+	{
+		Actor->Destroy();
+	}
+	LevelStats.Demotions += 1;
+}
+
+void USVLifeSubsystem::DriveActors(float DeltaTime)
+{
+	const FSVEchoSimData& S = FSVGameData::Get().Echoes.Sim;
+	const double T = Now();
+	UWorld* World = GetWorld();
+	TArray<uint64> Ids;
+	Actors.GenerateKeyArray(Ids);
+	for (uint64 Id : Ids)
+	{
+		FActorEntry* Entry = Actors.Find(Id);
+		if (!Entry)
+		{
+			continue;
+		}
+		ASVLifeCharacter* Actor = Entry->Actor.Get();
+		int32 Index = Sim.IndexOf(Id);
+		if (!Actor || Index == INDEX_NONE)
+		{
+			if (Actor)
+			{
+				Actor->Destroy();
+			}
+			if (Index != INDEX_NONE)
+			{
+				Sim.At(Index).bHasActor = false;
+			}
+			Actors.Remove(Id);
+			continue;
+		}
+		// Echoes, people and animals never enter deep water (GAME_SPEC 5). Steering already avoids it; a shove from a crowd
+		// or leftover momentum can still carry a body in, so the server puts it back where it last stood dry.
+		FVector BodyFeet = Actor->GetFeet();
+		if (Nav.IsDeepWaterAt(BodyFeet))
+		{
+			const FSVLifeRecord& Wet = Sim.At(Index);
+			LevelStats.WaterPushbacks += 1;
+			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife water pushback: record %llu (kind %d, stage %d, mind %d) at %s, speed %.0f cm/s, back to %s"),
+				Id, int32(Wet.Kind), Wet.Stage, int32(Wet.Mind), *BodyFeet.ToCompactString(), Actor->GetVelocity().Size2D(), *Entry->LastDry.ToCompactString());
+			const FVector FeetToRoot = Actor->GetActorLocation() - BodyFeet;
+			Actor->SetActorLocation(Entry->LastDry + FeetToRoot, false, nullptr, ETeleportType::TeleportPhysics);
+			Actor->GetCharacterMovement()->StopMovementImmediately();
+			BodyFeet = Entry->LastDry;
+		}
+		else
+		{
+			Entry->LastDry = BodyFeet;
+		}
+		Sim.MoveTo(Index, BodyFeet, -1.0);
+		Index = Sim.AdvanceNeeds(Index, T);
+		Id = Sim.At(Index).Id;
+		Entry = Actors.Find(Id);
+		if (!Entry)
+		{
+			continue;
+		}
+		const bool bFull = Entry->bFull;
+		if (T >= Entry->NextThink)
+		{
+			Entry->NextThink = T + (bFull ? S.FullThinkS : S.FullThinkS * 2.0);
+			TWeakObjectPtr<ASVLifeCharacter> WeakActor = Actor;
+			Sim.Think(Index, T, [World, WeakActor, bFull](const FVector& From, const FVector& To)
+			{
+				if (!bFull || !World || !WeakActor.IsValid())
+				{
+					return false;
+				}
+				// Line of sight from eye height to the player's chest (Full level only).
+				FHitResult Hit;
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(SVEchoSight), false, WeakActor.Get());
+				const FVector Eye = From + FVector(0.0, 0.0, 160.0);
+				const FVector Target = To + FVector(0.0, 0.0, 120.0);
+				return !World->LineTraceSingleByChannel(Hit, Eye, Target, ECC_Visibility, Params) || Cast<APawn>(Hit.GetActor()) != nullptr;
+			});
+		}
+
+		FSVLifeRecord& R = Sim.At(Index);
+		UCharacterMovementComponent* Move = Actor->GetCharacterMovement();
+		Move->MaxWalkSpeed = float(Sim.SpeedMps(R) * CmPerM);
+		const FVector Feet = Actor->GetFeet();
+		FVector Direction = FVector::ZeroVector;
+		const bool bMoving = R.Mind != ESVMind::Idle && R.Mind != ESVMind::Feed && R.Mind != ESVMind::Attack && !(R.Mind == ESVMind::Follow && FVector::Dist2D(R.Goal, Feet) < 100.0);
+		if (bMoving)
+		{
+			FVector ChaseTarget;
+			bool bChase = false;
+			if (R.Mind == ESVMind::Hunt)
+			{
+				if (R.TargetPlayer != INDEX_NONE && PlayerFeet.IsValidIndex(R.TargetPlayer))
+				{
+					ChaseTarget = PlayerFeet[R.TargetPlayer];
+					bChase = true;
+				}
+				else if (const FSVLifeRecord* Target = Sim.Find(R.TargetId))
+				{
+					ChaseTarget = Target->Position;
+					bChase = true;
+				}
+			}
+			if (bChase && FVector::Dist2D(ChaseTarget, Feet) < DirectChaseCm && Nav.LineClear(Feet, ChaseTarget))
+			{
+				Direction = ChaseTarget - Feet;
+			}
+			else if (Sim.EnsureRoute(Index))
+			{
+				FSVLifeRecord& Routed = Sim.At(Index);
+				while (Routed.RouteIndex < Routed.Route.Num() && FVector::Dist2D(Routed.Route[Routed.RouteIndex], Feet) < 100.0)
+				{
+					Routed.RouteIndex += 1;
+				}
+				if (Routed.RouteIndex < Routed.Route.Num())
+				{
+					Direction = Routed.Route[Routed.RouteIndex] - Feet;
+				}
+			}
+		}
+		if (!Direction.IsNearlyZero())
+		{
+			// Never step onto a zone whose ground is still being built.
+			const FVector Ahead = Feet + Direction.GetSafeNormal2D() * 150.0;
+			const ASVZoneActor* Ground = Zones.IsValid() ? Zones->FindZoneActor(Nav.ZoneAt(Ahead)) : nullptr;
+			if (Ground && Ground->HasWorld() && !Nav.IsDeepWaterAt(Ahead))
+			{
+				Actor->AddMovementInput(Direction.GetSafeNormal2D(), 1.0f);
+			}
+		}
+
+		double Radius = 0.0;
+		double Half = 0.0;
+		ASVLifeCharacter::BodySize(uint8(R.Kind), R.Stage, Radius, Half);
+		const int32 HitsBefore = Sim.GetStats().PlayerHits;
+		const uint8 Stage = R.Stage;
+		const int32 TargetPlayer = R.TargetPlayer;
+		Sim.Resolve(Index, T, S.AttackRangeM * CmPerM + Radius + 40.0);
+		if (Sim.GetStats().PlayerHits > HitsBefore)
+		{
+			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVEchoHit: Echo %llu (stage %d) hit player %d (no damage until player Health exists, M3)"), Id, Stage, TargetPlayer);
+		}
+		const int32 After = Sim.IndexOf(Id);
+		if (After != INDEX_NONE)
+		{
+			Actor->ServerSetLook(Sim.At(After));
+		}
+	}
+}
+
+void USVLifeSubsystem::AuditActors()
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const double T = Now();
+	for (TPair<uint64, FActorEntry>& Pair : Actors)
+	{
+		ASVLifeCharacter* Actor = Pair.Value.Actor.Get();
+		const FSVLifeRecord* R = Sim.Find(Pair.Key);
+		const double Window = T - Pair.Value.AuditSince;
+		if (!Actor || !R || Window < 1.0)
+		{
+			continue;
+		}
+		// The fastest this one may legally move (fleeing people, its stage's speed for Echoes).
+		const double Top = R->IsEcho() ? Data.Echoes.StageDef(R->Stage).SpeedMps
+			: R->Kind == ESVLifeKind::Person ? Data.Echoes.People.PersonFleeSpeedMps : Data.Echoes.People.AnimalFleeSpeedMps;
+		const FVector Feet = Actor->GetFeet();
+		const double Moved = FVector::Dist2D(Feet, Pair.Value.AuditFrom);
+		const double Allowed = Top * CmPerM * Window * (1.0 + Data.Echoes.Sim.SpeedTolerance) + 60.0;
+		if (Moved > Allowed)
+		{
+			LevelStats.ActorSpeedViolations += 1;
+			UE_LOG(LogSolarVoidCreatures, Warning, TEXT("SVLife speed audit: record %llu moved %.0f cm in %.2f s (allowed %.0f)"), Pair.Key, Moved, Window, Allowed);
+		}
+		Pair.Value.AuditFrom = Feet;
+		Pair.Value.AuditSince = T;
+	}
+}
+
+void USVLifeSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	if (!bRunning || !Zones.IsValid())
+	{
+		return;
+	}
+	if (!bLoaded)
+	{
+		if (Zones->IsWaitingForFirstBuild())
+		{
+			return;
+		}
+		LoadLife();
+		bLoaded = true;
+	}
+	const double T = Now();
+	GatherPlayers();
+	ReportPlayerNoise();
+	Sim.Tick(T);
+	if (T >= LevelCursor * LevelIntervalS)
+	{
+		LevelCursor = int32(T / LevelIntervalS) + 1;
+		UpdateLevels();
+	}
+	DriveActors(DeltaTime);
+	if (T >= NextAudit)
+	{
+		NextAudit = T + 1.0;
+		AuditActors();
+	}
+	if (T >= NextSave)
+	{
+		NextSave = T + 30.0;
+		SaveLife();
+	}
+	if (T >= NextStats)
+	{
+		if (NextStats > 0.0)
+		{
+			LogStats();
+		}
+		NextStats = T + StatsIntervalS;
+	}
+}
+
+FString USVLifeSubsystem::DebugInfo() const
+{
+	int32 ByStage[7] = {};
+	Sim.ForEach([&](int32, const FSVLifeRecord& R)
+	{
+		if (R.IsEcho())
+		{
+			ByStage[FMath::Clamp<int32>(R.Stage, 1, 6)] += 1;
+		}
+	});
+	const FSVLifeStats& St = Sim.GetStats();
+	FString Origins;
+	const bool bOrigins = Sim.AuditOrigins(Origins);
+	return FString::Printf(TEXT("people=%d animals=%d echoes=%d stage1=%d stage2=%d stage3=%d stage4plus=%d turned=%d eaten=%d echoes_eaten=%d collapse_lost=%d ")
+		TEXT("travel_updates=%d full=%d reduced=%d promotions=%d demotions=%d level_violations=%d speed_violations=%d actor_speed_violations=%d water_violations=%d water_pushbacks=%d ")
+		TEXT("origins=%s player_hits=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
+		Sim.CountKind(ESVLifeKind::Person), Sim.CountKind(ESVLifeKind::Animal), Sim.CountKind(ESVLifeKind::Echo),
+		ByStage[1], ByStage[2], ByStage[3], ByStage[4] + ByStage[5] + ByStage[6], St.Turned, St.Eaten, St.EchoesEaten, St.LostToCollapse,
+		St.TravelUpdates, LevelStats.Full, LevelStats.Reduced, LevelStats.Promotions, LevelStats.Demotions, LevelStats.LevelViolations,
+		St.SpeedViolations, LevelStats.ActorSpeedViolations, St.WaterViolations, LevelStats.WaterPushbacks,
+		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.LongestTickMs, St.MaxSpeedRatio);
+}
+
+FString USVLifeSubsystem::DebugAudit() const
+{
+	FString Problem;
+	const bool bOk = Sim.AuditOrigins(Problem);
+	return FString::Printf(TEXT("Origins: %s. %s"), bOk ? TEXT("every Echo traces back to a person or animal") : *Problem, *DebugInfo());
+}
+
+FString USVLifeSubsystem::DebugTurnNearest(const FVector& At)
+{
+	int32 Best = INDEX_NONE;
+	double BestD = TNumericLimits<double>::Max();
+	Sim.ForEach([&](int32 Index, const FSVLifeRecord& R)
+	{
+		const double D = FVector::DistSquared2D(R.Position, At);
+		if (!R.IsEcho() && D < BestD)
+		{
+			BestD = D;
+			Best = Index;
+		}
+	});
+	if (Best == INDEX_NONE)
+	{
+		return TEXT("No person or animal to turn.");
+	}
+	const uint64 Old = Sim.At(Best).Id;
+	const uint64 New = Sim.TurnNow(Best, Now());
+	return FString::Printf(TEXT("Record %llu turned into Echo %llu, %.0f m from the point."), Old, New, FMath::Sqrt(BestD) / CmPerM);
+}
+
+FString USVLifeSubsystem::DebugNoise(const FVector& At, double RadiusM)
+{
+	FVector Ground = At;
+	double Z = 0.0;
+	if (Nav.GroundZ(At, Z))
+	{
+		Ground.Z = Z;
+	}
+	if (USVNoiseSubsystem* Noise = GetWorld()->GetSubsystem<USVNoiseSubsystem>())
+	{
+		Noise->ReportNoise(Ground, float(RadiusM * CmPerM), nullptr, TEXT("admin"));
+	}
+	return FString::Printf(TEXT("Noise at %s, radius %.0f m."), *Ground.ToCompactString(), RadiusM);
+}
+
+void USVLifeSubsystem::LogStats() const
+{
+	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife %s"), *DebugInfo());
+}
+
+FString USVLifeSubsystem::SavePath() const
+{
+	const FString ZonePath = Zones.IsValid() ? Zones->GetSavePath() : FString();
+	return ZonePath.IsEmpty() ? FString() : FPaths::GetPath(ZonePath) / FPaths::GetBaseFilename(ZonePath) + TEXT("_life.json");
+}
+
+void USVLifeSubsystem::SaveLife() const
+{
+	const FString Path = SavePath();
+	if (Path.IsEmpty() || !bLoaded)
+	{
+		return;
+	}
+	TSharedRef<FJsonObject> Root = Sim.Save(FDateTime::UtcNow(), Now());
+	Root->SetStringField(TEXT("world_seed"), FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed));
+	FString Text;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
+	FJsonSerializer::Serialize(Root, Writer);
+	FFileHelper::SaveStringToFile(Text, *Path);
+}
+
+void USVLifeSubsystem::LoadLife()
+{
+	const FString Path = SavePath();
+	FString Text;
+	bool bLoadedSave = false;
+	if (!FParse::Param(FCommandLine::Get(), TEXT("SVZoneFresh")) && !Path.IsEmpty() && FFileHelper::LoadFileToString(Text, *Path))
+	{
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+		if (FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid()
+			&& Root->GetStringField(TEXT("world_seed")) == FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed))
+		{
+			Sim.Load(*Root, FDateTime::UtcNow(), Now());
+			bLoadedSave = true;
+			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife loaded %d records from %s"), Sim.Num(), *Path);
+		}
+	}
+	if (!bLoadedSave)
+	{
+		// No life save: zones restored after a restart get fresh people.
+		for (const FZoneCoord& Coord : RestoredZones)
+		{
+			if (TSharedPtr<const FSVZoneLayout> Layout = Nav.GetLayout(Coord))
+			{
+				Sim.SpawnPopulation(*Layout, Nav.GetGrid().ZoneOrigin(Coord), PopulationSeed(Coord, Layout->Generation), Now());
+			}
+		}
+	}
+	RestoredZones.Reset();
+}

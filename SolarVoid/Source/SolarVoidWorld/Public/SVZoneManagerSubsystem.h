@@ -74,7 +74,15 @@ public:
 	/** Fired on the server in the tick the zone collapses (owner ruling: players inside die). */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnZone, const FZoneCoord&);
 	FOnZone OnZoneCollapsed;
-	FOnZone OnZoneRebuilt;
+	FOnZone OnZoneFadeStarted;
+	/** A zone's world is built on the server. bRestored: rebuilt exactly from the save after a restart (its people come from the save too). */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnZoneBuilt, const FZoneCoord&, bool);
+	FOnZoneBuilt OnZoneBuilt;
+
+	/** Where zone states are saved (other server saves sit beside it). */
+	const FString& GetSavePath() const { return SavePath; }
+	/** Server-only seed for loot, spawns and people (GAME_SPEC 10). */
+	uint64 GetSecretSeed() const { return SecretSeed; }
 
 	// Debug commands (GAME_SPEC 4.6, 11.4). Server only. Return a message for the console.
 	FString DebugInfo(const FZoneCoord& Coord) const;

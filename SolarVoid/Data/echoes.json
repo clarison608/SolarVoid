@@ -1,14 +1,15 @@
-{
-  "version": 1,
-  "notes": "Echo stages (GAME_SPEC 5.1, 5.3). Armour is a fraction 0-1. home_stage_limits apply only inside the home zone.",
+﻿{
+  "version": 2,
+  "notes": "Echoes and the people they turn from (GAME_SPEC 5, 3.5). Armour is a fraction 0-1. home_stage_limits apply only inside the home zone. Durations ending in _scaled are divided by server.json time_scale (owner ruling: every duration scales in development); speeds, attack cadence, AI ticks and the travel interval are real time.",
   "weak_point_multiplier": 2.0,
+  "max_stage_enabled": 3,
   "stages": [
-    { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1" },
-    { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2" },
-    { "stage": 3, "name": "Stalker", "biomass": 40,   "hp": 240,  "armour": 0.10, "damage": 24,  "speed_mps": 7.0, "catalyst": 8,   "visual_id": "echo_stage_3" },
-    { "stage": 4, "name": "Brute",   "biomass": 150,  "hp": 650,  "armour": 0.25, "damage": 45,  "speed_mps": 6.0, "catalyst": 25,  "visual_id": "echo_stage_4" },
-    { "stage": 5, "name": "Warden",  "biomass": 600,  "hp": 2200, "armour": 0.40, "damage": 70,  "speed_mps": 7.5, "catalyst": 90,  "visual_id": "echo_stage_5" },
-    { "stage": 6, "name": "Apex",    "biomass": 2500, "hp": 9000, "armour": 0.50, "damage": 120, "speed_mps": 9.0, "catalyst": 400, "visual_id": "echo_stage_6" }
+    { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1", "capsule_radius_cm": 34, "capsule_half_height_cm": 90 },
+    { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2", "capsule_radius_cm": 38, "capsule_half_height_cm": 100 },
+    { "stage": 3, "name": "Stalker", "biomass": 40,   "hp": 240,  "armour": 0.10, "damage": 24,  "speed_mps": 7.0, "catalyst": 8,   "visual_id": "echo_stage_3", "capsule_radius_cm": 42, "capsule_half_height_cm": 115 },
+    { "stage": 4, "name": "Brute",   "biomass": 150,  "hp": 650,  "armour": 0.25, "damage": 45,  "speed_mps": 6.0, "catalyst": 25,  "visual_id": "echo_stage_4", "capsule_radius_cm": 70, "capsule_half_height_cm": 150 },
+    { "stage": 5, "name": "Warden",  "biomass": 600,  "hp": 2200, "armour": 0.40, "damage": 70,  "speed_mps": 7.5, "catalyst": 90,  "visual_id": "echo_stage_5", "capsule_radius_cm": 80, "capsule_half_height_cm": 170 },
+    { "stage": 6, "name": "Apex",    "biomass": 2500, "hp": 9000, "armour": 0.50, "damage": 120, "speed_mps": 9.0, "catalyst": 400, "visual_id": "echo_stage_6", "capsule_radius_cm": 120, "capsule_half_height_cm": 250 }
   ],
   "home_stage_limits": {
     "fresh": 2,
@@ -17,5 +18,85 @@
     "critical": 6
   },
   "max_wardens_per_zone": 3,
-  "max_apex_per_zone": 1
+  "max_apex_per_zone": 1,
+
+  "hunger": {
+    "notes": "Like a player's Stability: drains over time, refilled by feeding. At 0 an Echo is starving: more aggressive, and only then attacks other Echoes, and only with no other food in reach. It never dies of hunger.",
+    "max": 100.0,
+    "minutes_to_empty_scaled": 30.0,
+    "start_fraction": 0.5,
+    "per_biomass": 8.0,
+    "hunt_below_fraction": 0.9,
+    "starving_sense_multiplier": 1.5
+  },
+  "senses": {
+    "sight_range_m": 40.0,
+    "sight_cone_deg": 120.0,
+    "hearing_multiplier": 1.0,
+    "smell_range_m": 8.0,
+    "food_search_radius_m": 60.0
+  },
+  "combat": {
+    "attack_range_m": 1.6,
+    "attack_interval_s": 1.5,
+    "feed_seconds_scaled": 20.0,
+    "encounter_radius_m": 6.0
+  },
+  "pack": {
+    "notes": "Smaller Echoes are wary of larger ones (keep_away) but trail them at a distance (follow).",
+    "keep_away_m": 12.0,
+    "follow_distance_m": 30.0,
+    "follow_chance": 0.6
+  },
+  "movement": {
+    "wander_radius_m": 40.0,
+    "max_water_depth_m": 0.3,
+    "fade_leave_chance": 0.5,
+    "max_step_m": 1.0
+  },
+  "simulation": {
+    "full_range_m": 150.0,
+    "reduced_range_m": 400.0,
+    "max_full": 200,
+    "max_promotions_per_frame": 12,
+    "full_think_s": 0.5,
+    "reduced_tick_s": 0.25,
+    "travel_interval_s": 30.0,
+    "travel_speed_factor": 0.5,
+    "travel_updates_per_frame": 200,
+    "noise_memory_s": 30.0,
+    "coarse_cell_m": 8.0,
+    "path_max_nodes": 6000,
+    "speed_tolerance": 0.15
+  },
+  "noise_radii_m": {
+    "crouch": 2.0,
+    "walk": 8.0,
+    "sprint": 20.0,
+    "suppressed_shot": 40.0,
+    "vehicle": 80.0,
+    "gunshot": 200.0,
+    "explosion": 400.0
+  },
+  "noise_report_interval_s": 0.5,
+
+  "people": {
+    "notes": "Ordinary people and animals. They never eat anyone before the exact moment they turn (owner ruling); as Exposure rises they act less like people.",
+    "resist_share": 0.05,
+    "uneasy_at": 50.0,
+    "near_turning_at": 80.0,
+    "person_speed_mps": 1.4,
+    "person_flee_speed_mps": 3.5,
+    "animal_speed_mps": 1.8,
+    "animal_flee_speed_mps": 6.0,
+    "wander_radius_m": 20.0,
+    "flee_range_m": 25.0,
+    "avoid_people_m": 6.0,
+    "person_visual_id": "person",
+    "animal_visual_id": "animal",
+    "person_capsule_radius_cm": 34,
+    "person_capsule_half_height_cm": 90,
+    "animal_capsule_radius_cm": 40,
+    "animal_capsule_half_height_cm": 45
+  }
 }

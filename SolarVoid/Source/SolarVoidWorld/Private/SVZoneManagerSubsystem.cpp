@@ -395,13 +395,13 @@ void USVZoneManagerSubsystem::FinishBuild(FPendingBuild& Build)
 				if (!Done.Contains(Piece.Building))
 				{
 					Done.Add(Piece.Building);
-					Noise->ReportNoise(Actor->GetActorLocation() + Piece.StartCenter * CmPerM, FSVGameData::Get().Zones.Generation.CollapseNoiseRadiusM * CmPerM, TEXT("building_collapse"));
+					Noise->ReportNoise(Actor->GetActorLocation() + Piece.StartCenter * CmPerM, FSVGameData::Get().Zones.Generation.CollapseNoiseRadiusM * CmPerM, Actor, TEXT("building_collapse"));
 				}
 			}
 		}
 	}
 	SaveState();
-	OnZoneRebuilt.Broadcast(Build.Coord);
+	OnZoneBuilt.Broadcast(Build.Coord, Build.bReplay);
 }
 
 void USVZoneManagerSubsystem::SyncActor(const FZoneCoord& Coord)
@@ -502,6 +502,7 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 	for (const FZoneCoord& Coord : Events.FadeStarted)
 	{
 		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone %s entered Fade (%.1f s left)"), *Coord.ToString(), Lifecycle.FadeSecondsLeft(Coord, Now()));
+		OnZoneFadeStarted.Broadcast(Coord);
 	}
 	for (const FZoneCoord& Coord : Events.Collapsed)
 	{

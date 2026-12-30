@@ -27,6 +27,7 @@ public:
 private:
 	void Finish(bool bPassed, const FString& Reason);
 	void CountZones();
+	void WatchLife();
 
 	int32 ExpectedRemotes = 1;
 	double DurationSeconds = 40.0;
@@ -53,4 +54,13 @@ private:
 	TMap<TWeakObjectPtr<APawn>, double> RemoteMaxMoved;
 	FVector LocalStart = FVector::ZeroVector;
 	double LocalMaxMoved = 0.0;
+
+	/** People, animals and Echoes replicated to this client (M2): at least this many must be seen. */
+	int32 ExpectedLife = 0;
+	TMap<int64, FVector> LifeStart;
+	TMap<int64, double> LifeMoved;
+	int32 LifeEchoesSeen = 0;
+	TSet<int64> LifeEchoIds;
+	int32 LifeNow = 0;
+	int32 LifeMovingCount() const;
 };

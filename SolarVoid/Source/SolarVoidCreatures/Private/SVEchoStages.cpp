@@ -1,4 +1,4 @@
-#include "SVEchoStages.h"
+﻿#include "SVEchoStages.h"
 #include "SVGameData.h"
 
 namespace SolarVoid::Echo
@@ -18,7 +18,8 @@ namespace SolarVoid::Echo
 
 	int32 EffectiveStage(const FSVEchoData& Data, double Biomass, FName HomeZoneState, bool bEscapedHome)
 	{
-		const int32 ByBiomass = StageForBiomass(Data, Biomass);
+		// Stages that do not exist yet (max_stage_enabled) are never reached; Biomass keeps accumulating.
+		const int32 ByBiomass = Data.MaxStageEnabled > 0 ? FMath::Min(StageForBiomass(Data, Biomass), Data.MaxStageEnabled) : StageForBiomass(Data, Biomass);
 		if (bEscapedHome)
 		{
 			return ByBiomass;

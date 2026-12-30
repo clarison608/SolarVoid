@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
@@ -26,6 +26,9 @@ public:
 
 	/** Day/night phase 0-1 at this moment on this machine. */
 	double GetPhase() const;
+	/** Phase at any server world time (past or future), for simulations that step through time. */
+	double GetPhaseAt(double ServerTime) const;
+	bool IsDayAt(double ServerTime) const;
 	bool IsDay() const;
 
 	static ASVRegionInfo* Find(const UWorld* World);

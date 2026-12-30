@@ -426,6 +426,9 @@ namespace
 				Def.SpeedMps = R.Number(Obj, TEXT("speed_mps"), Ctx);
 				Def.Catalyst = R.Int(Obj, TEXT("catalyst"), Ctx);
 				Def.VisualId = FName(*R.String(Obj, TEXT("visual_id"), Ctx));
+				Def.CapsuleRadiusCm = R.Number(Obj, TEXT("capsule_radius_cm"), Ctx);
+				Def.CapsuleHalfHeightCm = R.Number(Obj, TEXT("capsule_half_height_cm"), Ctx);
+				if (Def.CapsuleRadiusCm <= 0.0 || Def.CapsuleHalfHeightCm < Def.CapsuleRadiusCm) { R.Error(Ctx + TEXT(".capsule_half_height_cm"), TEXT("capsule must have radius > 0 and half height >= radius")); }
 
 				if (Def.Stage != I + 1) { R.Error(Ctx, FString::Printf(TEXT("stages must be numbered 1, 2, 3... in order; expected %d, got %d"), I + 1, Def.Stage)); }
 				if (Def.Armour >= 1.0) { R.Error(Ctx + TEXT(".armour"), TEXT("must be a fraction below 1")); }
@@ -449,6 +452,115 @@ namespace
 				if (Limit < Previous) { R.Error(FString::Printf(TEXT("home_stage_limits.%s"), State), TEXT("thresholds out of order: limits must not fall as a zone ages")); }
 				Previous = Limit;
 				Out.HomeStageLimits.Add(FName(State), Limit);
+			}
+		}
+
+		Out.MaxStageEnabled = R.Int(Root, TEXT("max_stage_enabled"), FString());
+		if (Out.MaxStageEnabled < 1 || Out.MaxStageEnabled > Out.Stages.Num()) { R.Error(TEXT("max_stage_enabled"), TEXT("must name an existing stage")); }
+
+		FSVEchoSimData& S = Out.Sim;
+		if (const FJsonObj H = R.Object(Root, TEXT("hunger"), FString()))
+		{
+			const FString C = TEXT("hunger");
+			S.HungerMax = R.Number(H, TEXT("max"), C);
+			S.HungerMinutesToEmptyScaled = R.Number(H, TEXT("minutes_to_empty_scaled"), C);
+			S.HungerStartFraction = R.Number(H, TEXT("start_fraction"), C);
+			S.HungerPerBiomass = R.Number(H, TEXT("per_biomass"), C);
+			S.HuntBelowFraction = R.Number(H, TEXT("hunt_below_fraction"), C);
+			S.StarvingSenseMultiplier = R.Number(H, TEXT("starving_sense_multiplier"), C);
+			if (S.HungerMax <= 0.0 || S.HungerMinutesToEmptyScaled <= 0.0) { R.Error(TEXT("hunger"), TEXT("max and minutes_to_empty_scaled must be greater than 0")); }
+			if (S.HungerStartFraction > 1.0 || S.HuntBelowFraction > 1.0) { R.Error(TEXT("hunger"), TEXT("fractions must be 0-1")); }
+		}
+		if (const FJsonObj O = R.Object(Root, TEXT("senses"), FString()))
+		{
+			const FString C = TEXT("senses");
+			S.SightRangeM = R.Number(O, TEXT("sight_range_m"), C);
+			S.SightConeDeg = R.Number(O, TEXT("sight_cone_deg"), C);
+			S.HearingMultiplier = R.Number(O, TEXT("hearing_multiplier"), C);
+			S.SmellRangeM = R.Number(O, TEXT("smell_range_m"), C);
+			S.FoodSearchRadiusM = R.Number(O, TEXT("food_search_radius_m"), C);
+			if (S.SightConeDeg > 360.0) { R.Error(TEXT("senses.sight_cone_deg"), TEXT("must be 0-360")); }
+		}
+		if (const FJsonObj O = R.Object(Root, TEXT("combat"), FString()))
+		{
+			const FString C = TEXT("combat");
+			S.AttackRangeM = R.Number(O, TEXT("attack_range_m"), C);
+			S.AttackIntervalS = R.Number(O, TEXT("attack_interval_s"), C);
+			S.FeedSecondsScaled = R.Number(O, TEXT("feed_seconds_scaled"), C);
+			S.EncounterRadiusM = R.Number(O, TEXT("encounter_radius_m"), C);
+		}
+		if (const FJsonObj O = R.Object(Root, TEXT("pack"), FString()))
+		{
+			const FString C = TEXT("pack");
+			S.KeepAwayM = R.Number(O, TEXT("keep_away_m"), C);
+			S.FollowDistanceM = R.Number(O, TEXT("follow_distance_m"), C);
+			S.FollowChance = R.Number(O, TEXT("follow_chance"), C);
+			if (S.FollowDistanceM < S.KeepAwayM) { R.Error(TEXT("pack.follow_distance_m"), TEXT("thresholds out of order: must be at least keep_away_m")); }
+			if (S.FollowChance > 1.0) { R.Error(TEXT("pack.follow_chance"), TEXT("must be 0-1")); }
+		}
+		if (const FJsonObj O = R.Object(Root, TEXT("movement"), FString()))
+		{
+			const FString C = TEXT("movement");
+			S.WanderRadiusM = R.Number(O, TEXT("wander_radius_m"), C);
+			S.MaxWaterDepthM = R.Number(O, TEXT("max_water_depth_m"), C);
+			S.FadeLeaveChance = R.Number(O, TEXT("fade_leave_chance"), C);
+			S.MaxStepM = R.Number(O, TEXT("max_step_m"), C);
+			if (S.FadeLeaveChance > 1.0) { R.Error(TEXT("movement.fade_leave_chance"), TEXT("must be 0-1")); }
+		}
+		if (const FJsonObj O = R.Object(Root, TEXT("simulation"), FString()))
+		{
+			const FString C = TEXT("simulation");
+			S.FullRangeM = R.Number(O, TEXT("full_range_m"), C);
+			S.ReducedRangeM = R.Number(O, TEXT("reduced_range_m"), C);
+			S.MaxFull = R.Int(O, TEXT("max_full"), C);
+			S.MaxPromotionsPerFrame = R.Int(O, TEXT("max_promotions_per_frame"), C);
+			if (S.MaxPromotionsPerFrame < 1) { R.Error(TEXT("simulation.max_promotions_per_frame"), TEXT("must be at least 1")); }
+			S.FullThinkS = R.Number(O, TEXT("full_think_s"), C);
+			S.ReducedTickS = R.Number(O, TEXT("reduced_tick_s"), C);
+			S.TravelIntervalS = R.Number(O, TEXT("travel_interval_s"), C);
+			S.TravelSpeedFactor = R.Number(O, TEXT("travel_speed_factor"), C);
+			S.TravelUpdatesPerFrame = R.Int(O, TEXT("travel_updates_per_frame"), C);
+			S.NoiseMemoryS = R.Number(O, TEXT("noise_memory_s"), C);
+			S.CoarseCellM = R.Number(O, TEXT("coarse_cell_m"), C);
+			S.PathMaxNodes = R.Int(O, TEXT("path_max_nodes"), C);
+			S.SpeedTolerance = R.Number(O, TEXT("speed_tolerance"), C);
+			if (S.ReducedRangeM < S.FullRangeM) { R.Error(TEXT("simulation.reduced_range_m"), TEXT("thresholds out of order: must be at least full_range_m")); }
+			if (S.TravelIntervalS <= 0.0 || S.TravelUpdatesPerFrame < 1 || S.CoarseCellM <= 0.0 || S.PathMaxNodes < 1) { R.Error(TEXT("simulation"), TEXT("travel_interval_s, travel_updates_per_frame, coarse_cell_m and path_max_nodes must be greater than 0")); }
+			if (S.TravelSpeedFactor > 1.0) { R.Error(TEXT("simulation.travel_speed_factor"), TEXT("must be 0-1: travel logic never moves an Echo faster than it can walk")); }
+		}
+		S.NoiseRadiiM = R.NumberMap(Root, TEXT("noise_radii_m"), FString());
+		for (const TCHAR* Needed : { TEXT("crouch"), TEXT("walk"), TEXT("sprint") })
+		{
+			if (!S.NoiseRadiiM.Contains(FName(Needed))) { R.Error(FString::Printf(TEXT("noise_radii_m.%s"), Needed), TEXT("missing")); }
+		}
+		S.NoiseReportIntervalS = R.Number(Root, TEXT("noise_report_interval_s"), FString());
+
+		if (const FJsonObj O = R.Object(Root, TEXT("people"), FString()))
+		{
+			FSVPeopleData& P = Out.People;
+			const FString C = TEXT("people");
+			P.ResistShare = R.Number(O, TEXT("resist_share"), C);
+			P.UneasyAt = R.Number(O, TEXT("uneasy_at"), C);
+			P.NearTurningAt = R.Number(O, TEXT("near_turning_at"), C);
+			P.PersonSpeedMps = R.Number(O, TEXT("person_speed_mps"), C);
+			P.PersonFleeSpeedMps = R.Number(O, TEXT("person_flee_speed_mps"), C);
+			P.AnimalSpeedMps = R.Number(O, TEXT("animal_speed_mps"), C);
+			P.AnimalFleeSpeedMps = R.Number(O, TEXT("animal_flee_speed_mps"), C);
+			P.WanderRadiusM = R.Number(O, TEXT("wander_radius_m"), C);
+			P.FleeRangeM = R.Number(O, TEXT("flee_range_m"), C);
+			P.AvoidPeopleM = R.Number(O, TEXT("avoid_people_m"), C);
+			P.PersonVisualId = FName(*R.String(O, TEXT("person_visual_id"), C));
+			P.AnimalVisualId = FName(*R.String(O, TEXT("animal_visual_id"), C));
+			P.PersonCapsuleRadiusCm = R.Number(O, TEXT("person_capsule_radius_cm"), C);
+			P.PersonCapsuleHalfHeightCm = R.Number(O, TEXT("person_capsule_half_height_cm"), C);
+			P.AnimalCapsuleRadiusCm = R.Number(O, TEXT("animal_capsule_radius_cm"), C);
+			P.AnimalCapsuleHalfHeightCm = R.Number(O, TEXT("animal_capsule_half_height_cm"), C);
+			if (P.ResistShare > 1.0) { R.Error(TEXT("people.resist_share"), TEXT("must be 0-1")); }
+			if (P.UneasyAt > P.NearTurningAt) { R.Error(TEXT("people.uneasy_at"), TEXT("thresholds out of order: must not be above near_turning_at")); }
+			if (P.PersonSpeedMps <= 0.0 || P.AnimalSpeedMps <= 0.0) { R.Error(TEXT("people"), TEXT("speeds must be greater than 0")); }
+			if (P.PersonCapsuleHalfHeightCm < P.PersonCapsuleRadiusCm || P.AnimalCapsuleHalfHeightCm < P.AnimalCapsuleRadiusCm || P.PersonCapsuleRadiusCm <= 0.0 || P.AnimalCapsuleRadiusCm <= 0.0)
+			{
+				R.Error(TEXT("people"), TEXT("capsules must have radius > 0 and half height >= radius"));
 			}
 		}
 	}
@@ -549,6 +661,7 @@ namespace
 		Out.ExposureRates = R.NumberMap(Root, TEXT("exposure_rates"), FString());
 		Out.PersonRateVariance = R.Number(Root, TEXT("person_rate_variance"), FString());
 		Out.NightBiomassMultiplier = R.Number(Root, TEXT("night_biomass_multiplier"), FString());
+		Out.bBuildingsShelter = FReader::OptionalBool(Root, TEXT("buildings_shelter"), true);
 		if (Out.BaseMinutesToTurn <= 0.0) { R.Error(TEXT("base_minutes_to_turn"), TEXT("must be greater than 0")); }
 		if (Out.PersonRateVariance >= 1.0) { R.Error(TEXT("person_rate_variance"), TEXT("must be below 1")); }
 		for (const TCHAR* Needed : { TEXT("day_outdoors"), TEXT("day_indoors"), TEXT("night") })
@@ -806,6 +919,17 @@ namespace
 			{
 				Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: zones need visual '%s'"), Needed));
 			}
+		}
+		for (const FName Visual : { Data.Echoes.People.PersonVisualId, Data.Echoes.People.AnimalVisualId, FName(TEXT("person_exposed")) })
+		{
+			if (!Visual.IsNone() && !Data.FindVisual(Visual))
+			{
+				Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: people need visual '%s'"), *Visual.ToString()));
+			}
+		}
+		if (Data.Echoes.Sim.CoarseCellM > 0.0 && Gen.CellSizeM > 0.0 && FMath::Frac(Data.Echoes.Sim.CoarseCellM / Gen.CellSizeM) != 0.0)
+		{
+			Errors.Add(TEXT("echoes.json: simulation.coarse_cell_m must be a whole multiple of zones.json generation.cell_size_m"));
 		}
 		for (const TPair<int32, int32>& Pair : Data.Progression.StageAttributeCutoff)
 		{

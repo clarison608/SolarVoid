@@ -1,0 +1,230 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "Containers/SparseArray.h"
+#include "SVZoneCoord.h"
+#include "SVZoneTypes.h"
+
+class FSVGameData;
+class FSVRegionNav;
+struct FSVZoneLayout;
+class FJsonObject;
+
+enum class ESVLifeKind : uint8
+{
+	Person,
+	Animal,
+	Echo,
+};
+
+/** What a person, animal or Echo is doing (GAME_SPEC 5.4 states, plus Follow for packs). */
+enum class ESVMind : uint8
+{
+	Idle,
+	Wander,
+	Investigate,
+	Hunt,
+	Attack,
+	Feed,
+	Flee,
+	Migrate,
+	Follow,
+};
+
+/**
+ * One persistent individual (GAME_SPEC 5.5: no abstract population). People and animals become Echoes only by turning;
+ * nothing else ever creates an Echo. The record is the single source of truth at every simulation level: a nearby
+ * actor reads and writes it, so changing level cannot change who the Echo is.
+ */
+struct SOLARVOIDCREATURES_API FSVLifeRecord
+{
+	uint64 Id = 0;
+	ESVLifeKind Kind = ESVLifeKind::Person;
+	/** World position on the ground, cm. */
+	FVector Position = FVector::ZeroVector;
+	FVector Heading = FVector::ForwardVector;
+	/** Zone and generation it was born in (people) or turned in (Echoes, GAME_SPEC 5.3). */
+	FZoneCoord Home;
+	int32 HomeGeneration = 0;
+	/** People and animals stay near where they were placed. */
+	FVector HomeSpot = FVector::ZeroVector;
+
+	// People and animals.
+	float Exposure = 0.0f;
+	float RateScale = 1.0f;
+	bool bResists = false;
+
+	// Echoes (GAME_SPEC 11.2 FEchoRecord).
+	uint64 OriginId = 0;
+	ESVLifeKind OriginKind = ESVLifeKind::Person;
+	bool bEscapedHome = false;
+	uint8 Stage = 1;
+	float Biomass = 0.0f;
+	float Health = 0.0f;
+	float Hunger = 0.0f;
+	bool bLeavingFade = false;
+
+	// Behaviour.
+	ESVMind Mind = ESVMind::Idle;
+	FVector Goal = FVector::ZeroVector;
+	uint64 TargetId = 0;
+	/** A player being hunted (actor level only). */
+	int32 TargetPlayer = INDEX_NONE;
+	double BusyUntil = 0.0;
+	double NextAttack = 0.0;
+	TArray<FVector> Route;
+	int32 RouteIndex = 0;
+	int64 RouteVersion = -1;
+	FVector RouteGoal = FVector::ZeroVector;
+
+	/** Server world time the needs (Exposure, Hunger) were last advanced, and of the last travel-logic update. */
+	double NeedsTime = 0.0;
+	double LastTravel = 0.0;
+	double NextTravel = 0.0;
+	/** True while an actor stands for this record (Full or Reduced level). */
+	bool bHasActor = false;
+
+	bool IsEcho() const { return Kind == ESVLifeKind::Echo; }
+};
+
+/** What the simulation needs from the world around it. Tests supply their own. */
+struct SOLARVOIDCREATURES_API FSVLifeWorld
+{
+	TFunction<EZoneState(const FZoneCoord&)> ZoneState;
+	TFunction<int32(const FZoneCoord&)> ZoneGeneration;
+	TFunction<bool(double ServerTime)> IsDay;
+};
+
+/** A player as the simulation sees one: position and whether this Echo can see them (actor level only). */
+struct SOLARVOIDCREATURES_API FSVLifePlayer
+{
+	FVector Position = FVector::ZeroVector;
+	FString Name;
+};
+
+/** Running totals for logs, audits and tests. */
+struct SOLARVOIDCREATURES_API FSVLifeStats
+{
+	int32 PeopleCreated = 0;
+	int32 Turned = 0;
+	int32 Eaten = 0;
+	int32 EchoesEaten = 0;
+	int32 LostToCollapse = 0;
+	int32 TravelUpdates = 0;
+	int32 SpeedViolations = 0;
+	int32 WaterViolations = 0;
+	int32 PlayerHits = 0;
+	double LongestTickMs = 0.0;
+	double MaxSpeedRatio = 0.0;
+};
+
+/**
+ * People, animals and Echoes of one Region (GAME_SPEC 3.5, 5). Pure C++: no actors, testable without a world.
+ * Travel logic (5.5) runs here for every record without an actor; actors (Full and Reduced levels) call the same
+ * Think and Resolve, so behaviour does not depend on the level.
+ */
+class SOLARVOIDCREATURES_API FSVLifeSim
+{
+public:
+	void Init(const FSVGameData& InData, FSVRegionNav& InNav, FSVLifeWorld InWorld);
+
+	/** A zone rebuilt with people and animals at its spawn points (GAME_SPEC 4.3 step 8: never Echoes). */
+	void SpawnPopulation(const FSVZoneLayout& Layout, const FVector& ZoneOriginCm, uint64 PopulationSeed, double Now);
+	/** Collapse: every record inside the zone is deleted (GAME_SPEC 5.5). */
+	void OnZoneCollapsed(const FZoneCoord& Coord);
+	/** Fade: Echoes inside sense it and fade_leave_chance of them try to leave (GAME_SPEC 5.4). */
+	void OnZoneFade(const FZoneCoord& Coord);
+	void ReportNoise(const FVector& Location, double RadiusCm, double Now);
+	void SetPlayers(TArray<FSVLifePlayer> InPlayers) { Players = MoveTemp(InPlayers); }
+
+	/** Travel logic for records without actors, at most travel_updates_per_frame this call. */
+	void Tick(double Now);
+
+	// Shared by travel logic and actors.
+	/** Advances Exposure (and turning) or Hunger to Now. Returns the record's index afterwards (a turned person is a new Echo). */
+	int32 AdvanceNeeds(int32 Index, double Now);
+	/** Chooses what to do: Mind, Goal, TargetId. CanSee (actor level) filters players by line of sight; null = no players. */
+	void Think(int32 Index, double Now, TFunctionRef<bool(const FVector& From, const FVector& To)> CanSee);
+	/** Attacks, feeds or fights if the target is within ReachCm. Returns true if something was resolved. */
+	bool Resolve(int32 Index, double Now, double ReachCm);
+	/** Moves a record (actor or travel logic) and audits speed and water against what it could really have done. */
+	void MoveTo(int32 Index, const FVector& NewPosition, double AllowedCm);
+	/** Plans (or keeps) a route to the record's Goal. False if it has nowhere to go. */
+	bool EnsureRoute(int32 Index);
+	/** Walking speed (m/s) for the record's current Mind. */
+	double SpeedMps(const FSVLifeRecord& R) const;
+
+	// Records.
+	int32 IndexOf(uint64 Id) const;
+	FSVLifeRecord* Find(uint64 Id);
+	const FSVLifeRecord* Find(uint64 Id) const;
+	FSVLifeRecord& At(int32 Index) { return Records[Index]; }
+	const FSVLifeRecord& At(int32 Index) const { return Records[Index]; }
+	bool IsValidIndex(int32 Index) const { return Records.IsValidIndex(Index); }
+	int32 Num() const { return Records.Num(); }
+	template <typename F> void ForEach(F&& Fn) const { for (auto It = Records.CreateConstIterator(); It; ++It) { Fn(It.GetIndex(), *It); } }
+	/** Indices of records within RadiusCm (2D). */
+	void Near(const FVector& At, double RadiusCm, TArray<int32>& Out) const;
+
+	/** Every Echo traces back to a person or animal that existed in its home zone and generation (M2 acceptance). */
+	bool AuditOrigins(FString& OutProblem) const;
+	int32 CountKind(ESVLifeKind Kind) const;
+	const FSVLifeStats& GetStats() const { return Stats; }
+	FSVLifeStats& MutableStats() { return Stats; }
+
+	/** Test hook: add an Echo exactly as turning would, from an existing person or animal. */
+	uint64 TurnNow(int32 Index, double Now);
+
+	/** Called when a record disappears (eaten, collapse) and when a person turns (old id, new Echo id). */
+	TFunction<void(uint64 Id)> OnRemoved;
+	TFunction<void(uint64 OldId, uint64 NewId)> OnTurned;
+
+	TSharedRef<FJsonObject> Save(const FDateTime& NowUtc, double NowServer) const;
+	/** Restores records; those inside zones whose generation changed, or that are closed, are dropped. */
+	void Load(const FJsonObject& Json, const FDateTime& NowUtc, double NowServer);
+
+private:
+	struct FOrigin
+	{
+		ESVLifeKind Kind = ESVLifeKind::Person;
+		FZoneCoord Zone;
+		int32 Generation = 0;
+	};
+	struct FNoise
+	{
+		FVector Location;
+		double RadiusCm = 0.0;
+		double Time = 0.0;
+	};
+
+	int32 Add(FSVLifeRecord&& Record);
+	void Remove(int32 Index);
+	void Rebucket(int32 Index, const FVector& From, const FVector& To);
+	static FIntPoint BucketOf(const FVector& At);
+	void UpdateStage(FSVLifeRecord& R) const;
+	void TravelUpdate(int32 Index, double Now);
+	/** A person or animal that will turn before its next travel update is updated at that moment instead. */
+	void ScheduleTurn(FSVLifeRecord& R, double Now) const;
+	void ThinkPerson(int32 Index, double Now);
+	void ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVector&, const FVector&)> CanSee);
+	void Wander(FSVLifeRecord& R, const FVector& Centre, double RadiusCm);
+	bool FollowRoute(int32 Index, double BudgetCm);
+	bool HeardNoise(const FSVLifeRecord& R, double Now, double Multiplier, FVector& Out) const;
+	int32 Turn(int32 Index, double Now);
+	void Eat(int32 EaterIndex, int32 VictimIndex, double Now);
+	bool IsNight(double Now) const { return World.IsDay && !World.IsDay(Now); }
+
+	const FSVGameData* Data = nullptr;
+	FSVRegionNav* Nav = nullptr;
+	FSVLifeWorld World;
+	TSparseArray<FSVLifeRecord> Records;
+	TMap<uint64, int32> IdToIndex;
+	TMap<FIntPoint, TArray<int32>> Buckets;
+	/** Every person and animal that has existed and may still be the origin of an Echo. */
+	TMap<uint64, FOrigin> Origins;
+	TArray<FNoise> Noises;
+	TArray<FSVLifePlayer> Players;
+	uint64 NextId = 1;
+	int32 Cursor = 0;
+	FSVLifeStats Stats;
+};

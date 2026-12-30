@@ -1,6 +1,8 @@
 ﻿# Network test: one dedicated server and two clients.
 # Each client walks in a circle and must see the OTHER client's character move (via the server).
 # In the zone world (default) each client must also rebuild all zones with the server's layout hash.
+# In the zone world each client must also see people, animals or Echoes replicated and moving (M2), and the
+# server's life simulation must report no speed, water or level-change violations and every Echo traced to its origin.
 # Pass = both clients log "SVNetCheck RESULT: PASS".
 #   Scripts\RunNetTest.ps1              zone world, headless clients (-nullrhi), fastest
 #   Scripts\RunNetTest.ps1 -Rendered    visible windows + a screenshot from each client
@@ -19,7 +21,7 @@ if ($Map -eq 'World') {
     $ZoneCount = ($Profiles.region.rows | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
     # A fresh region each run, and both players start near the Anchor's centre so they are in sight of each other.
     $SpawnZone = if ($Collapse) { '1,2' } else { '2,2' }
-    $ServerExtra = @('-SVZoneFresh', "-SVSpawnZone=$SpawnZone", "-SVZoneSave=$(Join-Path $LogDir 'NetTest_zones.json')")
+    $ServerExtra = @('-SVZoneFresh', "-SVSpawnZone=$SpawnZone", "-SVZoneSave=$(Join-Path $LogDir 'NetTest_zones.json')", '-SVLifeStatsSeconds=10')
     $ReadyPattern = 'SolarVoid zones ready'
 }
 
@@ -43,6 +45,7 @@ foreach ($I in 0, 1) {
     $Log = Join-Path $LogDir "NetTest_Client$I.log"
     Remove-Item $Log -ErrorAction SilentlyContinue
     $Common = @($UProject, "127.0.0.1:$Port", '-game', '-SVNetCheck', '-SVNetCheckRemotes=1', "-SVNetCheckSeconds=$Seconds", "-SVNetCheckZones=$ZoneCount", '-nosound', '-unattended', "-abslog=$Log")
+    if ($Map -eq 'World') { $Common += @('-SVNetCheckLife=3') }
     if ($Collapse) {
         $Common += @('-SVNetCheckExpectRespawn')
         if ($I -eq 0) { $Common += @('-SVNetCheckCollapseAt=10') }
@@ -91,6 +94,23 @@ if ($Map -eq 'World') {
         $Elsewhere = @($Respawns | Where-Object { $_ -notmatch 'in zone \(1, 2\)' }).Count
         Write-Host "Respawns outside the collapsed zone: $Elsewhere of $($Respawns.Count)"
         if ($Deaths.Count -lt 2 -or $Collapsed -lt 1 -or $Rebuilt -lt 1 -or $Elsewhere -lt 2) { $AllPassed = $false }
+    }
+    # Life simulation (M2): the last SVLife line from the server.
+    $Life = Select-String -Path $ServerLog -Pattern 'SVLife people=.*' -ErrorAction SilentlyContinue | Select-Object -Last 1
+    if ($Life) {
+        $L = $Life.Matches[0].Value
+        Write-Host "Server $L"
+        $Field = { param($Name) if ($L -match "\b$Name=(\S+)") { $Matches[1] } else { '?' } }
+        $Bad = @()
+        foreach ($Name in 'level_violations', 'speed_violations', 'actor_speed_violations', 'water_violations') {
+            if ((& $Field $Name) -ne '0') { $Bad += "$Name=$(& $Field $Name)" }
+        }
+        if ((& $Field 'origins') -ne 'ok') { $Bad += "origins=$(& $Field 'origins')" }
+        if ([int](& $Field 'promotions') -lt 1) { $Bad += 'no record ever became an actor' }
+        if ($Bad.Count -gt 0) { Write-Host "Life simulation problems: $($Bad -join ', ')"; $AllPassed = $false }
+    } else {
+        Write-Host 'Server never logged an SVLife line.'
+        $AllPassed = $false
     }
     foreach ($C in $Clients) {
         $Match = @(Select-String -Path $C.Log -Pattern 'SVZone client built.* MATCH \(' -CaseSensitive -ErrorAction SilentlyContinue).Count

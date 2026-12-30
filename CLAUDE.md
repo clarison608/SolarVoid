@@ -4,7 +4,7 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 
 - Repo root: `D:\SolarVoid` (GitHub: clarison608/SolarVoid). Unreal project: `SolarVoid/SolarVoid.uproject`.
 - Engine: UE 5.8.4 launcher build at `D:\Epic Games\UE_5.8` (override with env `UE_ROOT`). Check engine APIs against its source in `Engine/Source`, not memory.
-- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** built 2026-12-29 (see the acceptance report in the M1 commit). Next: M2 Echoes. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
+- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** built 2026-12-30: people, animals and Echoes, stages 1-3 only (see the M2 commit). Next: M3 Survival. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
 
 ## Commands (PowerShell, from `SolarVoid/`)
 
@@ -12,8 +12,8 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 |---|---|---|
 | Build | `Scripts\Build.ps1` | Builds `SolarVoidEditor Win64 Development`. **Close the editor first.** |
 | Tests | `Scripts\RunTests.ps1 [-Filter SolarVoid.Core]` | Headless automation tests; prints pass/fail per test. Report in `Saved/Logs/Scripts/TestReport`. |
-| Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move and rebuild all 25 zones with the server's layout hash. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Rendered` shows windows and saves screenshots. |
-| Soak | `Scripts\RunSoak.ps1 [-Minutes 60] [-TimeScale 720]` | Server + 2 idle clients while zones swap; memory per minute in `Soak_Memory.csv`; fails on a crash, a hash mismatch or >10% memory growth. |
+| Net test | `Scripts\RunNetTest.ps1 [-Rendered] [-Collapse] [-Map Dev]` | Dedicated server + 2 clients in `L_World`; each must see the other move, rebuild all 25 zones with the server's layout hash and see people/Echoes replicated and moving; the server's `SVLife` line must show no audit violations and `origins=ok`. `-Collapse`: client 0 collapses its zone (after a Fade) through the admin command; both must die, respawn in a Fresh zone and see it rebuilt. `-Rendered` shows windows and saves screenshots. |
+| Soak | `Scripts\RunSoak.ps1 [-Minutes 60] [-TimeScale 720]` | Server + 2 idle clients while zones swap; memory per minute in `Soak_Memory.csv`; fails on a crash, a hash mismatch, >10% memory growth or any `SVLife` audit problem. |
 | Server | `Scripts\RunServer.ps1 [-Map ...] [-Extra '-SVZoneFresh']` | Dedicated server on `Data/server.json` port (7777), default map `L_World`. Zone states persist in `Saved/SolarVoid/zones.json` (delete or `-SVZoneFresh` to reset). |
 | Client | `Scripts\RunClient.ps1 -Index 0` / `-Index 1` | Windowed client connecting to 127.0.0.1. |
 | Maps | `Scripts\BuildWorldMap.ps1` / `Scripts\BuildDevMap.ps1` | Regenerate `/Game/Maps/L_World` (zone world: light and sky only; zones are generated at runtime) / `L_Dev` (flat M0 map). Editor closed. |
@@ -64,6 +64,14 @@ Module dependencies follow GAME_SPEC 11.1; do not add dependencies outside that 
 - **Server-only content:** loot and spawn points come from the server's secret seed (`bServerContent`); they must never influence the visible layout or be replicated.
 - **Debug commands** (server console, or `SVAdmin <cmd>` from a client): `sv.Zone.Info [x y]`, `sv.Zone.SetCollapseIn x y s`, `sv.Zone.Collapse x y`, `sv.Zone.ForceDead x y grey|black`, `sv.Zone.ForceFail x y ground|buildings`; client-side `sv.Zone.Labels 1`.
 - **Test options:** `-SVZones` (zones in any map), `-SVZoneFresh`, `-SVZoneSave=<file>`, `-SVSpawnZone=x,y`; net check `-SVNetCheckZones=N`, `-SVNetCheckCollapseAt=s`, `-SVNetCheckExpectRespawn`.
+
+## Echoes (M2)
+
+- **Code:** `FSVRegionNav` (World: walk grid + routes for every level), `FSVLifeSim` (Creatures: all people, animals and Echo records, travel logic, thinking, eating, turning, save), `USVLifeSubsystem` (server: zone events, noise, simulation levels, actors, audits), `ASVLifeCharacter` (replicated placeholder body), `SolarVoid::Life` rules in Core (exposure, hunger, Biomass).
+- **Think/Resolve are shared** by actors and travel logic; change behaviour there, not in the subsystem. Keep `FSVLifeSim` free of the world (tests drive it with a fake clock and fake zone states).
+- **Determinism of choices:** never let bucket or map order pick a target; ties go to the lower index/id.
+- **Budget:** 50,000 records must stay under 2 ms per tick (`SolarVoid.Creatures.Life.Budget50000Records`, ~1.75 ms now). Anything per-record in travel logic must be cheap; route searches use connected areas to fail fast.
+- **Debug:** `sv.Life.Info`, `sv.Life.Audit`, `sv.Life.TurnNear x y`, `sv.Noise x y radius_m` (server); `sv.Life.Labels 1` (client: kind, id, behaviour, Exposure). `-SVLifeStatsSeconds=N` changes the `SVLife` log interval; net check `-SVNetCheckLife=N`.
 
 ## Gotchas
 

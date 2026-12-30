@@ -1,0 +1,564 @@
+﻿#include "Components/CapsuleComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "SVGameData.h"
+#include "SVLifeCharacter.h"
+#include "SVLifeRules.h"
+#include "SVLifeSim.h"
+#include "SVRegionNav.h"
+#include "SVSeed.h"
+#include "SVZoneGenerator.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace
+{
+	constexpr EAutomationTestFlags LifeTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::EngineFilter;
+
+	struct FDanger
+	{
+		int32 Stage = 0;
+		double Biomass = 0.0;
+		bool AtLeast(const FDanger& O) const { return Stage > O.Stage || (Stage == O.Stage && Biomass >= O.Biomass - 1e-6); }
+		bool Above(const FDanger& O) const { return Stage > O.Stage || (Stage == O.Stage && Biomass > O.Biomass + 1e-6); }
+		FString ToString() const { return FString::Printf(TEXT("stage %d (%.0f Biomass)"), Stage, Biomass); }
+	};
+
+	/** A few generated zones, the navigation over them and a life simulation, driven by a fake clock (no world). */
+	struct FTestRegion
+	{
+		FSVGameData Data;
+		FSVRegionNav Nav;
+		FSVLifeSim Sim;
+		TMap<FZoneCoord, TSharedPtr<FSVZoneLayout>> Layouts;
+		TMap<FZoneCoord, FSVZoneRuntimeState> Zones;
+		FDateTime Base = FDateTime(2027, 1, 1, 0, 0, 0);
+		double T = 0.0;
+		/** Unset: the real day/night clock. */
+		TOptional<bool> FixedDay;
+
+		bool Load(FAutomationTestBase& Test)
+		{
+			TArray<FString> Errors;
+			if (!Data.LoadFromDirectory(FSVGameData::DefaultDataDirectory(), Errors))
+			{
+				Test.AddError(TEXT("Data/ did not load"));
+				return false;
+			}
+			return true;
+		}
+
+		FName TypeAt(const FZoneCoord& C) const
+		{
+			const FName* Type = Data.Region.Types.Find(C);
+			return Type ? *Type : FName(TEXT("town"));
+		}
+
+		void Build(const FZoneCoord& Min, int32 W, int32 H, int32 Generation, uint64 Secret)
+		{
+			Nav.Init(Data, Min, W, H);
+			for (int32 Y = Min.Y; Y < Min.Y + H; ++Y)
+			{
+				for (int32 X = Min.X; X < Min.X + W; ++X)
+				{
+					const FZoneCoord C(X, Y);
+					FSVGenRequest Req;
+					Req.WorldSeed = Data.Server.WorldSeed;
+					Req.Coord = C;
+					Req.Generation = Generation;
+					Req.ProfileType = TypeAt(C);
+					Req.SecretSeed = Secret;
+					TSharedPtr<FSVZoneLayout> L = MakeShared<FSVZoneLayout>(FSVZoneGenerator::Generate(Data, Req));
+					Layouts.Add(C, L);
+					Nav.SetZone(C, L, true);
+					FSVZoneRuntimeState Z;
+					Z.Coord = C;
+					Z.ProfileType = Req.ProfileType;
+					Z.Generation = Generation;
+					Z.State = EZoneState::Fresh;
+					const FSVZoneTiming Timing = FSVZoneTiming::For(Data, Z.ProfileType);
+					Z.bPermanent = Timing.bPermanent;
+					Z.CreatedUtc = Base;
+					Z.CollapseUtc = Base + FTimespan::FromSeconds(Timing.LifetimeSeconds);
+					Z.RebuildUtc = Z.CollapseUtc + FTimespan::FromSeconds(Timing.VoidSeconds);
+					Zones.Add(C, Z);
+				}
+			}
+			FSVLifeWorld World;
+			World.ZoneState = [this](const FZoneCoord& C) { return StateOf(C); };
+			World.ZoneGeneration = [this](const FZoneCoord& C) { const FSVZoneRuntimeState* Z = Zones.Find(C); return Z ? Z->Generation : INDEX_NONE; };
+			World.IsDay = [this](double Time)
+			{
+				if (FixedDay.IsSet())
+				{
+					return FixedDay.GetValue();
+				}
+				const double Cycle = Data.Server.DayCycleMinutes * 60.0 / Data.Server.TimeScale;
+				return SolarVoid::DayClock::IsDay(SolarVoid::DayClock::Phase(Base + FTimespan::FromSeconds(Time), Cycle), Data.Server.DayMinutes / Data.Server.DayCycleMinutes);
+			};
+			Sim.Init(Data, Nav, MoveTemp(World));
+		}
+
+		EZoneState StateOf(const FZoneCoord& C) const
+		{
+			const FSVZoneRuntimeState* Z = Zones.Find(C);
+			if (!Z)
+			{
+				return EZoneState::Void;
+			}
+			return SolarVoid::ZoneClock::StateAt(*Z, Data.Zones, FSVZoneTiming::For(Data, Z->ProfileType), Base + FTimespan::FromSeconds(T));
+		}
+
+		void Populate(uint64 Seed)
+		{
+			for (const TPair<FZoneCoord, TSharedPtr<FSVZoneLayout>>& Pair : Layouts)
+			{
+				Sim.SpawnPopulation(*Pair.Value, Nav.GetGrid().ZoneOrigin(Pair.Key), SolarVoid::Seed::Combine(Seed, GetTypeHash(Pair.Key)), T);
+			}
+		}
+
+		void RunUntil(double End, double Step, TFunctionRef<void()> EachStep)
+		{
+			while (T < End)
+			{
+				T = FMath::Min(End, T + Step);
+				Sim.Tick(T);
+				EachStep();
+			}
+		}
+
+		/**
+		 * How dangerous the zone is: its strongest Echo, by stage, then by Biomass (what it will be once its home
+		 * limit lifts). Not a sum: with no food left, starving Echoes eat each other into fewer, larger ones (owner ruling).
+		 */
+		FDanger Danger() const
+		{
+			FDanger Out;
+			Sim.ForEach([&](int32, const FSVLifeRecord& R)
+			{
+				if (R.IsEcho() && (R.Stage > Out.Stage || (R.Stage == Out.Stage && R.Biomass > Out.Biomass)))
+				{
+					Out.Stage = R.Stage;
+					Out.Biomass = R.Biomass;
+				}
+			});
+			return Out;
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeDangerTest, "SolarVoid.Creatures.Life.DangerGrowsWithAge", LifeTestFlags)
+bool FSVLifeDangerTest::RunTest(const FString& Parameters)
+{
+	// An untouched Town zone, alone (its borders closed), through its whole life with no players (M2 acceptance).
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	const FZoneCoord Town(1, 2);
+	R.Build(Town, 1, 1, 1, 777);
+	R.Populate(31);
+	const int32 People = R.Sim.Num();
+	TestTrue(TEXT("the zone starts with people"), People > 10);
+	TestEqual(TEXT("no Echo is ever placed at rebuild (GAME_SPEC 4.3 step 8)"), R.Sim.CountKind(ESVLifeKind::Echo), 0);
+
+	const FSVZoneTiming Timing = FSVZoneTiming::For(R.Data, TEXT("town"));
+	const double Life = Timing.LifetimeSeconds;
+	const EZoneState Order[] = { EZoneState::Fresh, EZoneState::Settled, EZoneState::Overrun, EZoneState::Critical };
+	TMap<EZoneState, FDanger> ThreatAtEnd;
+	FDanger Previous;
+	bool bNeverDrops = true;
+	EZoneState Current = EZoneState::Fresh;
+	FString OriginProblem;
+	bool bOriginsOk = true;
+	R.RunUntil(Life - Timing.FadeSeconds, 0.25, [&]()
+	{
+		const FDanger D = R.Danger();
+		bNeverDrops &= D.AtLeast(Previous);
+		Previous = D;
+		EZoneState Now = R.StateOf(Town);
+		if (Now != Current)
+		{
+			ThreatAtEnd.Add(Current, D);
+			Current = Now;
+		}
+		if (bOriginsOk && !R.Sim.AuditOrigins(OriginProblem))
+		{
+			bOriginsOk = false;
+		}
+	});
+	ThreatAtEnd.Add(Current, R.Danger());
+
+	FString Report;
+	for (const EZoneState S : Order)
+	{
+		Report += FString::Printf(TEXT("%s %s, "), SolarVoid::ZoneClock::StateName(S), *ThreatAtEnd.FindRef(S).ToString());
+	}
+	const FSVLifeStats& St = R.Sim.GetStats();
+	AddInfo(FString::Printf(TEXT("strongest Echo at the end of each state: %s people %d, turned %d, eaten %d, Echoes eaten %d, Echoes left %d"),
+		*Report, People, St.Turned, St.Eaten, St.EchoesEaten, R.Sim.CountKind(ESVLifeKind::Echo)));
+	for (int32 K = 1; K < UE_ARRAY_COUNT(Order); ++K)
+	{
+		TestTrue(FString::Printf(TEXT("more dangerous at the end of %s than of %s"), SolarVoid::ZoneClock::StateName(Order[K]), SolarVoid::ZoneClock::StateName(Order[K - 1])),
+			ThreatAtEnd.FindRef(Order[K]).AtLeast(ThreatAtEnd.FindRef(Order[K - 1])));
+	}
+	TestTrue(TEXT("the zone never got safer while nobody touched it"), bNeverDrops);
+	TestTrue(TEXT("more dangerous at the end than after Fresh"), ThreatAtEnd.FindRef(EZoneState::Critical).Above(ThreatAtEnd.FindRef(EZoneState::Fresh)));
+	TestTrue(TEXT("every Echo traces back to a person or animal, all the way through"), bOriginsOk);
+	if (!bOriginsOk)
+	{
+		AddError(OriginProblem);
+	}
+	TestTrue(TEXT("every Echo came from turning"), R.Sim.CountKind(ESVLifeKind::Echo) <= St.Turned);
+	TestEqual(TEXT("travel logic never exceeded the speed allowed"), St.SpeedViolations, 0);
+	TestEqual(TEXT("nothing stood in deep water"), St.WaterViolations, 0);
+
+	// A collapse deletes every record inside (GAME_SPEC 5.5).
+	R.Sim.OnZoneCollapsed(Town);
+	TestEqual(TEXT("collapse deletes everything inside"), R.Sim.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeNightTest, "SolarVoid.Creatures.Life.NightTurnsSlower", LifeTestFlags)
+bool FSVLifeNightTest::RunTest(const FString& Parameters)
+{
+	// The same people by day and by night (M2 acceptance: people turn far more slowly at night).
+	const double DayTurn = [&]()
+	{
+		FSVGameData D;
+		TArray<FString> E;
+		D.LoadFromDirectory(FSVGameData::DefaultDataDirectory(), E);
+		return SolarVoid::Life::SecondsToTurn(D, true, false, 1.0);
+	}();
+	int32 TurnedByDay = 0;
+	int32 TurnedByNight = 0;
+	int32 Susceptible = 0;
+	for (const bool bDay : { true, false })
+	{
+		FTestRegion R;
+		if (!R.Load(*this))
+		{
+			return false;
+		}
+		R.FixedDay = bDay;
+		R.Build(FZoneCoord(1, 2), 1, 1, 1, 777);
+		R.Populate(31);
+		if (bDay)
+		{
+			R.Sim.ForEach([&](int32, const FSVLifeRecord& Rec) { Susceptible += Rec.bResists ? 0 : 1; });
+		}
+		// Long enough for everyone by day (rate at least 0.7): 1 / 0.7 of the day time, plus a margin.
+		R.RunUntil(DayTurn * 1.6, 0.25, []() {});
+		const int32 Turned = R.Sim.GetStats().Turned + R.Sim.GetStats().Eaten;
+		(bDay ? TurnedByDay : TurnedByNight) = Turned;
+		if (!bDay)
+		{
+			TestEqual(TEXT("at night nobody turns in the time everyone turns by day"), R.Sim.GetStats().Turned, 0);
+			R.RunUntil(DayTurn * 10.0 * 1.6, 0.5, []() {});
+			TestTrue(TEXT("at night they still turn, about 10x later"), R.Sim.GetStats().Turned > 0);
+		}
+	}
+	AddInfo(FString::Printf(TEXT("%d susceptible people and animals; turned or eaten after %.0f s: day %d, night %d"), Susceptible, DayTurn * 1.6, TurnedByDay, TurnedByNight));
+	TestEqual(TEXT("by day everyone susceptible has turned (or been eaten after the first turned)"), TurnedByDay, Susceptible);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeTravelTest, "SolarVoid.Creatures.Life.NoOverspeedNoWater", LifeTestFlags)
+bool FSVLifeTravelTest::RunTest(const FString& Parameters)
+{
+	// A 3x3 block around a zone with water, everyone turned, chasing noises all over (including over water) for 10 minutes.
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	FZoneCoord WaterZone(INDEX_NONE, INDEX_NONE);
+	int32 WaterGeneration = 1;
+	for (int32 Gen = 1; Gen < 40 && WaterZone.X == INDEX_NONE; ++Gen)
+	{
+		for (const TPair<FZoneCoord, FName>& Pair : R.Data.Region.Types)
+		{
+			const bool bInner = Pair.Key.X > R.Data.Region.OriginX && Pair.Key.Y > R.Data.Region.OriginY
+				&& Pair.Key.X < R.Data.Region.OriginX + R.Data.Region.Width - 1 && Pair.Key.Y < R.Data.Region.OriginY + R.Data.Region.Height - 1;
+			if (!bInner || Pair.Value != TEXT("wilderness"))
+			{
+				continue;
+			}
+			FSVGenRequest Req;
+			Req.WorldSeed = R.Data.Server.WorldSeed;
+			Req.Coord = Pair.Key;
+			Req.Generation = Gen;
+			Req.ProfileType = Pair.Value;
+			Req.SecretSeed = 5;
+			if (FSVZoneGenerator::Generate(R.Data, Req).bHasWater)
+			{
+				WaterZone = Pair.Key;
+				WaterGeneration = Gen;
+				break;
+			}
+		}
+	}
+	if (WaterZone.X == INDEX_NONE)
+	{
+		AddError(TEXT("no inner wilderness zone with water found"));
+		return false;
+	}
+	R.Build(FZoneCoord(WaterZone.X - 1, WaterZone.Y - 1), 3, 3, WaterGeneration, 5);
+	R.Populate(77);
+	TArray<int32> People;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { People.Add(Index); });
+	for (const int32 Index : People)
+	{
+		R.Sim.TurnNow(Index, 0.0);
+	}
+	const int32 Echoes = R.Sim.CountKind(ESVLifeKind::Echo);
+	TestTrue(TEXT("plenty of Echoes"), Echoes > 20);
+
+	const FVector Origin = R.Nav.GetGrid().ZoneOrigin(FZoneCoord(WaterZone.X - 1, WaterZone.Y - 1));
+	const double SpanCm = R.Nav.GetGrid().ZoneSizeCm() * 3.0;
+	FSVRandom Rng(99);
+	int32 InWater = 0;
+	int32 Samples = 0;
+	double NextNoise = 0.0;
+	R.RunUntil(600.0, 0.25, [&]()
+	{
+		if (R.T >= NextNoise)
+		{
+			NextNoise = R.T + 10.0;
+			// Loud noises anywhere, often across the lake: Echoes must go round or give up.
+			R.Sim.ReportNoise(Origin + FVector(Rng.NextUnit() * SpanCm, Rng.NextUnit() * SpanCm, 0.0), 40000.0, R.T);
+		}
+		R.Sim.ForEach([&](int32, const FSVLifeRecord& Rec)
+		{
+			++Samples;
+			InWater += R.Nav.IsDeepWaterAt(Rec.Position) ? 1 : 0;
+		});
+	});
+	const FSVLifeStats& St = R.Sim.GetStats();
+	AddInfo(FString::Printf(TEXT("water zone %s gen %d: %d Echoes, %d travel updates, %d position samples, max speed ratio %.3f, longest tick %.2f ms"),
+		*WaterZone.ToString(), WaterGeneration, Echoes, St.TravelUpdates, Samples, St.MaxSpeedRatio, St.LongestTickMs));
+	TestTrue(TEXT("Echoes travelled"), St.TravelUpdates > Echoes * 5);
+	TestEqual(TEXT("no Echo moved further than StageSpeed x 0.5 x elapsed"), St.SpeedViolations, 0);
+	TestTrue(TEXT("max distance ratio within the limit"), St.MaxSpeedRatio <= 1.0 + 1e-6);
+	TestEqual(TEXT("no move ended in deep water"), St.WaterViolations, 0);
+	TestEqual(TEXT("no Echo ever stood in deep water"), InWater, 0);
+
+	// Every route leg is clear and never touches deep water, sampled every 50 cm.
+	int32 Routes = 0;
+	int32 WetLegs = 0;
+	for (int32 K = 0; K < 300; ++K)
+	{
+		FVector A, B;
+		if (!R.Nav.RandomPassableNear(Origin + FVector(SpanCm, SpanCm, 0.0) * 0.5, SpanCm * 0.5, Rng, A) || !R.Nav.RandomPassableNear(Origin + FVector(SpanCm, SpanCm, 0.0) * 0.5, SpanCm * 0.5, Rng, B))
+		{
+			continue;
+		}
+		TArray<FVector> Path;
+		if (!R.Nav.FindPath(A, B, R.Data.Echoes.Sim.PathMaxNodes * 4, Path))
+		{
+			continue;
+		}
+		++Routes;
+		FVector From = A;
+		for (const FVector& To : Path)
+		{
+			const int32 Steps = FMath::Max(1, FMath::CeilToInt(FVector::Dist2D(From, To) / 50.0));
+			for (int32 S = 0; S <= Steps; ++S)
+			{
+				if (R.Nav.IsDeepWaterAt(FMath::Lerp(From, To, double(S) / Steps)))
+				{
+					++WetLegs;
+					break;
+				}
+			}
+			From = To;
+		}
+	}
+	AddInfo(FString::Printf(TEXT("%d random routes checked"), Routes));
+	TestTrue(TEXT("routes were found"), Routes > 100);
+	TestEqual(TEXT("no route crosses deep water"), WetLegs, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeHungerTest, "SolarVoid.Creatures.Life.HungerAndPacks", LifeTestFlags)
+bool FSVLifeHungerTest::RunTest(const FString& Parameters)
+{
+	// Owner rulings: Echoes eat each other only when starving with no other food; never die of hunger; smaller ones keep away from larger ones.
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	R.FixedDay = false; // people turn slowly: they stay food
+	R.Build(FZoneCoord(1, 2), 1, 1, 1, 777);
+	R.Populate(31);
+	int32 PersonA = INDEX_NONE;
+	int32 PersonB = INDEX_NONE;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec)
+	{
+		if (Rec.Kind == ESVLifeKind::Person && PersonA == INDEX_NONE) { PersonA = Index; }
+		else if (Rec.Kind == ESVLifeKind::Person && PersonB == INDEX_NONE) { PersonB = Index; }
+	});
+	const uint64 A = R.Sim.TurnNow(PersonA, 0.0);
+	const uint64 B = R.Sim.TurnNow(PersonB, 0.0);
+	// Put the two Echoes side by side, both starving, with people still around.
+	FSVLifeRecord* EA = R.Sim.Find(A);
+	FSVLifeRecord* EB = R.Sim.Find(B);
+	R.Sim.MoveTo(R.Sim.IndexOf(B), EA->Position + FVector(100.0, 0.0, 0.0), -1.0);
+	EA->Hunger = 0.0f;
+	EB->Hunger = 0.0f;
+	R.Sim.Think(R.Sim.IndexOf(A), 0.0, [](const FVector&, const FVector&) { return false; });
+	const FSVLifeRecord* AfterA = R.Sim.Find(A);
+	const FSVLifeRecord* Target = AfterA ? R.Sim.Find(AfterA->TargetId) : nullptr;
+	TestTrue(TEXT("a starving Echo with people in reach hunts people, not the Echo beside it"), Target && !Target->IsEcho());
+
+	// Remove every other source of food: now it turns on the other Echo.
+	TArray<int32> Prey;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (!Rec.IsEcho()) { Prey.Add(Index); } });
+	for (const int32 Index : Prey)
+	{
+		R.Sim.TurnNow(Index, 0.0);
+	}
+	TArray<int32> Others;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (Rec.Id != A && Rec.Id != B) { Others.Add(Index); } });
+	for (const int32 Index : Others)
+	{
+		// Far away: out of reach.
+		R.Sim.MoveTo(Index, R.Sim.Find(A)->Position + FVector(20000.0, 20000.0, 0.0), -1.0);
+	}
+	R.Sim.Find(A)->Hunger = 1.0f;
+	R.Sim.Think(R.Sim.IndexOf(A), 0.0, [](const FVector&, const FVector&) { return false; });
+	TestNotEqual(TEXT("a hungry (not starving) Echo leaves other Echoes alone"), R.Sim.Find(A)->TargetId, B);
+	R.Sim.Find(A)->Hunger = 0.0f;
+	R.Sim.Find(A)->Mind = ESVMind::Idle;
+	R.Sim.Think(R.Sim.IndexOf(A), 0.0, [](const FVector&, const FVector&) { return false; });
+	TestEqual(TEXT("a starving Echo with no other food goes for the other Echo"), R.Sim.Find(A)->TargetId, B);
+
+	// Starving for a long time never kills.
+	R.Sim.Find(B)->Hunger = 0.0f;
+	R.Sim.AdvanceNeeds(R.Sim.IndexOf(B), 100000.0);
+	TestTrue(TEXT("an Echo does not die of hunger"), R.Sim.Find(B) != nullptr && R.Sim.Find(B)->Hunger == 0.0f);
+
+	// A smaller Echo keeps away from a larger one.
+	FSVLifeRecord* Big = R.Sim.Find(A);
+	FSVLifeRecord* Small = R.Sim.Find(B);
+	Big->Biomass = 50.0f;
+	Big->bEscapedHome = true;
+	Big->Stage = 3;
+	Small->Hunger = R.Data.Echoes.Sim.HungerMax;
+	Small->Mind = ESVMind::Idle;
+	R.Sim.MoveTo(R.Sim.IndexOf(B), Big->Position + FVector(300.0, 0.0, 0.0), -1.0);
+	R.Sim.Think(R.Sim.IndexOf(B), 0.0, [](const FVector&, const FVector&) { return false; });
+	TestEqual(TEXT("a smaller Echo backs away from a larger one"), uint8(R.Sim.Find(B)->Mind), uint8(ESVMind::Flee));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeLevelTest, "SolarVoid.Creatures.Life.LevelChangePreservesEcho", LifeTestFlags)
+bool FSVLifeLevelTest::RunTest(const FString& Parameters)
+{
+	// Record -> actor (Full level) -> record: the Echo is the same individual (M2 acceptance).
+	if (!FSVGameData::IsGlobalValid())
+	{
+		AddError(TEXT("game data not loaded"));
+		return false;
+	}
+	FSVLifeRecord Rec;
+	Rec.Id = 4242;
+	Rec.Kind = ESVLifeKind::Echo;
+	Rec.Stage = 2;
+	Rec.Biomass = 17.5f;
+	Rec.Health = 80.0f;
+	Rec.Hunger = 33.0f;
+	Rec.OriginId = 99;
+	Rec.OriginKind = ESVLifeKind::Animal;
+	Rec.Home = FZoneCoord(3, 1);
+	Rec.HomeGeneration = 4;
+	Rec.bEscapedHome = true;
+	Rec.Position = FVector(1000.0, 2000.0, 0.0);
+	const FSVLifeRecord Before = Rec;
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+	Context.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	double Radius = 0.0;
+	double Half = 0.0;
+	ASVLifeCharacter::BodySize(uint8(Rec.Kind), Rec.Stage, Radius, Half);
+	ASVLifeCharacter* Actor = World->SpawnActor<ASVLifeCharacter>(Rec.Position + FVector(0.0, 0.0, Half), FRotator::ZeroRotator);
+	TestNotNull(TEXT("actor spawned"), Actor);
+	if (Actor)
+	{
+		Actor->ServerSetLook(Rec);
+		TestEqual(TEXT("actor shows the record"), Actor->GetRecordId(), Rec.Id);
+		TestEqual(TEXT("actor stage"), Actor->GetLook().Stage, Rec.Stage);
+		TestEqual(TEXT("capsule from data for its stage"), double(Actor->GetCapsuleComponent()->GetUnscaledCapsuleRadius()), FSVGameData::Get().Echoes.StageDef(Rec.Stage).CapsuleRadiusCm, 0.01);
+		TestEqual(TEXT("feet where the record stands"), Actor->GetFeet(), Rec.Position, 1.0);
+		// Demote: only the position comes back from the actor.
+		Rec.Position = Actor->GetFeet();
+	}
+	TestEqual(TEXT("id kept"), Rec.Id, Before.Id);
+	TestEqual(TEXT("origin kept"), Rec.OriginId, Before.OriginId);
+	TestEqual(TEXT("home kept"), Rec.Home, Before.Home);
+	TestEqual(TEXT("home generation kept"), Rec.HomeGeneration, Before.HomeGeneration);
+	TestEqual(TEXT("biomass kept"), Rec.Biomass, Before.Biomass);
+	TestEqual(TEXT("stage kept"), Rec.Stage, Before.Stage);
+	TestEqual(TEXT("health kept"), Rec.Health, Before.Health);
+	TestEqual(TEXT("hunger kept"), Rec.Hunger, Before.Hunger);
+	TestEqual(TEXT("escape kept"), Rec.bEscapedHome, Before.bEscapedHome);
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeBudgetTest, "SolarVoid.Creatures.Life.Budget50000Records", LifeTestFlags)
+bool FSVLifeBudgetTest::RunTest(const FString& Parameters)
+{
+	// GAME_SPEC 11.5: 50,000 Echo records per server, under 2 ms per tick. Travel logic over the whole 5x5 Region.
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	R.Build(FZoneCoord(R.Data.Region.OriginX, R.Data.Region.OriginY), R.Data.Region.Width, R.Data.Region.Height, 1, 3);
+	while (R.Sim.Num() < 50000)
+	{
+		R.Populate(uint64(R.Sim.Num()) + 1);
+	}
+	TArray<int32> All;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord&) { All.Add(Index); });
+	for (const int32 Index : All)
+	{
+		const uint64 Id = R.Sim.TurnNow(Index, 0.0);
+		if (FSVLifeRecord* E = R.Sim.Find(Id))
+		{
+			E->Hunger = R.Data.Echoes.Sim.HungerMax; // fed: they wander rather than all hunting each other
+			E->NextTravel = R.Data.Echoes.Sim.TravelIntervalS * (Id % 1000) / 1000.0;
+		}
+	}
+	const int32 Records = R.Sim.Num();
+	// 30 Hz for 60 s: every record gets two travel updates.
+	const double Step = 1.0 / 30.0;
+	double Total = 0.0;
+	double Longest = 0.0;
+	int32 Ticks = 0;
+	while (R.T < 60.0)
+	{
+		R.T += Step;
+		const double Start = FPlatformTime::Seconds();
+		R.Sim.Tick(R.T);
+		const double Ms = (FPlatformTime::Seconds() - Start) * 1000.0;
+		Total += Ms;
+		Longest = FMath::Max(Longest, Ms);
+		++Ticks;
+	}
+	const double Mean = Total / Ticks;
+	AddInfo(FString::Printf(TEXT("%d records, %d ticks: mean %.3f ms, longest %.2f ms, %d travel updates"), Records, Ticks, Mean, Longest, R.Sim.GetStats().TravelUpdates));
+	TestTrue(TEXT("50,000 records"), Records >= 50000);
+	TestTrue(TEXT("every record updated on schedule"), R.Sim.GetStats().TravelUpdates >= Records);
+	TestTrue(TEXT("mean under 2 ms per tick"), Mean < 2.0);
+	return true;
+}
+
+#endif

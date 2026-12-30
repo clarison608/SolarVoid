@@ -168,6 +168,79 @@ struct SOLARVOIDCORE_API FSVEchoStageDef
 	double SpeedMps = 0.0;
 	int32 Catalyst = 0;
 	FName VisualId;
+	double CapsuleRadiusCm = 0.0;
+	double CapsuleHalfHeightCm = 0.0;
+};
+
+/** People and animals before they turn (GAME_SPEC 3.5, 5.6). */
+struct SOLARVOIDCORE_API FSVPeopleData
+{
+	double ResistShare = 0.0;
+	double UneasyAt = 0.0;
+	double NearTurningAt = 0.0;
+	double PersonSpeedMps = 0.0;
+	double PersonFleeSpeedMps = 0.0;
+	double AnimalSpeedMps = 0.0;
+	double AnimalFleeSpeedMps = 0.0;
+	double WanderRadiusM = 0.0;
+	double FleeRangeM = 0.0;
+	double AvoidPeopleM = 0.0;
+	FName PersonVisualId;
+	FName AnimalVisualId;
+	double PersonCapsuleRadiusCm = 0.0;
+	double PersonCapsuleHalfHeightCm = 0.0;
+	double AnimalCapsuleRadiusCm = 0.0;
+	double AnimalCapsuleHalfHeightCm = 0.0;
+};
+
+/** How Echoes and people are simulated (GAME_SPEC 5.4, 5.5). Durations named *Scaled are divided by the time scale. */
+struct SOLARVOIDCORE_API FSVEchoSimData
+{
+	// Hunger (owner ruling: drains like Stability; starving makes Echoes aggressive, never kills them).
+	double HungerMax = 0.0;
+	double HungerMinutesToEmptyScaled = 0.0;
+	double HungerStartFraction = 0.0;
+	double HungerPerBiomass = 0.0;
+	double HuntBelowFraction = 0.0;
+	double StarvingSenseMultiplier = 1.0;
+	// Senses.
+	double SightRangeM = 0.0;
+	double SightConeDeg = 0.0;
+	double HearingMultiplier = 1.0;
+	double SmellRangeM = 0.0;
+	double FoodSearchRadiusM = 0.0;
+	// Combat and feeding.
+	double AttackRangeM = 0.0;
+	double AttackIntervalS = 0.0;
+	double FeedSecondsScaled = 0.0;
+	double EncounterRadiusM = 0.0;
+	// Packs: smaller Echoes keep away from larger ones but trail them.
+	double KeepAwayM = 0.0;
+	double FollowDistanceM = 0.0;
+	double FollowChance = 0.0;
+	// Movement.
+	double WanderRadiusM = 0.0;
+	double MaxWaterDepthM = 0.0;
+	double FadeLeaveChance = 0.0;
+	double MaxStepM = 0.0;
+	// Simulation levels and travel logic.
+	double FullRangeM = 0.0;
+	double ReducedRangeM = 0.0;
+	int32 MaxFull = 0;
+	/** Records that may become actors in one frame (spawning many characters at once is a hitch); nearest first. */
+	int32 MaxPromotionsPerFrame = 0;
+	double FullThinkS = 0.0;
+	double ReducedTickS = 0.0;
+	double TravelIntervalS = 0.0;
+	double TravelSpeedFactor = 0.0;
+	int32 TravelUpdatesPerFrame = 0;
+	double NoiseMemoryS = 0.0;
+	double CoarseCellM = 0.0;
+	int32 PathMaxNodes = 0;
+	double SpeedTolerance = 0.0;
+	// Noise.
+	TMap<FName, double> NoiseRadiiM;
+	double NoiseReportIntervalS = 0.0;
 };
 
 struct SOLARVOIDCORE_API FSVEchoData
@@ -178,6 +251,12 @@ struct SOLARVOIDCORE_API FSVEchoData
 	TMap<FName, int32> HomeStageLimits;
 	int32 MaxWardensPerZone = 0;
 	int32 MaxApexPerZone = 0;
+	/** Stages above this do not exist yet (M2 builds stages 1-3); Biomass still accumulates. */
+	int32 MaxStageEnabled = 0;
+	FSVEchoSimData Sim;
+	FSVPeopleData People;
+
+	const FSVEchoStageDef& StageDef(int32 Stage) const { return Stages[FMath::Clamp(Stage, 1, Stages.Num()) - 1]; }
 };
 
 struct SOLARVOIDCORE_API FSVBiomassData
@@ -213,6 +292,8 @@ struct SOLARVOIDCORE_API FSVSunData
 	TMap<FName, double> ExposureRates;
 	double PersonRateVariance = 0.0;
 	double NightBiomassMultiplier = 0.0;
+	/** Owner ruling (M2): false, buildings give no protection from the sun. */
+	bool bBuildingsShelter = false;
 };
 
 struct SOLARVOIDCORE_API FSVPlayerData

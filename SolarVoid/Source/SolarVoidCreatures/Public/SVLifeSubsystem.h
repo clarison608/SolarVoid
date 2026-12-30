@@ -1,0 +1,118 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "SVLifeSim.h"
+#include "SVRegionNav.h"
+#include "SVLifeSubsystem.generated.h"
+
+class ASVLifeCharacter;
+class USVZoneManagerSubsystem;
+struct FSVNoiseEvent;
+
+/** Running numbers for logs and the network test. */
+struct SOLARVOIDCREATURES_API FSVLifeLevelStats
+{
+	int32 Promotions = 0;
+	int32 Demotions = 0;
+	/** A demoted Echo whose record no longer matches what was promoted (must stay 0). */
+	int32 LevelViolations = 0;
+	int32 ActorSpeedViolations = 0;
+	/** A body shoved or carried into deep water and put back on its last dry spot (logged, not a violation). */
+	int32 WaterPushbacks = 0;
+	int32 Full = 0;
+	int32 Reduced = 0;
+};
+
+/**
+ * Server side of people, animals and Echoes (GAME_SPEC 5). Owns the Region navigation grid and the life simulation,
+ * keeps them in step with zone builds, Fades and collapses, and moves records between simulation levels (5.5):
+ * Full within full_range_m of a player, Reduced within reduced_range_m, travel logic beyond.
+ */
+UCLASS()
+class SOLARVOIDCREATURES_API USVLifeSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool IsTickable() const override { return bRunning; }
+
+	bool IsRunning() const { return bRunning; }
+	const FSVLifeSim& GetSim() const { return Sim; }
+	FSVLifeSim& GetSim() { return Sim; }
+	const FSVRegionNav& GetNav() const { return Nav; }
+	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
+	ASVLifeCharacter* FindActor(uint64 RecordId) const;
+
+	// Debug commands (server). Return a message for the console.
+	FString DebugInfo() const;
+	FString DebugAudit() const;
+	FString DebugTurnNearest(const FVector& At);
+	FString DebugNoise(const FVector& At, double RadiusM);
+
+	double Now() const;
+
+private:
+	void OnZoneBuilt(const FZoneCoord& Coord, bool bRestored);
+	void OnZoneCollapsed(const FZoneCoord& Coord);
+	void OnZoneFade(const FZoneCoord& Coord);
+	void OnNoise(const FSVNoiseEvent& Event);
+	void OnRecordRemoved(uint64 Id);
+	void OnRecordTurned(uint64 OldId, uint64 NewId);
+
+	void GatherPlayers();
+	void ReportPlayerNoise();
+	void UpdateLevels();
+	void Promote(int32 Index, bool bFull);
+	void Demote(uint64 Id);
+	void DriveActors(float DeltaTime);
+	void AuditActors();
+	void LogStats() const;
+	FString SavePath() const;
+	void SaveLife() const;
+	void LoadLife();
+	uint64 PopulationSeed(const FZoneCoord& Coord, int32 Generation) const;
+
+	struct FActorEntry
+	{
+		TWeakObjectPtr<ASVLifeCharacter> Actor;
+		bool bFull = false;
+		double NextThink = 0.0;
+		FVector AuditFrom = FVector::ZeroVector;
+		double AuditSince = 0.0;
+		/** Where its feet last stood out of deep water. */
+		FVector LastDry = FVector::ZeroVector;
+		/** Who it was when promoted (must still match at demotion). */
+		uint64 OriginId = 0;
+		FZoneCoord Home;
+		int32 HomeGeneration = 0;
+	};
+
+	FSVRegionNav Nav;
+	FSVLifeSim Sim;
+	TMap<uint64, FActorEntry> Actors;
+	TArray<TWeakObjectPtr<APawn>> PlayerPawns;
+	TArray<FVector> PlayerFeet;
+	TWeakObjectPtr<USVZoneManagerSubsystem> Zones;
+	FDelegateHandle BuiltHandle;
+	FDelegateHandle CollapsedHandle;
+	FDelegateHandle FadeHandle;
+	FDelegateHandle NoiseHandle;
+	FSVLifeLevelStats LevelStats;
+	/** Zones restored from the save after a restart; their people come from the life save. */
+	TArray<FZoneCoord> RestoredZones;
+	bool bRunning = false;
+	bool bLoaded = false;
+	double NextNoiseReport = 0.0;
+	double NextAudit = 0.0;
+	double NextSave = 0.0;
+	double NextStats = 0.0;
+	/** Seconds between SVLife log lines (-SVLifeStatsSeconds=, default 60). */
+	double StatsIntervalS = 60.0;
+	int32 LevelCursor = 0;
+};

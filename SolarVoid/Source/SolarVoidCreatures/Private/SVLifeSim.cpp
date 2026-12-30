@@ -1,0 +1,1060 @@
+﻿#include "SVLifeSim.h"
+
+#include "Dom/JsonObject.h"
+#include "SVEchoStages.h"
+#include "SVGameData.h"
+#include "SVLifeRules.h"
+#include "SVRegionNav.h"
+#include "SVSeed.h"
+#include "SVZoneLayout.h"
+
+namespace
+{
+	constexpr double CmPerM = 100.0;
+	constexpr double BucketCm = 3200.0;
+	/** Exposure is integrated in steps no longer than this, so a day/night change inside a travel update is honoured. */
+	constexpr double NeedsStepS = 1.0;
+	/** An Echo that has reached a noise stops investigating it. */
+	constexpr double NoiseReachedCm = 500.0;
+
+	double Unit(uint64 Seed)
+	{
+		return double(SolarVoid::Seed::Mix(Seed) >> 11) / double(1ull << 53);
+	}
+
+	TArray<TSharedPtr<FJsonValue>> VecJson(const FVector& V)
+	{
+		return { MakeShared<FJsonValueNumber>(V.X), MakeShared<FJsonValueNumber>(V.Y), MakeShared<FJsonValueNumber>(V.Z) };
+	}
+
+	FVector JsonVec(const FJsonObject& O, const TCHAR* Key)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+		if (O.TryGetArrayField(Key, A) && A && A->Num() == 3)
+		{
+			return FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+		}
+		return FVector::ZeroVector;
+	}
+}
+
+void FSVLifeSim::Init(const FSVGameData& InData, FSVRegionNav& InNav, FSVLifeWorld InWorld)
+{
+	Data = &InData;
+	Nav = &InNav;
+	World = MoveTemp(InWorld);
+	Records.Empty();
+	IdToIndex.Reset();
+	Buckets.Reset();
+	Origins.Reset();
+	Noises.Reset();
+	NextId = 1;
+	Cursor = 0;
+	Stats = FSVLifeStats();
+}
+
+FIntPoint FSVLifeSim::BucketOf(const FVector& At)
+{
+	return FIntPoint(FMath::FloorToInt(At.X / BucketCm), FMath::FloorToInt(At.Y / BucketCm));
+}
+
+int32 FSVLifeSim::Add(FSVLifeRecord&& Record)
+{
+	Record.Id = NextId++;
+	const uint64 Id = Record.Id;
+	const FIntPoint Bucket = BucketOf(Record.Position);
+	const int32 Index = Records.Add(MoveTemp(Record));
+	IdToIndex.Add(Id, Index);
+	Buckets.FindOrAdd(Bucket).Add(Index);
+	return Index;
+}
+
+void FSVLifeSim::Remove(int32 Index)
+{
+	const FSVLifeRecord& R = Records[Index];
+	const uint64 Id = R.Id;
+	if (TArray<int32>* List = Buckets.Find(BucketOf(R.Position)))
+	{
+		List->RemoveSingleSwap(Index);
+	}
+	IdToIndex.Remove(Id);
+	Records.RemoveAt(Index);
+}
+
+void FSVLifeSim::Rebucket(int32 Index, const FVector& From, const FVector& To)
+{
+	const FIntPoint A = BucketOf(From);
+	const FIntPoint B = BucketOf(To);
+	if (A != B)
+	{
+		if (TArray<int32>* List = Buckets.Find(A))
+		{
+			List->RemoveSingleSwap(Index);
+		}
+		Buckets.FindOrAdd(B).Add(Index);
+	}
+}
+
+int32 FSVLifeSim::IndexOf(uint64 Id) const
+{
+	const int32* Index = IdToIndex.Find(Id);
+	return Index ? *Index : INDEX_NONE;
+}
+
+FSVLifeRecord* FSVLifeSim::Find(uint64 Id)
+{
+	const int32 Index = IndexOf(Id);
+	return Index != INDEX_NONE ? &Records[Index] : nullptr;
+}
+
+const FSVLifeRecord* FSVLifeSim::Find(uint64 Id) const
+{
+	const int32 Index = IndexOf(Id);
+	return Index != INDEX_NONE ? &Records[Index] : nullptr;
+}
+
+void FSVLifeSim::Near(const FVector& At, double RadiusCm, TArray<int32>& Out) const
+{
+	Out.Reset();
+	const FIntPoint Min = BucketOf(At - FVector(RadiusCm, RadiusCm, 0.0));
+	const FIntPoint Max = BucketOf(At + FVector(RadiusCm, RadiusCm, 0.0));
+	const double R2 = RadiusCm * RadiusCm;
+	for (int32 Y = Min.Y; Y <= Max.Y; ++Y)
+	{
+		for (int32 X = Min.X; X <= Max.X; ++X)
+		{
+			if (const TArray<int32>* List = Buckets.Find(FIntPoint(X, Y)))
+			{
+				for (const int32 Index : *List)
+				{
+					if (FVector::DistSquared2D(Records[Index].Position, At) <= R2)
+					{
+						Out.Add(Index);
+					}
+				}
+			}
+		}
+	}
+}
+
+int32 FSVLifeSim::CountKind(ESVLifeKind Kind) const
+{
+	int32 Count = 0;
+	for (const FSVLifeRecord& R : Records)
+	{
+		Count += R.Kind == Kind ? 1 : 0;
+	}
+	return Count;
+}
+
+void FSVLifeSim::SpawnPopulation(const FSVZoneLayout& Layout, const FVector& ZoneOriginCm, uint64 PopulationSeed, double Now)
+{
+	const double Interval = Data->Echoes.Sim.TravelIntervalS;
+	for (int32 K = 0; K < Layout.SpawnPoints.Num(); ++K)
+	{
+		const FSVMarker& Marker = Layout.SpawnPoints[K];
+		const bool bAnimal = Marker.Kind == TEXT("animal");
+		if (!bAnimal && Marker.Kind != TEXT("person"))
+		{
+			continue;
+		}
+		const uint64 Seed = SolarVoid::Seed::Combine(PopulationSeed, uint64(K));
+		FSVLifeRecord R;
+		R.Kind = bAnimal ? ESVLifeKind::Animal : ESVLifeKind::Person;
+		R.Position = ZoneOriginCm + Marker.Location * CmPerM;
+		// Spawn markers may sit on any reachable ground, wading depth included: stand on walkable ground.
+		FVector Walkable;
+		if (!Nav->IsPassable(R.Position) || Nav->IsDeepWaterAt(R.Position))
+		{
+			if (!Nav->NearestPassable(R.Position, 3000.0, Walkable))
+			{
+				continue;
+			}
+			R.Position = Walkable;
+		}
+		R.HomeSpot = R.Position;
+		R.Home = Layout.Coord;
+		R.HomeGeneration = Layout.Generation;
+		R.RateScale = float(SolarVoid::Life::PersonRateScale(*Data, Seed));
+		R.bResists = !bAnimal && SolarVoid::Life::ResistsSun(*Data, Seed);
+		const double Angle = Unit(Seed ^ 0xbeefull) * UE_TWO_PI;
+		R.Heading = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+		R.NeedsTime = Now;
+		R.LastTravel = Now;
+		// Spread the first updates over one interval so they do not all land in one frame.
+		R.NextTravel = Now + Interval * Unit(Seed ^ 0x51a6ull);
+		ScheduleTurn(R, Now);
+		const int32 Index = Add(MoveTemp(R));
+		Origins.Add(Records[Index].Id, { Records[Index].Kind, Layout.Coord, Layout.Generation });
+		Stats.PeopleCreated += 1;
+	}
+}
+
+void FSVLifeSim::OnZoneCollapsed(const FZoneCoord& Coord)
+{
+	TArray<int32> Doomed;
+	for (auto It = Records.CreateConstIterator(); It; ++It)
+	{
+		if (Nav->ZoneAt(It->Position) == Coord)
+		{
+			Doomed.Add(It.GetIndex());
+		}
+	}
+	for (const int32 Index : Doomed)
+	{
+		const FSVLifeRecord& R = Records[Index];
+		const uint64 Id = R.Id;
+		Origins.Remove(R.IsEcho() ? R.OriginId : R.Id);
+		Remove(Index);
+		Stats.LostToCollapse += 1;
+		if (OnRemoved)
+		{
+			OnRemoved(Id);
+		}
+	}
+}
+
+void FSVLifeSim::OnZoneFade(const FZoneCoord& Coord)
+{
+	for (FSVLifeRecord& R : Records)
+	{
+		if (R.IsEcho() && Nav->ZoneAt(R.Position) == Coord && Unit(R.Id ^ 0xfadeull) < Data->Echoes.Sim.FadeLeaveChance)
+		{
+			R.bLeavingFade = true;
+		}
+	}
+}
+
+void FSVLifeSim::ReportNoise(const FVector& Location, double RadiusCm, double Now)
+{
+	Noises.Add({ Location, RadiusCm, Now });
+}
+
+bool FSVLifeSim::HeardNoise(const FSVLifeRecord& R, double Now, double Multiplier, FVector& Out) const
+{
+	double Newest = -1.0;
+	for (const FNoise& N : Noises)
+	{
+		if (Now - N.Time > Data->Echoes.Sim.NoiseMemoryS || N.Time <= Newest)
+		{
+			continue;
+		}
+		const double D = FVector::Dist2D(N.Location, R.Position);
+		if (D <= N.RadiusCm * Data->Echoes.Sim.HearingMultiplier * Multiplier && D > NoiseReachedCm)
+		{
+			Newest = N.Time;
+			Out = N.Location;
+		}
+	}
+	return Newest >= 0.0;
+}
+
+void FSVLifeSim::UpdateStage(FSVLifeRecord& R) const
+{
+	if (!R.IsEcho())
+	{
+		return;
+	}
+	const EZoneState HomeState = World.ZoneState ? World.ZoneState(R.Home) : EZoneState::Fresh;
+	const int32 Stage = SolarVoid::Echo::EffectiveStage(Data->Echoes, R.Biomass, SolarVoid::Life::HomeLimitKey(HomeState), R.bEscapedHome);
+	if (Stage != R.Stage)
+	{
+		const double OldMax = Data->Echoes.StageDef(R.Stage).HP;
+		const double NewMax = Data->Echoes.StageDef(Stage).HP;
+		R.Health = float(OldMax > 0.0 ? R.Health / OldMax * NewMax : NewMax);
+		R.Stage = uint8(Stage);
+	}
+}
+
+double FSVLifeSim::SpeedMps(const FSVLifeRecord& R) const
+{
+	const FSVPeopleData& P = Data->Echoes.People;
+	switch (R.Kind)
+	{
+	case ESVLifeKind::Person: return R.Mind == ESVMind::Flee ? P.PersonFleeSpeedMps : P.PersonSpeedMps;
+	case ESVLifeKind::Animal: return R.Mind == ESVMind::Flee ? P.AnimalFleeSpeedMps : P.AnimalSpeedMps;
+	default: return Data->Echoes.StageDef(R.Stage).SpeedMps;
+	}
+}
+
+int32 FSVLifeSim::AdvanceNeeds(int32 Index, double Now)
+{
+	FSVLifeRecord& R = Records[Index];
+	if (Now <= R.NeedsTime)
+	{
+		return Index;
+	}
+	if (R.IsEcho())
+	{
+		R.Hunger = float(FMath::Max(0.0, R.Hunger - SolarVoid::Life::HungerDrainPerSecond(*Data) * (Now - R.NeedsTime)));
+		R.NeedsTime = Now;
+		UpdateStage(R);
+		return Index;
+	}
+	if (R.bResists)
+	{
+		R.NeedsTime = Now;
+		return Index;
+	}
+	const double Max = Data->Sun.ExposureMax;
+	double T = R.NeedsTime;
+	while (T < Now)
+	{
+		const double Step = FMath::Min(NeedsStepS, Now - T);
+		const bool bDay = !World.IsDay || World.IsDay(T + Step * 0.5);
+		const double Rate = SolarVoid::Life::ExposurePerSecond(*Data, bDay, false, R.RateScale);
+		const double Need = Max - R.Exposure;
+		if (Rate > 0.0 && Rate * Step >= Need)
+		{
+			// The exact turning point (owner ruling): before it, a person never eats; after it, they are an Echo.
+			T += Need / Rate;
+			R.Exposure = float(Max);
+			R.NeedsTime = T;
+			const int32 EchoIndex = Turn(Index, T);
+			return AdvanceNeeds(EchoIndex, Now);
+		}
+		R.Exposure = float(R.Exposure + Rate * Step);
+		T += Step;
+	}
+	R.NeedsTime = Now;
+	return Index;
+}
+
+int32 FSVLifeSim::Turn(int32 Index, double Now)
+{
+	const FSVLifeRecord Person = Records[Index];
+	FSVLifeRecord Echo;
+	Echo.Kind = ESVLifeKind::Echo;
+	Echo.Position = Person.Position;
+	Echo.Heading = Person.Heading;
+	Echo.HomeSpot = Person.Position;
+	// Home is the zone and generation where it turned (GAME_SPEC 5.3).
+	Echo.Home = Nav->ZoneAt(Person.Position);
+	Echo.HomeGeneration = World.ZoneGeneration ? World.ZoneGeneration(Echo.Home) : Person.HomeGeneration;
+	Echo.OriginId = Person.Id;
+	Echo.OriginKind = Person.Kind;
+	Echo.Stage = 1;
+	Echo.Biomass = 0.0f;
+	Echo.Health = float(Data->Echoes.StageDef(1).HP);
+	Echo.Hunger = float(Data->Echoes.Sim.HungerMax * Data->Echoes.Sim.HungerStartFraction);
+	Echo.NeedsTime = Now;
+	Echo.LastTravel = Person.LastTravel;
+	Echo.NextTravel = Person.NextTravel;
+	Echo.bHasActor = Person.bHasActor;
+	UpdateStage(Echo);
+
+	if (FOrigin* Origin = Origins.Find(Person.Id))
+	{
+		Origin->Zone = Echo.Home;
+		Origin->Generation = Echo.HomeGeneration;
+	}
+	Remove(Index);
+	const int32 EchoIndex = Add(MoveTemp(Echo));
+	Stats.Turned += 1;
+	if (OnTurned)
+	{
+		OnTurned(Person.Id, Records[EchoIndex].Id);
+	}
+	return EchoIndex;
+}
+
+uint64 FSVLifeSim::TurnNow(int32 Index, double Now)
+{
+	if (!Records.IsValidIndex(Index) || Records[Index].IsEcho())
+	{
+		return 0;
+	}
+	Records[Index].Exposure = float(Data->Sun.ExposureMax);
+	return Records[Turn(Index, Now)].Id;
+}
+
+void FSVLifeSim::Wander(FSVLifeRecord& R, const FVector& Centre, double RadiusCm)
+{
+	const bool bArrived = R.Route.IsEmpty() || R.RouteIndex >= R.Route.Num() || FVector::Dist2D(R.Position, R.Goal) < 150.0;
+	if (R.Mind == ESVMind::Wander && !bArrived)
+	{
+		return;
+	}
+	FSVRandom Rng(SolarVoid::Seed::Combine(R.Id, uint64(R.NeedsTime * 10.0)));
+	FVector Goal;
+	if (Nav->RandomPassableNear(Centre, RadiusCm, Rng, Goal))
+	{
+		R.Goal = Goal;
+		R.Mind = ESVMind::Wander;
+	}
+	else
+	{
+		R.Mind = ESVMind::Idle;
+		R.Goal = R.Position;
+	}
+}
+
+void FSVLifeSim::Think(int32 Index, double Now, TFunctionRef<bool(const FVector& From, const FVector& To)> CanSee)
+{
+	if (Records[Index].IsEcho())
+	{
+		ThinkEcho(Index, Now, CanSee);
+	}
+	else
+	{
+		ThinkPerson(Index, Now);
+	}
+}
+
+void FSVLifeSim::ThinkPerson(int32 Index, double Now)
+{
+	FSVLifeRecord& R = Records[Index];
+	const FSVPeopleData& P = Data->Echoes.People;
+	TArray<int32> Around;
+	auto NearestOf = [&](double RadiusCm, TFunctionRef<bool(const FSVLifeRecord&)> Pred) -> int32
+	{
+		Near(R.Position, RadiusCm, Around);
+		int32 Best = INDEX_NONE;
+		double BestD = TNumericLimits<double>::Max();
+		for (const int32 Other : Around)
+		{
+			if (Other != Index && Pred(Records[Other]))
+			{
+				const double D = FVector::DistSquared2D(Records[Other].Position, R.Position);
+				// Ties go to the lower index, so choices never depend on bucket order.
+				if (D < BestD || (D == BestD && Other < Best))
+				{
+					BestD = D;
+					Best = Other;
+				}
+			}
+		}
+		return Best;
+	};
+	auto MoveAwayFrom = [&](const FVector& Threat, double DistanceCm, ESVMind Mind)
+	{
+		FVector Away = (R.Position - Threat).GetSafeNormal2D();
+		if (Away.IsNearlyZero())
+		{
+			Away = R.Heading;
+		}
+		FVector Goal;
+		if (Nav->NearestPassable(R.Position + Away * DistanceCm, DistanceCm * 0.5, Goal))
+		{
+			R.Goal = Goal;
+			R.Mind = Mind;
+		}
+	};
+	auto IsEcho = [](const FSVLifeRecord& O) { return O.IsEcho(); };
+
+	// As Exposure rises a person acts less and less like a person (owner ruling).
+	if (R.Exposure < P.UneasyAt)
+	{
+		const int32 Threat = NearestOf(P.FleeRangeM * CmPerM, IsEcho);
+		if (Threat != INDEX_NONE)
+		{
+			MoveAwayFrom(Records[Threat].Position, P.FleeRangeM * CmPerM * 1.5, ESVMind::Flee);
+			return;
+		}
+		Wander(R, R.HomeSpot, P.WanderRadiusM * CmPerM);
+	}
+	else if (R.Exposure < P.NearTurningAt)
+	{
+		// Uneasy: only flees what is very close, and drifts further from home.
+		const int32 Threat = NearestOf(Data->Echoes.Sim.SmellRangeM * CmPerM, IsEcho);
+		if (Threat != INDEX_NONE)
+		{
+			MoveAwayFrom(Records[Threat].Position, P.FleeRangeM * CmPerM, ESVMind::Flee);
+			return;
+		}
+		Wander(R, R.HomeSpot, P.WanderRadiusM * 2.0 * CmPerM);
+	}
+	else
+	{
+		// Near turning: drawn to sound like an Echo, avoids other people, no longer flees, moves in fits and starts.
+		FVector Noise;
+		if (HeardNoise(R, Now, 1.0, Noise))
+		{
+			R.Goal = Noise;
+			R.Mind = ESVMind::Investigate;
+			return;
+		}
+		const int32 Other = NearestOf(P.AvoidPeopleM * CmPerM, [](const FSVLifeRecord& O) { return O.Kind == ESVLifeKind::Person; });
+		if (Other != INDEX_NONE)
+		{
+			MoveAwayFrom(Records[Other].Position, P.AvoidPeopleM * 2.0 * CmPerM, ESVMind::Wander);
+			return;
+		}
+		if (Unit(SolarVoid::Seed::Combine(R.Id, uint64(Now))) < 0.3)
+		{
+			R.Mind = ESVMind::Idle;
+			R.Goal = R.Position;
+			return;
+		}
+		Wander(R, R.Position, P.WanderRadiusM * 2.0 * CmPerM);
+	}
+}
+
+void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVector&, const FVector&)> CanSee)
+{
+	FSVLifeRecord& R = Records[Index];
+	const FSVEchoSimData& S = Data->Echoes.Sim;
+	if (R.BusyUntil > Now)
+	{
+		R.Mind = ESVMind::Feed;
+		return;
+	}
+	const bool bStarving = R.Hunger <= 0.0f;
+	const bool bHungry = R.Hunger < S.HuntBelowFraction * S.HungerMax;
+	const double Senses = bStarving ? S.StarvingSenseMultiplier : 1.0;
+	// Each question looks only as far as it needs to (the travel logic runs this for up to 50,000 records).
+	TArray<int32> Around;
+	auto NearestOf = [&](double RadiusCm, TFunctionRef<bool(const FSVLifeRecord&)> Pred, double* OutD = nullptr) -> int32
+	{
+		Near(R.Position, RadiusCm, Around);
+		int32 Best = INDEX_NONE;
+		double BestD = TNumericLimits<double>::Max();
+		for (const int32 Other : Around)
+		{
+			if (Other != Index && Pred(Records[Other]))
+			{
+				const double D = FVector::DistSquared2D(Records[Other].Position, R.Position);
+				if (D < BestD || (D == BestD && Other < Best))
+				{
+					BestD = D;
+					Best = Other;
+				}
+			}
+		}
+		if (OutD)
+		{
+			*OutD = FMath::Sqrt(BestD);
+		}
+		return Best;
+	};
+
+	auto SetHunt = [&](int32 Target)
+	{
+		R.Mind = ESVMind::Hunt;
+		R.TargetId = Records[Target].Id;
+		R.TargetPlayer = INDEX_NONE;
+		R.Goal = Records[Target].Position;
+	};
+
+	// Keep chasing a target that is still there.
+	if (R.Mind == ESVMind::Hunt && R.TargetId != 0)
+	{
+		const int32 Target = IndexOf(R.TargetId);
+		const bool bEcho = Target != INDEX_NONE && Records[Target].IsEcho();
+		if (Target != INDEX_NONE && FVector::Dist2D(Records[Target].Position, R.Position) <= S.FoodSearchRadiusM * Senses * CmPerM && (!bEcho || bStarving))
+		{
+			SetHunt(Target);
+			return;
+		}
+	}
+	R.TargetId = 0;
+
+	// Players in sight (actor level only).
+	if (bHungry || bStarving)
+	{
+		const double Sight = S.SightRangeM * Senses * CmPerM;
+		const double CosHalf = FMath::Cos(FMath::DegreesToRadians(S.SightConeDeg * 0.5));
+		int32 BestPlayer = INDEX_NONE;
+		double BestD = Sight;
+		for (int32 P = 0; P < Players.Num(); ++P)
+		{
+			const FVector To = Players[P].Position - R.Position;
+			const double D = To.Size2D();
+			const bool bInCone = D < 1.0 || FVector::DotProduct(To.GetSafeNormal2D(), R.Heading.GetSafeNormal2D()) >= CosHalf
+				|| D <= S.SmellRangeM * CmPerM;
+			if (D < BestD && bInCone && CanSee(R.Position, Players[P].Position))
+			{
+				BestD = D;
+				BestPlayer = P;
+			}
+		}
+		if (BestPlayer != INDEX_NONE)
+		{
+			R.Mind = ESVMind::Hunt;
+			R.TargetPlayer = BestPlayer;
+			R.Goal = Players[BestPlayer].Position;
+			return;
+		}
+	}
+	R.TargetPlayer = INDEX_NONE;
+
+	// Smaller Echoes are wary of larger ones (owner ruling), unless starving.
+	if (!bStarving)
+	{
+		const uint8 MyStage = R.Stage;
+		const int32 Larger = NearestOf(S.KeepAwayM * CmPerM, [MyStage](const FSVLifeRecord& O) { return O.IsEcho() && O.Stage > MyStage; });
+		if (Larger != INDEX_NONE)
+		{
+			const FVector Away = (R.Position - Records[Larger].Position).GetSafeNormal2D();
+			FVector Goal;
+			if (Nav->NearestPassable(R.Position + Away * S.KeepAwayM * 1.5 * CmPerM, S.KeepAwayM * CmPerM, Goal))
+			{
+				R.Goal = Goal;
+				R.Mind = ESVMind::Flee;
+				return;
+			}
+		}
+	}
+
+	// GAME_SPEC 5.5 priorities: heard noise, food, fleeing the Fade, then current heading.
+	FVector Noise;
+	if (HeardNoise(R, Now, Senses, Noise))
+	{
+		R.Goal = Noise;
+		R.Mind = ESVMind::Investigate;
+		return;
+	}
+	if (bHungry || bStarving)
+	{
+		const double Reach = S.FoodSearchRadiusM * Senses * CmPerM;
+		const int32 Prey = NearestOf(Reach, [](const FSVLifeRecord& O) { return !O.IsEcho(); });
+		const int32 EchoPrey = (Prey == INDEX_NONE && bStarving) ? NearestOf(Reach, [](const FSVLifeRecord& O) { return O.IsEcho(); }) : INDEX_NONE;
+		if (Prey != INDEX_NONE)
+		{
+			SetHunt(Prey);
+			return;
+		}
+		// Owner ruling: Echoes turn on each other only when starving with no other food in reach.
+		if (bStarving && EchoPrey != INDEX_NONE)
+		{
+			SetHunt(EchoPrey);
+			return;
+		}
+	}
+	if (R.bLeavingFade)
+	{
+		const FZoneCoord Here = Nav->ZoneAt(R.Position);
+		const EZoneState HereState = World.ZoneState ? World.ZoneState(Here) : EZoneState::Fresh;
+		if (HereState != EZoneState::Fade)
+		{
+			R.bLeavingFade = false;
+		}
+		else
+		{
+			// Head for the nearest neighbouring zone that is open and not fading.
+			const FZoneCoord Options[4] = { {Here.X + 1, Here.Y}, {Here.X - 1, Here.Y}, {Here.X, Here.Y + 1}, {Here.X, Here.Y - 1} };
+			double BestD = TNumericLimits<double>::Max();
+			FVector Best;
+			for (const FZoneCoord& C : Options)
+			{
+				const EZoneState State = World.ZoneState ? World.ZoneState(C) : EZoneState::Void;
+				if (!Nav->IsZoneOpen(C) || State == EZoneState::Fade || !SolarVoid::ZoneClock::IsActive(State))
+				{
+					continue;
+				}
+				const FVector Centre = Nav->GetGrid().ZoneCentre(C);
+				FVector Point;
+				if (Nav->NearestPassable(Centre, Nav->GetGrid().ZoneSizeCm() * 0.4, Point) && FVector::DistSquared2D(Point, R.Position) < BestD)
+				{
+					BestD = FVector::DistSquared2D(Point, R.Position);
+					Best = Point;
+				}
+			}
+			if (BestD < TNumericLimits<double>::Max())
+			{
+				R.Goal = Best;
+				R.Mind = ESVMind::Migrate;
+				return;
+			}
+		}
+	}
+	// Smaller Echoes trail a larger one at a distance (owner ruling).
+	if (Unit(R.Id ^ 0xf011ull) < S.FollowChance)
+	{
+		const uint8 MyStage = R.Stage;
+		double LeaderD = 0.0;
+		const int32 Leader = NearestOf(S.FollowDistanceM * 2.5 * CmPerM, [MyStage](const FSVLifeRecord& O) { return O.IsEcho() && O.Stage > MyStage; }, &LeaderD);
+		if (Leader != INDEX_NONE)
+		{
+			const FSVLifeRecord& L = Records[Leader];
+			if (LeaderD <= S.FollowDistanceM * CmPerM * 1.1)
+			{
+				R.Mind = ESVMind::Follow;
+				R.Goal = R.Position;
+				return;
+			}
+			FVector Goal;
+			const FVector Behind = L.Position + (R.Position - L.Position).GetSafeNormal2D() * S.FollowDistanceM * CmPerM;
+			if (Nav->NearestPassable(Behind, S.FollowDistanceM * 0.5 * CmPerM, Goal))
+			{
+				R.Goal = Goal;
+				R.Mind = ESVMind::Follow;
+				return;
+			}
+		}
+	}
+	// Otherwise keep wandering roughly along the current heading.
+	Wander(R, R.Position + R.Heading.GetSafeNormal2D() * S.WanderRadiusM * 0.5 * CmPerM, S.WanderRadiusM * CmPerM);
+}
+
+bool FSVLifeSim::Resolve(int32 Index, double Now, double ReachCm)
+{
+	FSVLifeRecord& R = Records[Index];
+	if (!R.IsEcho() || R.Mind != ESVMind::Hunt || R.BusyUntil > Now)
+	{
+		return false;
+	}
+	if (R.TargetPlayer != INDEX_NONE)
+	{
+		if (Players.IsValidIndex(R.TargetPlayer) && Now >= R.NextAttack && FVector::Dist2D(Players[R.TargetPlayer].Position, R.Position) <= ReachCm)
+		{
+			// Damage needs player Health (M3): for now the hit is only counted.
+			R.NextAttack = Now + Data->Echoes.Sim.AttackIntervalS;
+			R.Mind = ESVMind::Attack;
+			Stats.PlayerHits += 1;
+			return true;
+		}
+		return false;
+	}
+	const int32 Target = IndexOf(R.TargetId);
+	if (Target == INDEX_NONE || FVector::Dist2D(Records[Target].Position, R.Position) > ReachCm)
+	{
+		return false;
+	}
+	if (!Records[Target].IsEcho())
+	{
+		Eat(Index, Target, Now);
+		return true;
+	}
+	// Echo against Echo: the higher Biomass wins (GAME_SPEC 5.5); ties go to the older Echo.
+	const FSVLifeRecord& T = Records[Target];
+	const bool bWins = R.Biomass > T.Biomass || (R.Biomass == T.Biomass && R.Id < T.Id);
+	if (bWins)
+	{
+		Eat(Index, Target, Now);
+	}
+	else
+	{
+		Eat(Target, Index, Now);
+	}
+	return true;
+}
+
+void FSVLifeSim::Eat(int32 EaterIndex, int32 VictimIndex, double Now)
+{
+	FSVLifeRecord& E = Records[EaterIndex];
+	const FSVLifeRecord& V = Records[VictimIndex];
+	const bool bNight = IsNight(Now);
+	const double Gain = V.IsEcho() ? SolarVoid::Life::EchoBiomass(*Data, V.Biomass, bNight) : SolarVoid::Life::PreyBiomass(*Data, V.Kind == ESVLifeKind::Animal, bNight);
+	E.Biomass = float(E.Biomass + Gain);
+	E.Hunger = float(SolarVoid::Life::HungerAfterFeeding(*Data, E.Hunger, Gain));
+	E.BusyUntil = Now + SolarVoid::Life::FeedSeconds(*Data);
+	E.Mind = ESVMind::Feed;
+	E.TargetId = 0;
+	UpdateStage(E);
+	if (V.IsEcho())
+	{
+		Stats.EchoesEaten += 1;
+	}
+	else
+	{
+		Stats.Eaten += 1;
+	}
+	const uint64 VictimId = V.Id;
+	Origins.Remove(V.IsEcho() ? V.OriginId : V.Id);
+	Remove(VictimIndex);
+	if (OnRemoved)
+	{
+		OnRemoved(VictimId);
+	}
+}
+
+void FSVLifeSim::MoveTo(int32 Index, const FVector& NewPosition, double AllowedCm)
+{
+	FSVLifeRecord& R = Records[Index];
+	const double Moved = FVector::Dist2D(R.Position, NewPosition);
+	if (AllowedCm >= 0.0)
+	{
+		Stats.MaxSpeedRatio = FMath::Max(Stats.MaxSpeedRatio, Moved / FMath::Max(AllowedCm, 1.0));
+		if (Moved > AllowedCm * (1.0 + Data->Echoes.Sim.SpeedTolerance) + 5.0)
+		{
+			Stats.SpeedViolations += 1;
+		}
+	}
+	if (Moved > 1.0 && Nav->IsDeepWaterAt(NewPosition))
+	{
+		Stats.WaterViolations += 1;
+	}
+	if (Moved > 1.0)
+	{
+		R.Heading = (NewPosition - R.Position).GetSafeNormal2D();
+	}
+	Rebucket(Index, R.Position, NewPosition);
+	R.Position = NewPosition;
+	if (R.IsEcho() && !R.bEscapedHome && Nav->ZoneAt(NewPosition) != R.Home)
+	{
+		// Permanent, even if it returns (GAME_SPEC 5.3).
+		R.bEscapedHome = true;
+		UpdateStage(R);
+	}
+}
+
+bool FSVLifeSim::EnsureRoute(int32 Index)
+{
+	FSVLifeRecord& R = Records[Index];
+	if (R.Mind == ESVMind::Idle || R.Mind == ESVMind::Feed || FVector::Dist2D(R.Position, R.Goal) < 50.0)
+	{
+		return false;
+	}
+	const bool bReplan = R.RouteVersion != Nav->GetVersion() || R.RouteIndex >= R.Route.Num() || FVector::Dist2D(R.RouteGoal, R.Goal) > 400.0;
+	if (bReplan)
+	{
+		R.RouteIndex = 0;
+		R.RouteGoal = R.Goal;
+		R.RouteVersion = Nav->GetVersion();
+		if (!Nav->FindPath(R.Position, R.Goal, Data->Echoes.Sim.PathMaxNodes, R.Route))
+		{
+			R.Route.Reset();
+			R.Mind = ESVMind::Idle;
+			return false;
+		}
+	}
+	return R.RouteIndex < R.Route.Num();
+}
+
+bool FSVLifeSim::FollowRoute(int32 Index, double BudgetCm)
+{
+	if (!EnsureRoute(Index))
+	{
+		return false;
+	}
+	FSVLifeRecord& R = Records[Index];
+	FVector Pos = R.Position;
+	double Left = BudgetCm;
+	while (Left > 0.0 && R.RouteIndex < R.Route.Num())
+	{
+		const FVector Next = R.Route[R.RouteIndex];
+		const double D = FVector::Dist2D(Pos, Next);
+		if (D <= Left)
+		{
+			Pos = Next;
+			Left -= D;
+			R.RouteIndex += 1;
+		}
+		else
+		{
+			Pos = Pos + (Next - Pos) * (Left / D);
+			double Z = 0.0;
+			if (Nav->GroundZ(Pos, Z))
+			{
+				Pos.Z = Z;
+			}
+			Left = 0.0;
+		}
+	}
+	MoveTo(Index, Pos, BudgetCm);
+	return true;
+}
+
+void FSVLifeSim::TravelUpdate(int32 Index, double Now)
+{
+	const FSVEchoSimData& S = Data->Echoes.Sim;
+	double Elapsed = Now - Records[Index].LastTravel;
+	Records[Index].LastTravel = Now;
+	Records[Index].NextTravel = Now + S.TravelIntervalS;
+	Stats.TravelUpdates += 1;
+
+	Index = AdvanceNeeds(Index, Now);
+	FSVLifeRecord& R = Records[Index];
+	R.NextTravel = FMath::Max(R.NextTravel, Now + 0.001);
+	if (R.IsEcho() && R.BusyUntil > Now)
+	{
+		return;
+	}
+	if (R.IsEcho() && R.BusyUntil > Now - Elapsed)
+	{
+		Elapsed = Now - R.BusyUntil; // fed for part of the interval
+	}
+	Think(Index, Now, [](const FVector&, const FVector&) { return false; });
+	// GAME_SPEC 5.5 step 4: Distance = StageSpeed x 0.5 x ElapsedSeconds.
+	const double Budget = SpeedMps(Records[Index]) * CmPerM * S.TravelSpeedFactor * Elapsed;
+	FollowRoute(Index, Budget);
+	// Step 6: resolve what it met on the way.
+	Resolve(Index, Now, S.EncounterRadiusM * CmPerM);
+
+	if (Records.IsValidIndex(Index))
+	{
+		ScheduleTurn(Records[Index], Now);
+	}
+}
+
+void FSVLifeSim::ScheduleTurn(FSVLifeRecord& R, double Now) const
+{
+	// A person about to turn is updated at that moment, not up to one interval later.
+	if (R.IsEcho() || R.bResists)
+	{
+		return;
+	}
+	const double Rate = SolarVoid::Life::ExposurePerSecond(*Data, !World.IsDay || World.IsDay(Now), false, R.RateScale);
+	if (Rate > 0.0)
+	{
+		R.NextTravel = FMath::Min(R.NextTravel, Now + (Data->Sun.ExposureMax - R.Exposure) / Rate + 0.01);
+	}
+}
+
+void FSVLifeSim::Tick(double Now)
+{
+	const double Start = FPlatformTime::Seconds();
+	const double Memory = Data->Echoes.Sim.NoiseMemoryS;
+	Noises.RemoveAll([Now, Memory](const FNoise& N) { return Now - N.Time > Memory; });
+
+	const int32 MaxIndex = Records.GetMaxIndex();
+	int32 Budget = Data->Echoes.Sim.TravelUpdatesPerFrame;
+	for (int32 Scanned = 0; Scanned < MaxIndex && Budget > 0; ++Scanned)
+	{
+		Cursor = Cursor >= Records.GetMaxIndex() ? 0 : Cursor;
+		const int32 Index = Cursor++;
+		if (!Records.IsValidIndex(Index))
+		{
+			continue;
+		}
+		const FSVLifeRecord& R = Records[Index];
+		if (!R.bHasActor && Now >= R.NextTravel)
+		{
+			TravelUpdate(Index, Now);
+			--Budget;
+		}
+	}
+	Stats.LongestTickMs = FMath::Max(Stats.LongestTickMs, (FPlatformTime::Seconds() - Start) * 1000.0);
+}
+
+bool FSVLifeSim::AuditOrigins(FString& OutProblem) const
+{
+	for (const FSVLifeRecord& R : Records)
+	{
+		if (!R.IsEcho())
+		{
+			continue;
+		}
+		const FOrigin* Origin = Origins.Find(R.OriginId);
+		if (!Origin)
+		{
+			OutProblem = FString::Printf(TEXT("Echo %llu has no recorded origin (claimed %llu)"), R.Id, R.OriginId);
+			return false;
+		}
+		if (Origin->Kind == ESVLifeKind::Echo || Origin->Kind != R.OriginKind)
+		{
+			OutProblem = FString::Printf(TEXT("Echo %llu origin %llu is not a person or animal"), R.Id, R.OriginId);
+			return false;
+		}
+		if (Origin->Zone != R.Home || Origin->Generation != R.HomeGeneration)
+		{
+			OutProblem = FString::Printf(TEXT("Echo %llu home %s gen %d does not match where %llu turned (%s gen %d)"),
+				R.Id, *R.Home.ToString(), R.HomeGeneration, R.OriginId, *Origin->Zone.ToString(), Origin->Generation);
+			return false;
+		}
+	}
+	return true;
+}
+
+TSharedRef<FJsonObject> FSVLifeSim::Save(const FDateTime& NowUtc, double NowServer) const
+{
+	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetNumberField(TEXT("version"), 1);
+	Root->SetStringField(TEXT("saved_utc_ticks"), LexToString(NowUtc.GetTicks()));
+	Root->SetStringField(TEXT("next_id"), LexToString(NextId));
+	TArray<TSharedPtr<FJsonValue>> List;
+	for (const FSVLifeRecord& R : Records)
+	{
+		TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+		O->SetStringField(TEXT("id"), LexToString(R.Id));
+		O->SetNumberField(TEXT("kind"), int32(R.Kind));
+		O->SetArrayField(TEXT("pos"), VecJson(R.Position));
+		O->SetArrayField(TEXT("home_spot"), VecJson(R.HomeSpot));
+		O->SetNumberField(TEXT("home_x"), R.Home.X);
+		O->SetNumberField(TEXT("home_y"), R.Home.Y);
+		O->SetNumberField(TEXT("home_gen"), R.HomeGeneration);
+		const FZoneCoord Here = Nav->ZoneAt(R.Position);
+		O->SetNumberField(TEXT("zone_gen"), World.ZoneGeneration ? World.ZoneGeneration(Here) : 0);
+		O->SetNumberField(TEXT("exposure"), R.Exposure);
+		O->SetNumberField(TEXT("rate"), R.RateScale);
+		O->SetBoolField(TEXT("resists"), R.bResists);
+		O->SetStringField(TEXT("origin"), LexToString(R.OriginId));
+		O->SetNumberField(TEXT("origin_kind"), int32(R.OriginKind));
+		O->SetBoolField(TEXT("escaped"), R.bEscapedHome);
+		O->SetNumberField(TEXT("stage"), R.Stage);
+		O->SetNumberField(TEXT("biomass"), R.Biomass);
+		O->SetNumberField(TEXT("health"), R.Health);
+		O->SetNumberField(TEXT("hunger"), R.Hunger);
+		O->SetBoolField(TEXT("leaving_fade"), R.bLeavingFade);
+		List.Add(MakeShared<FJsonValueObject>(O));
+	}
+	Root->SetArrayField(TEXT("records"), List);
+	TArray<TSharedPtr<FJsonValue>> OriginList;
+	for (const TPair<uint64, FOrigin>& Pair : Origins)
+	{
+		TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+		O->SetStringField(TEXT("id"), LexToString(Pair.Key));
+		O->SetNumberField(TEXT("kind"), int32(Pair.Value.Kind));
+		O->SetNumberField(TEXT("x"), Pair.Value.Zone.X);
+		O->SetNumberField(TEXT("y"), Pair.Value.Zone.Y);
+		O->SetNumberField(TEXT("gen"), Pair.Value.Generation);
+		OriginList.Add(MakeShared<FJsonValueObject>(O));
+	}
+	Root->SetArrayField(TEXT("origins"), OriginList);
+	return Root;
+}
+
+void FSVLifeSim::Load(const FJsonObject& Json, const FDateTime& NowUtc, double NowServer)
+{
+	uint64 SavedNext = 1;
+	LexFromString(SavedNext, *Json.GetStringField(TEXT("next_id")));
+	const TArray<TSharedPtr<FJsonValue>>* OriginList = nullptr;
+	if (Json.TryGetArrayField(TEXT("origins"), OriginList))
+	{
+		for (const TSharedPtr<FJsonValue>& V : *OriginList)
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			uint64 Id = 0;
+			LexFromString(Id, *O->GetStringField(TEXT("id")));
+			Origins.Add(Id, { ESVLifeKind(O->GetIntegerField(TEXT("kind"))), FZoneCoord(O->GetIntegerField(TEXT("x")), O->GetIntegerField(TEXT("y"))), int32(O->GetIntegerField(TEXT("gen"))) });
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	int32 Dropped = 0;
+	if (Json.TryGetArrayField(TEXT("records"), List))
+	{
+		for (const TSharedPtr<FJsonValue>& V : *List)
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			FSVLifeRecord R;
+			R.Kind = ESVLifeKind(O->GetIntegerField(TEXT("kind")));
+			R.Position = JsonVec(*O, TEXT("pos"));
+			R.HomeSpot = JsonVec(*O, TEXT("home_spot"));
+			R.Home = FZoneCoord(O->GetIntegerField(TEXT("home_x")), O->GetIntegerField(TEXT("home_y")));
+			R.HomeGeneration = O->GetIntegerField(TEXT("home_gen"));
+			R.Exposure = float(O->GetNumberField(TEXT("exposure")));
+			R.RateScale = float(O->GetNumberField(TEXT("rate")));
+			R.bResists = O->GetBoolField(TEXT("resists"));
+			LexFromString(R.OriginId, *O->GetStringField(TEXT("origin")));
+			R.OriginKind = ESVLifeKind(O->GetIntegerField(TEXT("origin_kind")));
+			R.bEscapedHome = O->GetBoolField(TEXT("escaped"));
+			R.Stage = uint8(O->GetIntegerField(TEXT("stage")));
+			R.Biomass = float(O->GetNumberField(TEXT("biomass")));
+			R.Health = float(O->GetNumberField(TEXT("health")));
+			R.Hunger = float(O->GetNumberField(TEXT("hunger")));
+			R.bLeavingFade = O->GetBoolField(TEXT("leaving_fade"));
+			uint64 SavedId = 0;
+			LexFromString(SavedId, *O->GetStringField(TEXT("id")));
+			// A record inside a zone that has collapsed or reset since the save is gone (GAME_SPEC 5.5).
+			const FZoneCoord Here = Nav->ZoneAt(R.Position);
+			const int32 GenNow = World.ZoneGeneration ? World.ZoneGeneration(Here) : 0;
+			if (!Nav->IsZoneOpen(Here) || GenNow != int32(O->GetIntegerField(TEXT("zone_gen"))))
+			{
+				Origins.Remove(R.IsEcho() ? R.OriginId : SavedId);
+				++Dropped;
+				continue;
+			}
+			R.NeedsTime = NowServer;
+			R.LastTravel = NowServer;
+			R.NextTravel = NowServer + Data->Echoes.Sim.TravelIntervalS * Unit(SavedId);
+			ScheduleTurn(R, NowServer);
+			// Keep saved ids so origins still match.
+			NextId = SavedId;
+			const int32 Index = Add(MoveTemp(R));
+			check(Records[Index].Id == SavedId);
+		}
+	}
+	NextId = FMath::Max(SavedNext, NextId + 1);
+	Stats.LostToCollapse += Dropped;
+}

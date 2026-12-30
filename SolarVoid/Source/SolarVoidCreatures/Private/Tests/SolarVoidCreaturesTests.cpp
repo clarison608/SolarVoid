@@ -1,4 +1,4 @@
-#include "Misc/AutomationTest.h"
+﻿#include "Misc/AutomationTest.h"
 #include "SVEchoStages.h"
 #include "SVGameData.h"
 
@@ -15,7 +15,9 @@ bool FSVCreaturesStagesTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	using namespace SolarVoid::Echo;
-	const FSVEchoData& E = Data.Echoes;
+	// The spec's limits with every stage enabled (Milestone 6); the M2 cap is checked below.
+	FSVEchoData E = Data.Echoes;
+	E.MaxStageEnabled = E.Stages.Num();
 
 	// GAME_SPEC 5.1 thresholds: 0, 10, 40, 150, 600, 2500.
 	TestEqual(TEXT("0 Biomass is Stage 1"), StageForBiomass(E, 0), 1);
@@ -28,6 +30,11 @@ bool FSVCreaturesStagesTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Overrun home caps at 4"), EffectiveStage(E, 2500, TEXT("overrun"), false), 4);
 	TestEqual(TEXT("escaped Echo is not capped"), EffectiveStage(E, 2500, TEXT("fresh"), true), 6);
 	TestEqual(TEXT("cap keeps Biomass, below-cap unaffected"), EffectiveStage(E, 40, TEXT("critical"), false), 3);
+
+	// M2 builds stages 1-3 only (echoes.json max_stage_enabled): Biomass keeps accumulating, the stage waits.
+	TestEqual(TEXT("max_stage_enabled caps an escaped Echo"), EffectiveStage(Data.Echoes, 2500, TEXT("fresh"), true), Data.Echoes.MaxStageEnabled);
+	TestEqual(TEXT("max_stage_enabled caps a Critical home"), EffectiveStage(Data.Echoes, 2500, TEXT("critical"), false), Data.Echoes.MaxStageEnabled);
+	TestEqual(TEXT("home limit still applies below the cap"), EffectiveStage(Data.Echoes, 2500, TEXT("fresh"), false), 2);
 
 	// GAME_SPEC 5.1: armour and weak points.
 	TestEqual(TEXT("Brute armour 25%"), DamageTaken(E, 4, 100.0, false), 75.0);

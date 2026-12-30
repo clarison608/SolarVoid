@@ -1,0 +1,221 @@
+﻿#include "SVLifeCharacter.h"
+
+#include "AIController.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Net/UnrealNetwork.h"
+#include "SVGameData.h"
+#include "SVLifeSim.h"
+#include "SolarVoidCreaturesLog.h"
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarLifeLabels(TEXT("sv.Life.Labels"), 0,
+		TEXT("Show kind, record id and behaviour above people, animals and Echoes (debug)."), ECVF_Default);
+
+	const TCHAR* MindName(uint8 Mind)
+	{
+		static const TCHAR* Names[] = { TEXT("Idle"), TEXT("Wander"), TEXT("Investigate"), TEXT("Hunt"), TEXT("Attack"), TEXT("Feed"), TEXT("Flee"), TEXT("Migrate"), TEXT("Follow") };
+		return Mind < UE_ARRAY_COUNT(Names) ? Names[Mind] : TEXT("?");
+	}
+}
+
+ASVLifeCharacter::ASVLifeCharacter()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicateMovement(true);
+	AIControllerClass = AAIController::StaticClass();
+	AutoPossessAI = EAutoPossessAI::Spawned;
+	bUseControllerRotationYaw = false;
+	GetCharacterMovement()->bOrientRotationToMovement = true;
+	GetCharacterMovement()->RotationRate = FRotator(0.0, 540.0, 0.0);
+	GetCharacterMovement()->bUseRVOAvoidance = false;
+	GetCapsuleComponent()->SetCollisionProfileName(TEXT("Pawn"));
+	GetMesh()->SetVisibility(false);
+
+	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+	Body->SetupAttachment(GetCapsuleComponent());
+	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	StageLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StageLabel"));
+	StageLabel->SetupAttachment(GetCapsuleComponent());
+	StageLabel->SetHorizontalAlignment(EHTA_Center);
+	StageLabel->SetVerticalAlignment(EVRTA_TextBottom);
+	StageLabel->SetWorldSize(40.0f);
+	StageLabel->SetTextRenderColor(FColor::White);
+	StageLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	StageLabel->SetVisibility(false);
+}
+
+void ASVLifeCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ASVLifeCharacter, Look);
+}
+
+bool ASVLifeCharacter::AreLabelsEnabled()
+{
+	return CVarLifeLabels.GetValueOnGameThread() != 0;
+}
+
+void ASVLifeCharacter::BodySize(uint8 Kind, uint8 Stage, double& OutRadiusCm, double& OutHalfHeightCm)
+{
+	const FSVEchoData& E = FSVGameData::Get().Echoes;
+	switch (ESVLifeKind(Kind))
+	{
+	case ESVLifeKind::Person:
+		OutRadiusCm = E.People.PersonCapsuleRadiusCm;
+		OutHalfHeightCm = E.People.PersonCapsuleHalfHeightCm;
+		break;
+	case ESVLifeKind::Animal:
+		OutRadiusCm = E.People.AnimalCapsuleRadiusCm;
+		OutHalfHeightCm = E.People.AnimalCapsuleHalfHeightCm;
+		break;
+	default:
+		OutRadiusCm = E.StageDef(Stage).CapsuleRadiusCm;
+		OutHalfHeightCm = E.StageDef(Stage).CapsuleHalfHeightCm;
+		break;
+	}
+}
+
+FVector ASVLifeCharacter::GetFeet() const
+{
+	return GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+}
+
+void ASVLifeCharacter::ServerSetLook(const FSVLifeRecord& Record)
+{
+	FSVLifeLook New;
+	New.Kind = uint8(Record.Kind);
+	New.Stage = Record.Stage;
+	New.Exposure = uint8(FMath::Clamp(FMath::RoundToInt(Record.Exposure), 0, 100));
+	New.Mind = uint8(Record.Mind);
+	New.RecordId = int64(Record.Id);
+	if (!(New == Look))
+	{
+		const bool bBodyChanged = New.Kind != Look.Kind || New.Stage != Look.Stage || New.RecordId != Look.RecordId;
+		Look = New;
+		if (bBodyChanged || BodyMaterial == nullptr)
+		{
+			ApplyLook();
+		}
+		else if (BodyMaterial && ESVLifeKind(Look.Kind) == ESVLifeKind::Person)
+		{
+			ApplyLook();
+		}
+	}
+}
+
+void ASVLifeCharacter::OnRep_Look()
+{
+	ApplyLook();
+}
+
+void ASVLifeCharacter::ApplyLook()
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const ESVLifeKind Kind = ESVLifeKind(Look.Kind);
+	double Radius = 0.0;
+	double HalfHeight = 0.0;
+	BodySize(Look.Kind, Look.Stage, Radius, HalfHeight);
+	if (!FMath::IsNearlyEqual(GetCapsuleComponent()->GetUnscaledCapsuleRadius(), float(Radius)) || !FMath::IsNearlyEqual(GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), float(HalfHeight)))
+	{
+		GetCapsuleComponent()->SetCapsuleSize(Radius, HalfHeight);
+	}
+
+	const FName VisualId = Kind == ESVLifeKind::Person ? Data.Echoes.People.PersonVisualId
+		: Kind == ESVLifeKind::Animal ? Data.Echoes.People.AnimalVisualId
+		: Data.Echoes.StageDef(Look.Stage).VisualId;
+	const FSVVisualDef* Visual = Data.FindVisual(VisualId);
+	if (!Visual)
+	{
+		UE_LOG(LogSolarVoidCreatures, Error, TEXT("No visual '%s' in visuals.json"), *VisualId.ToString());
+		return;
+	}
+	if (AppliedVisual != VisualId)
+	{
+		AppliedVisual = VisualId;
+		UStaticMesh* BodyMesh = LoadObject<UStaticMesh>(nullptr, *Visual->Mesh);
+		Body->SetStaticMesh(BodyMesh);
+		if (UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Visual->Material))
+		{
+			BodyMaterial = UMaterialInstanceDynamic::Create(Material, this);
+			Body->SetMaterial(0, BodyMaterial);
+		}
+		if (BodyMesh && Visual->bFitToCollision)
+		{
+			// The model is scaled to the gameplay capsule, so swapping art never changes gameplay size.
+			const FBoxSphereBounds Bounds = BodyMesh->GetBounds();
+			const FVector Extent = Bounds.BoxExtent.ComponentMax(FVector(1.0));
+			const FVector Scale(Radius / Extent.X, Radius / Extent.Y, HalfHeight / Extent.Z);
+			Body->SetRelativeScale3D(Scale);
+			Body->SetRelativeLocation(-Bounds.Origin * Scale);
+		}
+	}
+	if (BodyMaterial)
+	{
+		FLinearColor Colour = Visual->Color;
+		if (Kind == ESVLifeKind::Person)
+		{
+			// White to orange as Exposure rises (GAME_SPEC 13.1).
+			if (const FSVVisualDef* Exposed = Data.FindVisual(TEXT("person_exposed")))
+			{
+				Colour = FMath::Lerp(Visual->Color, Exposed->Color, Look.Exposure / 100.0f);
+			}
+		}
+		BodyMaterial->SetVectorParameterValue(TEXT("Color"), Colour);
+	}
+	StageLabel->SetRelativeLocation(FVector(0.0, 0.0, HalfHeight + 20.0));
+	StageLabel->SetVisibility(Kind == ESVLifeKind::Echo && Visual->bShowLabel && GetNetMode() != NM_DedicatedServer);
+	StageLabel->SetText(FText::AsNumber(Look.Stage));
+	if (HasAuthority())
+	{
+		GetCharacterMovement()->MaxWalkSpeed = 0.0f; // set every frame by the life subsystem
+	}
+}
+
+void ASVLifeCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const ESVLifeKind Kind = ESVLifeKind(Look.Kind);
+	// Labels face the local camera so the stage number reads from any side.
+	if (StageLabel->IsVisible())
+	{
+		if (const APlayerController* Pc = GetWorld()->GetFirstPlayerController())
+		{
+			if (Pc->PlayerCameraManager)
+			{
+				const FVector ToCamera = Pc->PlayerCameraManager->GetCameraLocation() - StageLabel->GetComponentLocation();
+				StageLabel->SetWorldRotation(FRotator(0.0, ToCamera.Rotation().Yaw, 0.0));
+			}
+		}
+	}
+	if (AreLabelsEnabled())
+	{
+		StageLabel->SetVisibility(true);
+		StageLabel->SetText(FText::FromString(FString::Printf(TEXT("%s %lld %s%s"),
+			Kind == ESVLifeKind::Person ? TEXT("Person") : Kind == ESVLifeKind::Animal ? TEXT("Animal") : *FString::Printf(TEXT("Echo %d"), Look.Stage),
+			Look.RecordId, MindName(Look.Mind), Kind != ESVLifeKind::Echo ? *FString::Printf(TEXT(" E%d"), Look.Exposure) : TEXT(""))));
+	}
+	else if (Kind == ESVLifeKind::Echo)
+	{
+		StageLabel->SetText(FText::AsNumber(Look.Stage));
+	}
+	else if (StageLabel->IsVisible())
+	{
+		StageLabel->SetVisibility(false);
+	}
+}

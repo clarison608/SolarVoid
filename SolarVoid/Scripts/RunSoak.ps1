@@ -1,6 +1,7 @@
-# Soak test (GAME_SPEC 11.5, Milestone 1): a dedicated server and two idle clients for an hour while zones
+﻿# Soak test (GAME_SPEC 11.5, Milestone 1): a dedicated server and two idle clients for an hour while zones
 # collapse and rebuild over and over. Runs on a copy of Data/ with a faster time scale so zones swap often.
-# Pass = no process exits early, every rebuild matches on the clients, and memory does not keep growing.
+# Pass = no process exits early, every rebuild matches on the clients, memory does not keep growing, and (M2) the
+# life simulation never breaks its speed, water or level-change audits and every Echo traces back to its origin.
 #   Scripts\RunSoak.ps1                       60 minutes at time scale 720 (a Town lives 2 minutes)
 #   Scripts\RunSoak.ps1 -Minutes 10 -TimeScale 1440
 param([int]$Minutes = 60, [double]$TimeScale = 720)
@@ -111,6 +112,18 @@ foreach ($Side in @(@{ Name = 'Server'; Lines = $Soak }, @{ Name = 'Clients'; Li
 $Hitches = @(Select-String -Path (@($ServerLog) + @($Clients | ForEach-Object { $_.Log })) -Pattern 'SVHitch' -ErrorAction SilentlyContinue).Count
 Write-Host "Frames over 50 ms with a zone swap or GC (SVHitch lines, server + clients): $Hitches"
 $Pass = $Crashed.Count -eq 0 -and $Mismatch -eq 0 -and $Collapses -gt 0
+
+# Life simulation (M2): every per-minute SVLife line must be clean.
+$LifeLines = @(Select-String -Path $ServerLog -Pattern 'SVLife people=.*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Value })
+if ($LifeLines.Count -eq 0) { Write-Host 'Server never logged an SVLife line.'; $Pass = $false }
+else {
+    $LifeBad = @($LifeLines | Where-Object { $_ -notmatch 'origins=ok' -or $_ -match '(level_violations|speed_violations|actor_speed_violations|water_violations)=[1-9]' })
+    $Echoes = @($LifeLines | ForEach-Object { [int]($_ -replace '.*echoes=(\d+).*', '$1') } | Measure-Object -Maximum).Maximum
+    $LongestLife = ($LifeLines | ForEach-Object { [double]($_ -replace '.*longest_tick_ms=([\d.]+).*', '$1') } | Measure-Object -Maximum).Maximum
+    Write-Host "Life: most Echoes at once $Echoes; longest life simulation tick $LongestLife ms; minutes with a problem: $($LifeBad.Count) of $($LifeLines.Count)"
+    Write-Host "Last life stats: $($LifeLines[-1])"
+    if ($LifeBad.Count -gt 0) { Write-Host "First problem: $($LifeBad[0])"; $Pass = $false }
+}
 foreach ($Col in 'server_mb', 'client0_mb', 'client1_mb') {
     $G = Get-Growth $Col
     if ($G) {

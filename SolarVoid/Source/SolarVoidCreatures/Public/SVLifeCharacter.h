@@ -1,0 +1,81 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "SVLifeCharacter.generated.h"
+
+class UStaticMeshComponent;
+class UTextRenderComponent;
+class UMaterialInstanceDynamic;
+struct FSVLifeRecord;
+
+/** What clients need to show a person, animal or Echo (placeholder art, GAME_SPEC 13.1). */
+USTRUCT()
+struct SOLARVOIDCREATURES_API FSVLifeLook
+{
+	GENERATED_BODY()
+
+	/** ESVLifeKind. */
+	UPROPERTY() uint8 Kind = 0;
+	UPROPERTY() uint8 Stage = 1;
+	/** Exposure 0-100, rounded: people shift from white to orange. */
+	UPROPERTY() uint8 Exposure = 0;
+	/** ESVMind, for debug labels. */
+	UPROPERTY() uint8 Mind = 0;
+	UPROPERTY() int64 RecordId = 0;
+
+	bool operator==(const FSVLifeLook& O) const
+	{
+		return Kind == O.Kind && Stage == O.Stage && Exposure == O.Exposure && Mind == O.Mind && RecordId == O.RecordId;
+	}
+};
+
+/**
+ * The actor that stands for one life record while a player is near (GAME_SPEC 5.5 Full and Reduced levels).
+ * It owns no state of its own: the server's USVLifeSubsystem moves it and writes everything back to the record,
+ * so promoting and demoting never changes who it is. Sizes and looks come from data (echoes.json, visuals.json).
+ */
+UCLASS()
+class SOLARVOIDCREATURES_API ASVLifeCharacter : public ACharacter
+{
+	GENERATED_BODY()
+
+public:
+	ASVLifeCharacter();
+
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	/** Server: show this record. Sets size, speed and look. */
+	void ServerSetLook(const FSVLifeRecord& Record);
+	const FSVLifeLook& GetLook() const { return Look; }
+	uint64 GetRecordId() const { return uint64(Look.RecordId); }
+
+	/** Ground point under the capsule, cm. */
+	FVector GetFeet() const;
+	/** Capsule size for a record, from data. */
+	static void BodySize(uint8 Kind, uint8 Stage, double& OutRadiusCm, double& OutHalfHeightCm);
+
+	/** Debug: show kind, id and Mind above each one (sv.Life.Labels). */
+	static bool AreLabelsEnabled();
+
+private:
+	UFUNCTION()
+	void OnRep_Look();
+	void ApplyLook();
+
+	UPROPERTY(ReplicatedUsing = OnRep_Look)
+	FSVLifeLook Look;
+
+	UPROPERTY(VisibleAnywhere, Category = "Life")
+	TObjectPtr<UStaticMeshComponent> Body;
+
+	/** Echo placeholders carry a floating stage number (GAME_SPEC 13.1). */
+	UPROPERTY(VisibleAnywhere, Category = "Life")
+	TObjectPtr<UTextRenderComponent> StageLabel;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> BodyMaterial;
+
+	FName AppliedVisual;
+};

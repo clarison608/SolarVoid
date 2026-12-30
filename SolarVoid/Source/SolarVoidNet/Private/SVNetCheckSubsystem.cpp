@@ -8,6 +8,8 @@
 #include "Misc/Parse.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
+#include "SVLifeCharacter.h"
+#include "SVLifeSim.h"
 #include "SVZoneActor.h"
 #include "SVZoneGrid.h"
 #include "SolarVoidNetLog.h"
@@ -25,6 +27,7 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Super::Initialize(Collection);
 	const TCHAR* Cmd = FCommandLine::Get();
 	FParse::Value(Cmd, TEXT("SVNetCheckRemotes="), ExpectedRemotes);
+	FParse::Value(Cmd, TEXT("SVNetCheckLife="), ExpectedLife);
 	FParse::Value(Cmd, TEXT("SVNetCheckSeconds="), DurationSeconds);
 	FParse::Value(Cmd, TEXT("SVNetCheckTimeout="), TimeoutSeconds);
 	FParse::Value(Cmd, TEXT("SVNetCheckMinMoveCm="), MinMoveCm);
@@ -137,8 +140,10 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		SeenMoving += Pair.Value >= MinMoveCm ? 1 : 0;
 	}
 	CountZones();
+	WatchLife();
 	const bool bZonesOk = ZonesVerified >= ExpectedZones && ZonesMismatched == 0;
-	if (!bPassed && SeenMoving >= ExpectedRemotes && bZonesOk)
+	const bool bLifeOk = ExpectedLife <= 0 || (LifeStart.Num() >= ExpectedLife && LifeMovingCount() > 0);
+	if (!bPassed && SeenMoving >= ExpectedRemotes && bZonesOk && bLifeOk)
 	{
 		bPassed = true;
 		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: saw %d remote player(s) move at least %.0f cm after %.1f s"), SeenMoving, MinMoveCm, ActiveSeconds);
@@ -152,8 +157,8 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 		{
 			Remotes += FString::Printf(TEXT(" %s=%.0fcm"), Pair.Key.IsValid() ? *Cast<ASVCharacter>(Pair.Key.Get())->GetLabelText() : TEXT("(gone)"), Pair.Value);
 		}
-		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: t=%.0fs local moved %.0fcm; remote players %d:%s; zones verified %d/%d, mismatched %d"),
-			ActiveSeconds, LocalMaxMoved, RemoteMaxMoved.Num(), *Remotes, ZonesVerified, ExpectedZones, ZonesMismatched);
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: t=%.0fs local moved %.0fcm; remote players %d:%s; zones verified %d/%d, mismatched %d; life actors now %d, seen %d, moving %d, Echoes seen %d"),
+			ActiveSeconds, LocalMaxMoved, RemoteMaxMoved.Num(), *Remotes, ZonesVerified, ExpectedZones, ZonesMismatched, LifeNow, LifeStart.Num(), LifeMovingCount(), LifeEchoIds.Num());
 	}
 
 	// Screenshot near the end, after a few seconds of standing still facing the other player.
@@ -175,9 +180,10 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 			return;
 		}
 		Finish(bPassed, bPassed
-			? FString::Printf(TEXT("saw %d remote player(s) move; local moved %.0f cm; %d zones match the server"), SeenMoving, LocalMaxMoved, ZonesVerified)
-			: FString::Printf(TEXT("saw %d of %d remote player(s) move %.0f cm (local moved %.0f cm); zones verified %d of %d, mismatched %d"),
-				SeenMoving, ExpectedRemotes, MinMoveCm, LocalMaxMoved, ZonesVerified, ExpectedZones, ZonesMismatched));
+			? FString::Printf(TEXT("saw %d remote player(s) move; local moved %.0f cm; %d zones match the server; %d people, animals and Echoes seen (%d moving, %d Echoes)"),
+				SeenMoving, LocalMaxMoved, ZonesVerified, LifeStart.Num(), LifeMovingCount(), LifeEchoIds.Num())
+			: FString::Printf(TEXT("saw %d of %d remote player(s) move %.0f cm (local moved %.0f cm); zones verified %d of %d, mismatched %d; life actors seen %d of %d, moving %d"),
+				SeenMoving, ExpectedRemotes, MinMoveCm, LocalMaxMoved, ZonesVerified, ExpectedZones, ZonesMismatched, LifeStart.Num(), ExpectedLife, LifeMovingCount()));
 	}
 }
 
@@ -209,4 +215,35 @@ void USVNetCheckSubsystem::CountZones()
 			++ZonesMismatched;
 		}
 	}
+}
+void USVNetCheckSubsystem::WatchLife()
+{
+	LifeNow = 0;
+	for (TActorIterator<ASVLifeCharacter> It(GetWorld()); It; ++It)
+	{
+		const int64 Id = It->GetRecordId();
+		if (Id == 0)
+		{
+			continue; // look not replicated yet
+		}
+		++LifeNow;
+		const FVector Location = It->GetActorLocation();
+		const FVector& Start = LifeStart.FindOrAdd(Id, Location);
+		double& Moved = LifeMoved.FindOrAdd(Id, 0.0);
+		Moved = FMath::Max(Moved, FVector::Dist2D(Start, Location));
+		if (It->GetLook().Kind == uint8(ESVLifeKind::Echo))
+		{
+			LifeEchoIds.Add(Id);
+		}
+	}
+}
+
+int32 USVNetCheckSubsystem::LifeMovingCount() const
+{
+	int32 Count = 0;
+	for (const TPair<int64, double>& Pair : LifeMoved)
+	{
+		Count += Pair.Value >= 100.0 ? 1 : 0;
+	}
+	return Count;
 }

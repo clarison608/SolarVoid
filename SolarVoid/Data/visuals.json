@@ -1,4 +1,4 @@
-{
+﻿{
   "version": 2,
   "notes": "Maps gameplay IDs to placeholder art (GAME_SPEC 13.1). Swap mesh/material/color here to replace art; gameplay code only uses the id. fit_to_collision scales the mesh to the gameplay collision size. mesh may be empty for surfaces that are drawn by generated geometry (ground, roads, water). lighting drives the global day/night sun and the Fade colour drain.",
   "lighting": {
@@ -14,6 +14,9 @@
   },
   "visuals": [
     { "id": "player",       "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.10, 0.30, 1.00], "fit_to_collision": true, "label": true },
+    { "id": "person",       "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.95, 0.95, 0.95], "fit_to_collision": true },
+    { "id": "person_exposed", "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [1.00, 0.45, 0.05], "fit_to_collision": true },
+    { "id": "animal",       "mesh": "/Engine/BasicShapes/Cube.Cube",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.45, 0.32, 0.20], "fit_to_collision": true },
     { "id": "echo_stage_1", "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.70, 0.70, 0.55], "fit_to_collision": true, "label": true },
     { "id": "echo_stage_2", "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.85, 0.75, 0.20], "fit_to_collision": true, "label": true },
     { "id": "echo_stage_3", "mesh": "/Engine/BasicShapes/Cone.Cone",         "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.90, 0.45, 0.10], "fit_to_collision": true, "label": true },

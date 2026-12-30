@@ -3,6 +3,71 @@
 Choices made while building Solar Void that `GAME_SPEC.md` leaves open, with the reason for each.
 Newest milestone first. "Owner" means the project owner decided it.
 
+## Milestone 2: Echoes (2026-12-30)
+
+### Owner rulings
+- **The time scale divides every gameplay duration**, here too. Turning time, hunger, feeding and the stage lifecycle all scale. At the development scale of 72, an outdoor person turns in about 17 s by day and about 167 s at night. What stays real time: movement speeds, attack cadence, AI think intervals, the 30 s travel interval and noise memory. Only the durations scale, never how fast things move.
+- **Echoes eat ordinary people** (people count as "survivor" prey, 15 Biomass). A person never eats anything before the exact moment of turning, at Exposure 100. Their behaviour changes gradually as Exposure rises (`echoes.json` `people`):
+  - normal: flees Echoes within `flee_range_m` and wanders near home;
+  - uneasy (from `uneasy_at` 50): wanders further and flees only Echoes that are very close;
+  - near turning (from `near_turning_at` 80): drawn to noise, avoids other people, never flees, pauses twitchily.
+  On the client a person's colour goes from white to orange as Exposure rises.
+- **Buildings do not protect.** There is no indoor rate; everyone uses the outdoor rate (`sun.json` `buildings_shelter: false`). The spec's 50% indoor rate stays in the data for a future ruling.
+- **Hunger**:
+  - It drains like a player's Stability: full to empty in `hunger.minutes_to_empty_scaled` 30, time-scaled. Feeding refills it at `per_biomass` 8 per Biomass eaten.
+  - At 0 an Echo is starving. It does not die, but becomes more aggressive (senses ×1.5).
+  - Echoes attack other Echoes only when starving and with no person or animal within `food_search_radius_m`.
+  - When two Echoes fight, the higher Biomass wins (GAME_SPEC 5.5). A tie goes to the older one (lower id).
+- **Smaller Echoes are wary of larger ones but trail them.** A smaller Echo backs away from a higher-stage Echo within `keep_away_m` 12, unless it is starving. A share of Echoes (`follow_chance` 0.6) follow a larger one at `follow_distance_m` 30.
+- **Water under 0.3 m deep can be waded** (spec ASSUMPTION, kept): `movement.max_water_depth_m`.
+
+### Interpretations
+- **One record type for people, animals and Echoes** (`FSVLifeRecord` in `FSVLifeSim`, pure C++):
+  - a person or animal that turns is removed and a new Echo record takes its place, with a new id;
+  - the Echo keeps `OriginId` and `OriginKind`;
+  - an origins ledger stores every person and animal that could still be traced, which zone and generation it came from, and is cleared when nothing needs it;
+  - `AuditOrigins` checks that every Echo's origin exists in the ledger ("every Echo traces back to a person or animal");
+  - no Echo is ever placed directly; people and animals come from the zone's server-only spawn points (M1).
+- **Home zone, stage limit and escape:**
+  - an Echo's home is the zone where it turned (zone and generation);
+  - at home its stage is capped by the home's state (GAME_SPEC 5.3; the Fade counts as Critical);
+  - once it stands outside home it has escaped, permanently;
+  - `max_stage_enabled` 3 caps everything until Stages 4–6 are built (M6);
+  - Biomass keeps accumulating above a cap, so a capped Echo grows the moment its limit lifts.
+- **Our own walk grid instead of the engine's navigation mesh** (`FSVRegionNav`, pure C++). Zones are generated at runtime and swap all the time, so a navmesh would be rebuilt constantly. The travel logic also needs the same walkability answer without any world:
+  - fine level: the generator's 2 m height grid. A point is walkable if it is reachable on foot and the water there is shallower than 0.3 m;
+  - a border point must be walkable in both zones, within 1 m height of each other;
+  - the Region's outer edge is closed;
+  - coarse level: an 8 m graph, 8 directions, A* plus string-pulling;
+  - connected areas are labelled, so an impossible route fails at once instead of searching its whole node budget;
+  - actors and travel logic share the grid, so "never crosses water" means the same thing at every level.
+- **Simulation levels (GAME_SPEC 5.5):**
+  - **Full** (< 150 m of a player): an `ASVLifeCharacter` thinks every 0.5 s with a line-of-sight check for players, at most 200 of them;
+  - **Reduced** (< 400 m): the same actor, but movement ticks at 4 Hz and it thinks every 1 s with no sight checks;
+  - **Travel** beyond: the record moves along its route by `StageSpeed × 0.5 × elapsed` every 30 s;
+  - a 5% margin stops records flickering between levels;
+  - changing level copies only the position back; every other field lives in the record. The level-change audit compares origin, home and generation at demotion;
+  - a record becomes an actor only once its zone's ground exists. A rebuilt zone's collision is built over a few frames after its people are placed, and an actor spawned in that gap got pushed tens of metres.
+- **Audits, counted and logged every minute** (`SVLife ...`); the network test and soak fail on any of them:
+  - travel moves are checked against `StageSpeed × 0.5 × elapsed`, plus `speed_tolerance` 15%;
+  - actors are checked once a second against their fastest legal speed (flee speed for people);
+  - no move may end in deep water.
+- **Bodies obey the same rules as records (found in the one-hour soak):**
+  - when a fleeing animal or person turns, the body's velocity is cut to the Echo's speed and its speed audit starts again. Before this fix it coasted at 6 m/s as a 2 m/s Echo;
+  - the server never steers a body toward deep water. Previously only the travel logic's routes avoided water, and a direct chase could step in;
+  - if a crowd shove or momentum still carries a body into deep water, the server puts it back on its last dry spot. Each put-back is logged (`SVLife water pushback`) and counted as `water_pushbacks`, separate from `water_violations`. The passing soak had 0.
+- **Turning happens at the exact moment.** Exposure advances in 1 s substeps from the last update. A person due to turn before their next 30 s travel update is updated at that moment instead.
+- **Danger with age** is measured by the strongest Echo in the zone: its stage, then its Biomass. It is not a sum over all Echoes, because starving Echoes eat each other into fewer, larger ones.
+  - In the automated test, one isolated Town (26 people, no neighbours) grows its strongest Echo from 23 to 32 Biomass over its life, and it never drops. That is not enough food to reach Stage 3 (40 Biomass).
+  - In the real Region, Echoes wander in from other zones and rebuilt zones bring new people.
+- **Hits on players are counted and logged only** (`SVEchoHit`). Player Health arrives in M3.
+- **Player noise:** the server reports each moving player every 0.5 s with the crouch / walk / sprint radius. "Sprint" means faster than 115% of walk speed.
+- **Persistence:**
+  - records are saved every 30 s next to the zone save (`<zones>_life.json`);
+  - ids are sequential 64-bit numbers, kept across restarts so origins still match;
+  - on load, records inside a zone that is closed or has a new generation are dropped (collapse deletes everything inside);
+  - **time while the server is offline is not simulated.**
+- **Placeholder people and Echoes are runtime actors with a capsule from data.** Each stage has its own capsule (`capsule_radius_cm`, `capsule_half_height_cm`), and the mesh is scaled to it (`fit`), so replacing the art never changes gameplay size.
 ## Milestone 1: World prototype (2026-12-29)
 
 ### Owner rulings
@@ -49,10 +114,10 @@ Newest milestone first. "Owner" means the project owner decided it.
 - Exact timers stay on the server. Clients get the approximate state, plus the collapse time only while the zone is fading, so the HUD can show the countdown.
 
 ### Borders (spec 4.4)
-- Each border has a **base height**, computed from the border's own seed. Both zones keep every vertex on that edge within ±7.5 m of the base, so a cliff across the border is at most 15 m.
+- Each border has a **base height**, computed from the border's own seed. Both zones keep every vertex on that edge within Â±7.5 m of the base, so a cliff across the border is at most 15 m.
 - Crossings, also chosen from the border seed, are flattened to exactly the base height on both sides. They are snapped to the 2 m grid so both zones flatten the same vertices.
 - Crossings keep 40 m clear of zone corners, so a crossing on one edge never disturbs another edge's heights.
-- Border base heights vary by at most ±3 m (`border_base_variation_m`). Where two borders meet at a corner, the allowed ranges always overlap.
+- Border base heights vary by at most Â±3 m (`border_base_variation_m`). Where two borders meet at a corner, the allowed ranges always overlap.
 - Neighbouring zones can meet at different heights, up to the cliff limit. Each zone hangs a skirt down from its edges so there is no gap to see through.
 
 ### Dead zones (spec 4.6)
