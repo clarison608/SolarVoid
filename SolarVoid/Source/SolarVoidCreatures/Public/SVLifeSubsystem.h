@@ -76,6 +76,8 @@ public:
 	 */
 	TFunction<bool(const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)> AttackStructure;
 	int32 GetStructureHits() const { return StructureHits; }
+	/** M5 (owner ruling): true if At is in an Anchor with a standing base Core; OutCore is the nearest. Set by the game mode. */
+	TFunction<bool(const FVector& At, FVector& OutCore)> FindAnchorCore;
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
 	/** Server: write the life save now (admin save, clean shutdown). */

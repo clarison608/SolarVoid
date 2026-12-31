@@ -91,8 +91,8 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
-	bool bWipeCoreForced = false;
 	double WipeCoreAt = -1.0;
+	double FightLogSeconds = 0.0;
 	double PlotClaimedAt = 0.0;
 	FVector PlotStart = FVector::ZeroVector;
 	FVector PlotCoreFrom = FVector::ZeroVector;

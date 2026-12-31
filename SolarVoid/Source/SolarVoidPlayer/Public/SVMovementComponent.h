@@ -20,8 +20,23 @@ public:
 
 protected:
 	virtual void OnTimeDiscrepancyDetected(float CurrentTimeDiscrepancy, float LifetimeRawTimeDiscrepancy, float Lifetime, float CurrentMoveError) override;
+	/**
+	 * Another player's body on this client (a simulated proxy) is never pushed out of a character it overlaps. Its place is
+	 * the server's alone. On a moving base the engine's proxy floor check resolves an overlap by moving the proxy, and the
+	 * server never corrects a body standing still. The zone ground is Static now (ASVZoneActor), so this is a second guard
+	 * for player structures and other movable floors (it fired hundreds of times in the PvP test on the old Movable ground).
+	 */
+	virtual bool ResolvePenetrationImpl(const FVector& Adjustment, const FHitResult& Hit, const FQuat& NewRotation) override;
+	/**
+	 * Another player's body on this client that stands still on the server, but sits away from the place the server last
+	 * sent, goes back to that place. The server sends nothing new while a body stands still, so a copy that ended up
+	 * elsewhere on this client stayed wrong for good. Seen in every net test: copies off by whole metres (2-23 m) along one
+	 * axis, cause not found yet (SVProxySnap logs each correction).
+	 */
+	virtual void SimulatedTick(float DeltaSeconds) override;
 
 private:
 	int32 TimeDiscrepancies = 0;
+	double NextProxyCheckAt = 0.0;
 	double LastLoggedAt = -1000.0;
 };

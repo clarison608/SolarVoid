@@ -517,6 +517,35 @@ bool USVBuildSubsystem::PlotOwnerOf(const FZoneBuild& Z, const FSVPlacedPiece& P
 	return true;
 }
 
+bool USVBuildSubsystem::NearestAnchorCore(const FVector& AtCm, FVector& OutCm) const
+{
+	if (!Zones.IsValid())
+	{
+		return false;
+	}
+	const FZoneBuild* Z = ZoneFor(Zones->ZoneAt(AtCm));
+	if (!Z || !Z->bAnchor)
+	{
+		return false;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	double Best = TNumericLimits<double>::Max();
+	for (const TPair<int32, FSVPlacedPiece>& P : Z->Pieces)
+	{
+		const FSVPieceDef* Def = Data.Building.FindPiece(P.Value.Piece);
+		if (Def && Def->Kind == ESVPieceKind::Core)
+		{
+			const double D = FVector::DistSquared2D(P.Value.Transform.GetLocation(), AtCm);
+			if (D < Best)
+			{
+				Best = D;
+				OutCm = P.Value.Transform.GetLocation();
+			}
+		}
+	}
+	return Best < TNumericLimits<double>::Max();
+}
+
 int32 USVBuildSubsystem::CoreIn(const FZoneBuild& Z, int32 Plot, int32 Except)
 {
 	if (Plot == INDEX_NONE)
@@ -849,7 +878,9 @@ double USVBuildSubsystem::DamagePiece(const FZoneCoord& Coord, int32 Id, double 
 {
 	FZoneBuild* Z = ZoneFor(Coord);
 	FSVPlacedPiece* P = Z ? Z->Pieces.Find(Id) : nullptr;
-	if (!P)
+	// Already broken and waiting for its collapse wave: further blows land on nothing (found by the wipe test: three Echo
+	// blows in one frame logged the Core broken three times).
+	if (!P || P->Health <= 0.0)
 	{
 		return 0.0;
 	}

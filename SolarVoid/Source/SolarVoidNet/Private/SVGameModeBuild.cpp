@@ -80,6 +80,10 @@ void ASVGameMode::BindBuild()
 		{
 			return WeakBuild.IsValid() && WeakBuild->EchoAttack(Feet + Toward * ReachCm * 0.5 + FVector(0.0, 0.0, 100.0), ReachCm, Damage);
 		};
+		Life->FindAnchorCore = [WeakBuild](const FVector& At, FVector& OutCore)
+		{
+			return WeakBuild.IsValid() && WeakBuild->IsRunning() && WeakBuild->NearestAnchorCore(At, OutCore);
+		};
 	}
 	TWeakObjectPtr<ASVGameMode> WeakThis(this);
 	Services->BuildPiece = [WeakThis](ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw)

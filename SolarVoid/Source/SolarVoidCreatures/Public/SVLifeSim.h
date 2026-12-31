@@ -74,6 +74,10 @@ struct SOLARVOIDCREATURES_API FSVLifeRecord
 	int32 TargetPlayer = INDEX_NONE;
 	double BusyUntil = 0.0;
 	double NextAttack = 0.0;
+	/** M5: heading for a base Core in an Anchor (not saved: chosen again at every think). */
+	bool bCoreTarget = false;
+	/** M5: the goal is walled in (no route); the Echo goes straight at it and breaks what is in the way (not saved). */
+	bool bWalledIn = false;
 	/** A hurt person keeps running from the attacker until then (not saved). */
 	double ScaredUntil = 0.0;
 	TArray<FVector> Route;
@@ -97,6 +101,10 @@ struct SOLARVOIDCREATURES_API FSVLifeWorld
 	TFunction<EZoneState(const FZoneCoord&)> ZoneState;
 	TFunction<int32(const FZoneCoord&)> ZoneGeneration;
 	TFunction<bool(double ServerTime)> IsDay;
+	/** M5: true if At is in an Anchor zone with a standing base Core; OutCore is the nearest one (feet level). */
+	TFunction<bool(const FVector& At, FVector& OutCore)> AnchorCore;
+	/** M5: an Echo hits the structure part nearest in front of it (feet, way it faces, reach, damage). True if one was hit. */
+	TFunction<bool(const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)> AttackStructure;
 };
 
 /** A player as the simulation sees one: position and whether this Echo can see them (actor level only). */
@@ -122,6 +130,9 @@ struct SOLARVOIDCREATURES_API FSVLifeStats
 	/** Citizens killed by players (M4). */
 	int32 PeopleKilled = 0;
 	int32 CarcassesEaten = 0;
+	/** M5: Echo decisions to go for a base Core, and structure hits by Echoes without an actor (travel logic). */
+	int32 CoreTargets = 0;
+	int32 SimStructureHits = 0;
 	double LongestTickMs = 0.0;
 	double MaxSpeedRatio = 0.0;
 };
@@ -237,6 +248,10 @@ private:
 	static FIntPoint BucketOf(const FVector& At);
 	void UpdateStage(FSVLifeRecord& R) const;
 	void TravelUpdate(int32 Index, double Now);
+	/** M5: a walled-in goal (or a Core): walk straight at it as far as the ground is open, then hit the structure in the way. */
+	void PushThrough(int32 Index, double Now, double BudgetCm, double ElapsedS);
+	/** M5: whether this record goes straight at its goal when no route reaches it (a Core, or prey or a noise within sight; never a player). */
+	bool PressesThroughWalls(const FSVLifeRecord& R) const;
 	/** A person or animal that will turn before its next travel update is updated at that moment instead. */
 	void ScheduleTurn(FSVLifeRecord& R, double Now) const;
 	void ThinkPerson(int32 Index, double Now);

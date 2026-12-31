@@ -388,6 +388,9 @@ struct SOLARVOIDCORE_API FSVPlayerData
 	double RequestRatePerS = 0.0;
 	double RequestBurst = 0.0;
 	double AimOriginToleranceCm = 0.0;
+	/** Clients: how often a still remote body is checked against the server's place, and how far off it may sit. */
+	double ProxyCheckS = 0.5;
+	double ProxyDriftCm = 50.0;
 	/** Inviting the player in front: how far they may stand (M4). */
 	double InviteReachM = 0.0;
 	/** How far away a marker may be placed (M4). */

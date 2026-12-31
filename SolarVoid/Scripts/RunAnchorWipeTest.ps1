@@ -2,9 +2,10 @@
 # the ground.
 #   Server + two clients (SVNetCheckAnchorWipe.cpp). A (netc0) claims a plot; a closed ring of chests with a Bank and the plot's
 #   Core in it is built around B (netc1); A fills the chests, banks Catalyst at that Bank through ordinary requests, B is killed inside the ring (its
-#   body is food), A turns people in the next zone into Echoes, fires a rifle by the ring and leaves. Hungry Echoes come for the
-#   noise and the body, cannot reach it, and break what is in the way. Owner ruling: when the Core breaks, the whole base falls
-#   apart within core_fall_apart_hours (scaled) and the plot is lost.
+#   body is food), A turns people in the next zone into Echoes, fires a rifle by the ring and leaves for a far zone (no player
+#   near, so the Echoes there run on the travel logic only). Echoes come for the noise and the body; owner ruling: once inside the
+#   Anchor, with no player or living person near, they go for the base Core and break what is in the way. When the Core breaks,
+#   the whole base falls apart within core_fall_apart_hours (scaled) and the plot is lost.
 # Runs on a copy of Data/ where Anchor structures take full damage instead of building.json anchor_damage_multiplier (10%), so the
 # wipe takes minutes rather than an hour; everything else is the shipped data.
 # Passes when: both clients pass; the server log shows the Core broken by Echoes ("echo", no player), the base falling apart and
@@ -85,6 +86,9 @@ try {
     $EchoBreaks = $ByEcho.Count - [int][bool]$Forced
     Write-Host ("Pieces broken by Echoes themselves: {0}; Core broken by: {1}" -f $EchoBreaks, $(if ($Forced) { 'the test (sv.Admin.BreakPiece, Echo damage) after the Echoes left it standing' } elseif ($CoreByEcho.Count) { 'Echoes' } else { 'nothing' }))
     if ($EchoBreaks -lt 1) { $Failures += 'Echoes broke nothing in the Anchor' }
+    if ($Forced) { $Failures += 'the Core was broken by an admin command, not by Echoes' }
+    $LifeLine = Select-String -Path $ServerLog -Pattern 'core_targets=(\d+) structure_hits=(\d+) sim_structure_hits=(\d+)' | Select-Object -Last 1
+    if ($LifeLine) { Write-Host ("Echo decisions to go for a Core: {0}; structure hits by Echoes with a body: {1}, without one (travel logic): {2}" -f $LifeLine.Matches[0].Groups[1].Value, $LifeLine.Matches[0].Groups[2].Value, $LifeLine.Matches[0].Groups[3].Value) }
     $CoreLost = Select-String -Path $ServerLog -Pattern 'SVCore: Core #\d+ of plot \d+ in \(2, 2\) broke: the base of \S+ falls apart within ([\d.]+) s' | Select-Object -First 1
     $FellApart = Select-String -Path $ServerLog -Pattern 'SVPlot: plot \d+ in \(2, 2\) fell apart after its Core broke' | Select-Object -First 1
     $Built = @(Select-String -Path $ServerLog -Pattern 'SVBuildPlace: \S+ placed chest #(\d+) in \(2, 2\)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -92,7 +96,7 @@ try {
     if ($CoreLost -and $FellApart) {
         Write-Host ("The base was gone {0:N1} s after the Core broke (window {1} s)" -f ((Get-Time $FellApart.Line) - (Get-Time $CoreLost.Line)).TotalSeconds, $CoreLost.Matches[0].Groups[1].Value)
     }
-    if ($CoreByEcho.Count -lt 1) { $Failures += 'the Core was not broken' }
+    if ($CoreByEcho.Count -lt 1) { $Failures += 'Echoes did not break the Core' }
     if (-not $CoreLost) { $Failures += 'the broken Core did not start the base falling apart' }
     if (-not $FellApart) { $Failures += 'the plot was not lost after the base fell apart' }
     $BrokenIds = $Built

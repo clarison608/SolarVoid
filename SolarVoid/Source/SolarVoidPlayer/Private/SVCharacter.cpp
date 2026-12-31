@@ -758,7 +758,9 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 		{
 			if (*It != this)
 			{
-				Others += FString::Printf(TEXT(" %s@%s(%.0f cm)"), *It->GetPlayerKey().Left(5), *It->GetActorLocation().ToCompactString(), FVector::Dist(It->GetActorLocation(), Origin));
+				const UObject* OtherBase = It->GetMovementBaseObject();
+				Others += FString::Printf(TEXT(" %s@%s(%.0f cm, on %s, mode %d)"), *It->GetPlayerKey().Left(5), *It->GetActorLocation().ToCompactString(), FVector::Dist(It->GetActorLocation(), Origin),
+					OtherBase ? *OtherBase->GetFullName() : TEXT("nothing"), It->GetCharacterMovement() ? (int32)It->GetCharacterMovement()->MovementMode : -1);
 			}
 		}
 		UE_LOG(LogSolarVoidPlayer, Verbose, TEXT("SVSwing: %s from %s dir %s range %.1f m: %d contact(s), first %s, target %s; others:%s"), *PlayerKey,

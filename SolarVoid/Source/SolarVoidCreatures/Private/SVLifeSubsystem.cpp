@@ -80,6 +80,34 @@ namespace
 			if (USVLifeSubsystem* L = LifeFor(World, Ar)) { Ar.Log(ParseXY(Args, 0, At) ? L->DebugTurnNearest(At) : TEXT("Usage: sv.Life.TurnNear x y")); }
 		}));
 
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdBringEcho(
+		TEXT("sv.Life.BringEcho"), TEXT("sv.Life.BringEcho x y: the Echo nearest world point (x, y) in metres (one with a body first) is put there now (test)."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FVector At;
+			USVLifeSubsystem* L = LifeFor(World, Ar);
+			if (!L)
+			{
+				return;
+			}
+			if (!ParseXY(Args, 0, At))
+			{
+				Ar.Log(TEXT("Usage: sv.Life.BringEcho x y"));
+				return;
+			}
+			double Z = 0.0;
+			if (!L->GetNav().GroundZ(At, Z))
+			{
+				Ar.Log(TEXT("No ground there"));
+				return;
+			}
+			At.Z = Z;
+			FString Note;
+			L->DebugBringNearest(At, true, TSet<uint64>(), Note);
+			UE_LOG(LogSolarVoidCreatures, Display, TEXT("SVLife bring: %s to %s"), *Note, *At.ToCompactString());
+			Ar.Log(Note);
+		}));
+
 	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdNoise(
 		TEXT("sv.Noise"), TEXT("sv.Noise x y radius: report a noise at world point (x, y) in metres with this radius in metres."),
 		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
@@ -142,6 +170,21 @@ void USVLifeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		const ASVRegionInfo* Info = WeakWorld.IsValid() ? ASVRegionInfo::Find(WeakWorld.Get()) : nullptr;
 		return Info ? Info->IsDayAt(ServerTime) : true;
+	};
+	// M5: the game mode supplies the building side (Creatures does not depend on Build).
+	TWeakObjectPtr<USVLifeSubsystem> WeakSelf(this);
+	LifeWorld.AnchorCore = [WeakSelf](const FVector& At, FVector& OutCore)
+	{
+		return WeakSelf.IsValid() && WeakSelf->FindAnchorCore && WeakSelf->FindAnchorCore(At, OutCore);
+	};
+	LifeWorld.AttackStructure = [WeakSelf](const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)
+	{
+		if (!WeakSelf.IsValid() || !WeakSelf->AttackStructure || !WeakSelf->AttackStructure(Feet, Toward, ReachCm, Damage))
+		{
+			return false;
+		}
+		++WeakSelf->StructureHits;
+		return true;
 	};
 	Sim.Init(Data, Nav, MoveTemp(LifeWorld));
 	Sim.OnRemoved = [this](uint64 Id) { OnRecordRemoved(Id); };
@@ -617,7 +660,7 @@ void USVLifeSubsystem::DriveActors(float DeltaTime)
 		}
 		// M5: a goal shut in by walls has no route; an Echo that wants it goes straight at it, and so meets the walls.
 		const bool bPressing = R.IsEcho() && (R.Mind == ESVMind::Hunt || R.Mind == ESVMind::Investigate);
-		if (bPressing && bMoving && Direction.IsNearlyZero() && FVector::Dist2D(R.Goal, Feet) > 150.0)
+		if (bPressing && bMoving && Direction.IsNearlyZero() && (FVector::Dist2D(R.Goal, Feet) > 150.0 || R.bCoreTarget))
 		{
 			Direction = R.Goal - Feet;
 		}
@@ -881,12 +924,12 @@ FString USVLifeSubsystem::DebugInfo() const
 	const bool bOrigins = Sim.AuditOrigins(Origins);
 	return FString::Printf(TEXT("people=%d animals=%d echoes=%d stage1=%d stage2=%d stage3=%d stage4plus=%d turned=%d eaten=%d echoes_eaten=%d collapse_lost=%d ")
 		TEXT("travel_updates=%d full=%d reduced=%d promotions=%d demotions=%d level_violations=%d speed_violations=%d actor_speed_violations=%d water_violations=%d water_pushbacks=%d ")
-		TEXT("origins=%s player_hits=%d echoes_killed=%d people_killed=%d bodies_eaten=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
+		TEXT("origins=%s player_hits=%d echoes_killed=%d people_killed=%d bodies_eaten=%d core_targets=%d structure_hits=%d sim_structure_hits=%d longest_tick_ms=%.2f max_travel_speed_ratio=%.2f"),
 		Sim.CountKind(ESVLifeKind::Person), Sim.CountKind(ESVLifeKind::Animal), Sim.CountKind(ESVLifeKind::Echo),
 		ByStage[1], ByStage[2], ByStage[3], ByStage[4] + ByStage[5] + ByStage[6], St.Turned, St.Eaten, St.EchoesEaten, St.LostToCollapse,
 		St.TravelUpdates, LevelStats.Full, LevelStats.Reduced, LevelStats.Promotions, LevelStats.Demotions, LevelStats.LevelViolations,
 		St.SpeedViolations, LevelStats.ActorSpeedViolations, St.WaterViolations, LevelStats.WaterPushbacks,
-		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.EchoesKilled, St.PeopleKilled, St.CarcassesEaten, St.LongestTickMs, St.MaxSpeedRatio);
+		bOrigins ? TEXT("ok") : *Origins, St.PlayerHits, St.EchoesKilled, St.PeopleKilled, St.CarcassesEaten, St.CoreTargets, StructureHits, St.SimStructureHits, St.LongestTickMs, St.MaxSpeedRatio);
 }
 
 FString USVLifeSubsystem::DebugAudit() const

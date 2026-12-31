@@ -138,6 +138,14 @@ bool USVNetCheckSubsystem::FightEcho(APlayerController* PC, ASVCharacter* Body, 
 	const double Dist = ToEcho.Size2D();
 	PC->SetControlRotation((Echo->GetActorLocation() - Eye).Rotation());
 	ActionCooldown -= DeltaTime;
+	FightLogSeconds += DeltaTime;
+	if (FightLogSeconds >= 5.0)
+	{
+		FightLogSeconds = 0.0;
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck fight: style %d, %s at %.0f cm (copy at %s, server sent %s, velocity sent %.0f cm/s), my speed %.0f cm/s, stamina %.0f, hit text '%s'"),
+			Style, *Echo->GetName(), Dist, *Echo->GetActorLocation().ToCompactString(), *Echo->GetReplicatedMovement().Location.ToCompactString(),
+			Echo->GetReplicatedMovement().LinearVelocity.Size(), Body->GetVelocity().Size2D(), Body->GetVitals().Stamina, *Hit);
+	}
 	const FVector Dir = ToEcho.GetSafeNormal2D();
 
 	if (Style == Knife)
@@ -310,13 +318,21 @@ void USVNetCheckSubsystem::TickLoop(APlayerController* PC, ASVCharacter* Body, f
 			LoopStep(FightStep, FString::Printf(TEXT("target Echo stage %d at %.0f m"), Echo->GetLook().Stage, FVector::Dist(Echo->GetActorLocation(), Body->GetActorLocation()) / 100.0));
 			return;
 		}
-		if (ActionCooldown <= 0.0 && TurnRequests < 6)
+		if (ActionCooldown <= 0.0 && TurnRequests < 3)
 		{
 			// Turn the nearest person or animal (test command; it stays traceable to its origin).
 			ActionCooldown = 6.0;
 			++TurnRequests;
 			const FVector At = Body->GetActorLocation() / 100.0;
 			Admin(PC, FString::Printf(TEXT("sv.Life.TurnNear %.1f %.1f"), At.X, At.Y));
+		}
+		else if (ActionCooldown <= 0.0)
+		{
+			// Echoes hunt well enough (M5: they break in to prey within sight) that the region can run out of people and
+			// animals before the loop ends, and then eat each other: bring the nearest Echo 8 m in front instead.
+			ActionCooldown = 6.0;
+			const FVector At = (Body->GetActorLocation() + Body->GetActorForwardVector().GetSafeNormal2D() * 800.0) / 100.0;
+			Admin(PC, FString::Printf(TEXT("sv.Life.BringEcho %.1f %.1f"), At.X, At.Y));
 		}
 	};
 

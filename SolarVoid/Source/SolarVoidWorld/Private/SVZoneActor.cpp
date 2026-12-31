@@ -58,25 +58,33 @@ ASVZoneActor::ASVZoneActor()
 	SetNetUpdateFrequency(2.0f);
 	SetMinNetUpdateFrequency(0.5f);
 
+	// The ground players stand on is Static: the engine counts a Movable floor as a moving base and then sends a character's
+	// place relative to it, which put other players' bodies 10-20 m off on clients (the M4/M5 "chasing a ghost" desync).
+	// A zone actor never moves after it is spawned. Water and the void box are placed after spawning, so they stay Movable.
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Static);
 	SetRootComponent(Root);
 
 	Terrain = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Terrain"));
+	Terrain->SetMobility(EComponentMobility::Static);
 	Terrain->SetupAttachment(Root);
 	Terrain->bUseAsyncCooking = true;
 	Terrain->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 
 	Water = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Water"));
+	Water->SetMobility(EComponentMobility::Movable);
 	Water->SetupAttachment(Root);
 	Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Water->SetVisibility(false);
 
 	VoidBox = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("VoidBox"));
+	VoidBox->SetMobility(EComponentMobility::Movable);
 	VoidBox->SetupAttachment(Root);
 	VoidBox->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 	VoidBox->SetCastShadow(false);
 
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Label"));
+	Label->SetMobility(EComponentMobility::Movable);
 	Label->SetupAttachment(Root);
 	Label->SetHorizontalAlignment(EHTA_Center);
 	Label->SetWorldSize(800.0f);
@@ -269,6 +277,7 @@ UMaterialInstanceDynamic* ASVZoneActor::MaterialFor(FName VisualId)
 UInstancedStaticMeshComponent* ASVZoneActor::NewInstances(FName VisualId, bool bCollision, bool bVisible, const FString& Prefix)
 {
 	UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(this, MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), FName(*(Prefix + VisualId.ToString()))));
+	Ism->SetMobility(EComponentMobility::Static); // a floor for characters, not a moving base (see the constructor)
 	Ism->SetupAttachment(Root);
 	Ism->SetStaticMesh(MeshFor(bCollision && !bVisible ? FName(TEXT("rubble_blocker")) : VisualId));
 	if (bVisible)

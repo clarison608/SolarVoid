@@ -1,4 +1,4 @@
-﻿#include "Components/CapsuleComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -37,6 +37,11 @@ namespace
 		double T = 0.0;
 		/** Unset: the real day/night clock. */
 		TOptional<bool> FixedDay;
+		/** M5 hooks: a base Core (when bCoreHere), and structure hits by Echoes. */
+		bool bCoreHere = false;
+		FVector CoreAt = FVector::ZeroVector;
+		int32 StructureBlows = 0;
+		double StructureDamage = 0.0;
 
 		bool Load(FAutomationTestBase& Test)
 		{
@@ -96,6 +101,18 @@ namespace
 				}
 				const double Cycle = Data.Server.DayCycleMinutes * 60.0 / Data.Server.TimeScale;
 				return SolarVoid::DayClock::IsDay(SolarVoid::DayClock::Phase(Base + FTimespan::FromSeconds(Time), Cycle), Data.Server.DayMinutes / Data.Server.DayCycleMinutes);
+			};
+			World.AnchorCore = [this](const FVector&, FVector& Out) { Out = CoreAt; return bCoreHere; };
+			World.AttackStructure = [this](const FVector& Feet, const FVector&, double ReachCm, double Damage)
+			{
+				// Something to hit only next to the walls around the Core (6 m square).
+				if (FVector::Dist2D(Feet, CoreAt) > 300.0 * 1.42 + ReachCm)
+				{
+					return false;
+				}
+				StructureBlows += 1;
+				StructureDamage += Damage;
+				return true;
 			};
 			Sim.Init(Data, Nav, MoveTemp(World));
 		}
@@ -452,6 +469,92 @@ bool FSVLifeHungerTest::RunTest(const FString& Parameters)
 	R.Sim.MoveTo(R.Sim.IndexOf(B), Big->Position + FVector(300.0, 0.0, 0.0), -1.0);
 	R.Sim.Think(R.Sim.IndexOf(B), 0.0, [](const FVector&, const FVector&) { return false; });
 	TestEqual(TEXT("a smaller Echo backs away from a larger one"), uint8(R.Sim.Find(B)->Mind), uint8(ESVMind::Flee));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeCoreTest, "SolarVoid.Creatures.Life.EchoesAndCores", LifeTestFlags)
+bool FSVLifeCoreTest::RunTest(const FString& Parameters)
+{
+	// Owner ruling (M5): inside an Anchor every Echo is drawn to the base Core, unless a player or a living person is near
+	// (animals are just animals); and with no players about, Echoes still break what walls them off (travel logic, 5.5 step 6).
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	R.FixedDay = false;
+	R.Build(FZoneCoord(1, 2), 1, 1, 1, 778);
+	R.Populate(32);
+	int32 First = INDEX_NONE;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (Rec.Kind == ESVLifeKind::Person && First == INDEX_NONE) { First = Index; } });
+	if (!TestTrue(TEXT("the zone has people"), First != INDEX_NONE))
+	{
+		return false;
+	}
+	const uint64 E = R.Sim.TurnNow(First, 0.0);
+	// Everyone else out of the way: people far off, animals far off.
+	TArray<int32> Others;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (Rec.Id != E) { Others.Add(Index); } });
+	const FVector Here = R.Sim.Find(E)->Position;
+	for (const int32 Index : Others)
+	{
+		R.Sim.MoveTo(Index, Here + FVector(30000.0, 30000.0, 0.0), -1.0);
+	}
+	auto Think = [&]()
+	{
+		R.Sim.Think(R.Sim.IndexOf(E), 0.0, [](const FVector&, const FVector&) { return false; });
+		return *R.Sim.Find(E);
+	};
+	R.CoreAt = Here + FVector(1500.0, 0.0, 0.0);
+	R.Sim.Find(E)->Hunger = R.Data.Echoes.Sim.HungerMax; // full: not hunting
+
+	R.bCoreHere = false;
+	TestFalse(TEXT("outside an Anchor an Echo is not drawn to a Core"), Think().bCoreTarget);
+
+	R.bCoreHere = true;
+	FSVLifeRecord After = Think();
+	TestTrue(TEXT("in an Anchor, a full (not hungry) Echo with nobody near goes for the Core"), After.bCoreTarget && After.Mind == ESVMind::Investigate && FVector::Dist2D(After.Goal, R.CoreAt) < 1.0);
+
+	int32 Person = INDEX_NONE;
+	int32 Animal = INDEX_NONE;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec)
+	{
+		if (Rec.Kind == ESVLifeKind::Person && Person == INDEX_NONE) { Person = Index; }
+		if (Rec.Kind == ESVLifeKind::Animal && Animal == INDEX_NONE) { Animal = Index; }
+	});
+	if (Person != INDEX_NONE)
+	{
+		const FVector Back = R.Sim.At(Person).Position;
+		R.Sim.MoveTo(Person, Here + FVector(500.0, 300.0, 0.0), -1.0);
+		TestFalse(TEXT("a living person nearby keeps the Echo off the Core"), Think().bCoreTarget);
+		R.Sim.MoveTo(Person, Back, -1.0);
+	}
+	if (Animal != INDEX_NONE)
+	{
+		const FVector Back = R.Sim.At(Animal).Position;
+		R.Sim.MoveTo(Animal, Here + FVector(500.0, 300.0, 0.0), -1.0);
+		TestTrue(TEXT("an animal nearby does not keep the Echo off the Core"), Think().bCoreTarget);
+		R.Sim.MoveTo(Animal, Back, -1.0);
+	}
+	else
+	{
+		AddWarning(TEXT("no animal in this zone: the animal case was not checked"));
+	}
+	R.Sim.SetPlayers({ FSVLifePlayer{ Here + FVector(800.0, 0.0, 0.0), TEXT("player") } });
+	TestFalse(TEXT("a player nearby keeps the Echo off the Core"), Think().bCoreTarget);
+	R.Sim.SetPlayers({});
+
+	// Wall the Core in (a 6 m square nobody can walk through) and let the travel logic run with no actors and no players.
+	const FZoneCoord Zone(1, 2);
+	const FVector Local = (R.CoreAt - R.Nav.GetGrid().ZoneOrigin(Zone)) / 100.0;
+	R.Nav.SetZoneObstacles(Zone, { FBox2D(FVector2D(Local.X - 3.0, Local.Y - 3.0), FVector2D(Local.X + 3.0, Local.Y + 3.0)) }, {});
+	const double StartD = FVector::Dist2D(R.Sim.Find(E)->Position, R.CoreAt);
+	R.RunUntil(R.T + 120.0, 0.5, [] {});
+	const FSVLifeRecord* Late = R.Sim.Find(E);
+	const double EndD = Late ? FVector::Dist2D(Late->Position, R.CoreAt) : StartD;
+	AddInfo(FString::Printf(TEXT("Echo from %.1f m to %.1f m off the Core; %d blow(s) on the walls, %.0f damage"), StartD / 100.0, EndD / 100.0, R.StructureBlows, R.StructureDamage));
+	TestTrue(TEXT("with no route the Echo still closes in on the walled-in Core"), EndD < StartD - 500.0);
+	TestTrue(TEXT("and, with no actor and no player about, hits the walls in its way"), R.StructureBlows > 0 && R.StructureDamage > 0.0);
 	return true;
 }
 

@@ -541,6 +541,35 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 		R.Goal = Records[Target].Position;
 	};
 
+	// Owner ruling (M5): once inside an Anchor (drawn there by noise, food or a Fade), every Echo is drawn to the base Core,
+	// unless a player or a living person is near: they keep it off the Core. Animals do not.
+	R.bCoreTarget = false;
+	{
+		FVector Core;
+		if (World.AnchorCore && World.AnchorCore(R.Position, Core))
+		{
+			const double Range = FMath::Max(S.FoodSearchRadiusM, S.SightRangeM) * Senses * CmPerM;
+			bool bKeptOff = NearestOf(Range, [](const FSVLifeRecord& O) { return O.Kind == ESVLifeKind::Person; }) != INDEX_NONE;
+			for (const FSVLifePlayer& P : Players)
+			{
+				bKeptOff |= FVector::Dist2D(P.Position, R.Position) <= Range;
+			}
+			if (!bKeptOff)
+			{
+				if (R.Mind != ESVMind::Investigate || FVector::Dist2D(R.Goal, Core) > 1.0)
+				{
+					Stats.CoreTargets += 1;
+				}
+				R.Mind = ESVMind::Investigate;
+				R.Goal = Core;
+				R.TargetId = 0;
+				R.TargetPlayer = INDEX_NONE;
+				R.bCoreTarget = true;
+				return;
+			}
+		}
+	}
+
 	// Keep going for a body that is still there.
 	if (R.Mind == ESVMind::Hunt && R.TargetCarcass != 0)
 	{
@@ -975,9 +1004,17 @@ bool FSVLifeSim::EnsureRoute(int32 Index)
 		if (!Nav->FindPath(R.Position, R.Goal, Data->Echoes.Sim.PathMaxNodes, R.Route))
 		{
 			R.Route.Reset();
+			// M5: an Echo pressing for a walled-in goal (a Core, or prey or a noise within sight) goes straight at it instead.
+			// A far goal with no route (the search ran out of nodes) is given up as before, or every Echo would beeline.
+			if (PressesThroughWalls(R))
+			{
+				R.bWalledIn = true;
+				return false;
+			}
 			R.Mind = ESVMind::Idle;
 			return false;
 		}
+		R.bWalledIn = false;
 	}
 	return R.RouteIndex < R.Route.Num();
 }
@@ -1038,7 +1075,16 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 	Think(Index, Now, [](const FVector&, const FVector&) { return false; });
 	// GAME_SPEC 5.5 step 4: Distance = StageSpeed x 0.5 x ElapsedSeconds.
 	const double Budget = SpeedMps(Records[Index]) * CmPerM * S.TravelSpeedFactor * Elapsed;
-	FollowRoute(Index, Budget);
+	const bool bRouted = FollowRoute(Index, Budget);
+	{
+		// Walled in: no route at all, or the route ends at the nearest open ground short of the goal and the Echo is there.
+		const FSVLifeRecord& M = Records[Index];
+		const bool bShortRoute = M.Route.Num() > 0 && M.RouteIndex >= M.Route.Num() && FVector::Dist2D(M.Route.Last(), M.Goal) > 150.0;
+		if (PressesThroughWalls(M) && ((!bRouted && (M.bWalledIn || M.bCoreTarget)) || bShortRoute))
+		{
+			PushThrough(Index, Now, Budget, Elapsed);
+		}
+	}
 	// Step 6: resolve what it met on the way.
 	Resolve(Index, Now, S.EncounterRadiusM * CmPerM);
 
@@ -1046,6 +1092,67 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 	{
 		ScheduleTurn(Records[Index], Now);
 	}
+}
+
+bool FSVLifeSim::PressesThroughWalls(const FSVLifeRecord& R) const
+{
+	if (!R.IsEcho() || (R.Mind != ESVMind::Hunt && R.Mind != ESVMind::Investigate))
+	{
+		return false;
+	}
+	// A player with no route to them is given up as before (M2-M4 balance): pressing through made Echoes swarm players.
+	if (R.TargetPlayer != INDEX_NONE)
+	{
+		return false;
+	}
+	return R.bCoreTarget || FVector::Dist2D(R.Position, R.Goal) <= Data->Echoes.Sim.SightRangeM * CmPerM;
+}
+
+void FSVLifeSim::PushThrough(int32 Index, double Now, double BudgetCm, double ElapsedS)
+{
+	const FSVEchoSimData& S = Data->Echoes.Sim;
+	FSVLifeRecord& R = Records[Index];
+	const FVector Toward = (R.Goal - R.Position).GetSafeNormal2D();
+	if (Toward.IsNearlyZero())
+	{
+		return;
+	}
+	// Straight at the goal, as far as the ground is open.
+	const double Want = FMath::Min(BudgetCm, FVector::Dist2D(R.Goal, R.Position));
+	double Open = Want;
+	if (!Nav->LineClear(R.Position, R.Position + Toward * Want))
+	{
+		double Lo = 0.0;
+		double Hi = Want;
+		for (int32 I = 0; I < 8; ++I)
+		{
+			const double Mid = (Lo + Hi) * 0.5;
+			(Nav->LineClear(R.Position, R.Position + Toward * Mid) ? Lo : Hi) = Mid;
+		}
+		Open = Lo;
+	}
+	if (Open > 1.0)
+	{
+		FVector To = R.Position + Toward * Open;
+		double Z = 0.0;
+		if (Nav->GroundZ(To, Z))
+		{
+			To.Z = Z;
+		}
+		MoveTo(Index, To, BudgetCm);
+	}
+	// Then hit what is in the way (GAME_SPEC 5.5 step 6), as often as its attack rate allows over the time since the last update.
+	FSVLifeRecord& M = Records[Index];
+	if (!World.AttackStructure || S.AttackIntervalS <= 0.0)
+	{
+		return;
+	}
+	const int32 Blows = FMath::Max(1, FMath::FloorToInt(ElapsedS / S.AttackIntervalS));
+	if (World.AttackStructure(M.Position, Toward, S.AttackRangeM * CmPerM + 80.0, Data->Echoes.StageDef(M.Stage).Damage * Blows))
+	{
+		Stats.SimStructureHits += Blows;
+	}
+	M.NextAttack = Now + S.AttackIntervalS;
 }
 
 void FSVLifeSim::ScheduleTurn(FSVLifeRecord& R, double Now) const

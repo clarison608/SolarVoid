@@ -838,6 +838,12 @@ namespace
 			Out.MarkerRangeM = R.Number(Req, TEXT("marker_range_m"), TEXT("requests"));
 			if (Out.RequestRatePerS <= 0.0 || Out.RequestBurst < 1.0) { R.Error(TEXT("requests"), TEXT("rate_per_s must be above 0 and burst at least 1")); }
 		}
+		if (const FJsonObj Remote = R.Object(Root, TEXT("remote_bodies"), FString()))
+		{
+			Out.ProxyCheckS = R.Number(Remote, TEXT("check_s"), TEXT("remote_bodies"));
+			Out.ProxyDriftCm = R.Number(Remote, TEXT("drift_cm"), TEXT("remote_bodies"));
+			if (Out.ProxyCheckS <= 0.0 || Out.ProxyDriftCm <= 0.0) { R.Error(TEXT("remote_bodies"), TEXT("check_s and drift_cm must be above 0")); }
+		}
 	}
 
 	void ParseWeapons(const FJsonObj& Root, FSVWeaponData& Out, TArray<FString>& Errors)

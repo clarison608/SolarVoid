@@ -111,6 +111,8 @@ public:
 	// ---- Plots (GAME_SPEC 9.3) ----
 
 	bool IsAnchor(const FZoneCoord& Zone) const;
+	/** M5 (owner ruling: Echoes in an Anchor are drawn to base Cores): the standing Core nearest At, if At is in an Anchor zone. */
+	bool NearestAnchorCore(const FVector& AtCm, FVector& OutCm) const;
 	/** Plot index at a world point in an Anchor, or INDEX_NONE. */
 	int32 PlotAt(const FVector& WorldCm, FZoneCoord* OutZone = nullptr) const;
 	const FSVPlotState* FindPlot(const FZoneCoord& Zone, int32 Index) const;

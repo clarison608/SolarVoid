@@ -71,8 +71,10 @@ bool USVNetCheckSubsystem::SwingAt(APlayerController* PC, ASVCharacter* Body, AS
 		for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
 		{
 			const APlayerState* OtherPS = It->GetPlayerState();
-			All += FString::Printf(TEXT(" [%s ps=%s name=%s at %s role=%d dead=%d]"), *It->GetName(), OtherPS ? *OtherPS->GetName() : TEXT("none"),
-				*It->GetCharacterName(), *It->GetActorLocation().ToCompactString(), int32(It->GetLocalRole()), It->IsDead() ? 1 : 0);
+			const UObject* OtherBase = It->GetMovementBaseObject();
+			All += FString::Printf(TEXT(" [%s ps=%s name=%s at %s role=%d dead=%d on %s rep %s]"), *It->GetName(), OtherPS ? *OtherPS->GetName() : TEXT("none"),
+				*It->GetCharacterName(), *It->GetActorLocation().ToCompactString(), int32(It->GetLocalRole()), It->IsDead() ? 1 : 0,
+				OtherBase ? *OtherBase->GetFullName() : TEXT("nothing"), *It->GetReplicatedMovement().Location.ToCompactString());
 		}
 		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: swinging at %s (%s) from %.0f cm (height difference %.0f cm); me %s at %s; characters:%s"), *Other->GetCharacterName(),
 			*Other->GetName(), To.Size2D(), To.Z, *Body->GetName(), *Body->GetActorLocation().ToCompactString(), *All);

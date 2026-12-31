@@ -4,9 +4,10 @@
 //       around B (the Core on the east side, where the Echoes arrive); B is then killed there, so B's body is food that can only
 //       be reached through the ring.
 //   A (netc0, the owner): claims the plot, fills the chests, banks Catalyst at the ring's Bank through ordinary requests, turns
-//       people in the next zone into Echoes, fires a rifle by the ring (real noise), and leaves. Hungry Echoes come for the noise
-//       and the body, cannot reach it, and break what is in the way (the stuck rule). Owner ruling: once the Core breaks the
-//       whole base falls apart (core_fall_apart_hours) and the plot is lost. A waits until nothing of the base is left.
+//       people in the next zone into Echoes, fires a rifle by the ring (real noise), and leaves for zone (0, 4), so no player is near and the
+//       Echoes there have no actors (travel logic only). Owner rulings: once inside the Anchor, with no player or living person
+//       near, Echoes go for the base Core and break what is in the way; once the Core breaks the whole base falls apart
+//       (core_fall_apart_hours) and the plot is lost. A waits (from afar) until nothing of the base is left.
 // The script checks the server log: the Core broken by Echoes, the base fallen apart and the plot lost, every chest's contents
 // on the ground, and A's banked Catalyst unchanged.
 
@@ -356,8 +357,9 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 			}
 			break;
 		}
-		Admin(PC, TEXT("sv.Admin.Teleport me 2 2"));
-		Next(7, FString::Printf(TEXT("turned %d, fired %d shot(s) by the ring, left"), WipeTurned, WipeShots));
+		// Leave for a far zone: with B gone too, no player is near, so the Echoes there have no actors (travel logic only).
+		Admin(PC, TEXT("sv.Admin.Teleport me 0 4"));
+		Next(7, FString::Printf(TEXT("turned %d, fired %d shot(s) by the ring, left for zone (0, 4)"), WipeTurned, WipeShots));
 		break;
 
 	case 7: // Wait for the Echoes to break the Core; then the whole base falls apart. Every 40 s, call them again (a noise).
@@ -388,15 +390,6 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 			}
 			break;
 		}
-		// Echoes only break what is in their way (a breach), so they reach the Core only if it is on their route. Once they have
-		// broken in and had 90 s, break the Core as Echoes would (sv.Admin.BreakPiece): what is under test from here is what the
-		// owner ruled happens next (the base falls apart, the plot is lost, banked items stay).
-		if (WipeBrokenAt >= 0.0 && ActiveSeconds - WipeBrokenAt > 90.0 && !bWipeCoreForced)
-		{
-			bWipeCoreForced = true;
-			Admin(PC, TEXT("sv.Admin.BreakPiece me core any")); // B has gone (its part ends at its death); A is in the same zone
-			LoopNotes.Add(TEXT("Echoes broke in but left the Core standing; broke it with sv.Admin.BreakPiece"));
-		}
 		if (StepSeconds - WipeLastLure > 40.0)
 		{
 			WipeLastLure = StepSeconds;
@@ -405,7 +398,7 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 		}
 		if (StepSeconds > 600.0)
 		{
-			Fail(FString::Printf(TEXT("Echoes did not break in within 10 minutes (%d of %d chests broken)"), WipeChests - Chests, WipeChests));
+			Fail(FString::Printf(TEXT("Echoes did not break the Core within 10 minutes (%d of %d chests broken)"), WipeChests - Chests, WipeChests));
 		}
 		break;
 
