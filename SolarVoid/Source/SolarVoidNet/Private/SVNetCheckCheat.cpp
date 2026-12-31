@@ -89,8 +89,17 @@ void USVNetCheckSubsystem::TickCheat(APlayerController* PC, ASVCharacter* Body, 
 		return;
 	case Away:
 	{
-		// Far enough from the Bank that using it is out of reach.
-		const FVector From = Body->GetActorLocation() - Bank->GetActorLocation();
+		// Far enough from every Bank that using one is out of reach (banks left by other clients in earlier runs count
+		// too: any Bank in reach serves the player's own banked items).
+		FVector From = Body->GetActorLocation() - Bank->GetActorLocation();
+		for (TActorIterator<ASVBank> It(World); It; ++It)
+		{
+			const FVector D = Body->GetActorLocation() - It->GetActorLocation();
+			if (D.Size2D() < From.Size2D())
+			{
+				From = D;
+			}
+		}
 		if (From.Size2D() < 2000.0 && StepSeconds < 20.0)
 		{
 			Body->AddMovementInput(From.GetSafeNormal2D(), 1.0f);
@@ -98,7 +107,7 @@ void USVNetCheckSubsystem::TickCheat(APlayerController* PC, ASVCharacter* Body, 
 		}
 		CheatBefore = Snapshot(*Body);
 		CheatIndex = 0;
-		LoopStep(Cheats, FString::Printf(TEXT("%.0f m from the Bank; before: %s"), From.Size2D() / 100.0, *CheatBefore));
+		LoopStep(Cheats, FString::Printf(TEXT("%.0f m from the nearest Bank; before: %s"), From.Size2D() / 100.0, *CheatBefore));
 		return;
 	}
 	case Cheats:

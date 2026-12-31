@@ -251,6 +251,11 @@ double ASVLifeCharacter::SVWeakPointZ() const
 	return GetActorLocation().Z + Half - 2.0 * Half * FSVGameData::Get().Echoes.WeakPointTopFraction;
 }
 
+bool ASVLifeCharacter::SVIsEcho() const
+{
+	return Look.Kind == uint8(ESVLifeKind::Echo);
+}
+
 bool ASVLifeCharacter::SVIsAlive() const
 {
 	const USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;

@@ -7,6 +7,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -30,6 +31,25 @@ namespace
 	const FName Hush(TEXT("hush"));
 	const FName Mend(TEXT("mend"));
 	const FName Timesense(TEXT("timesense"));
+	// M6.3 abilities (GAME_SPEC 7.3).
+	const FName Blink(TEXT("blink"));
+	const FName Brace(TEXT("brace"));
+	const FName Pulse(TEXT("pulse"));
+	const FName Shove(TEXT("shove"));
+	const FName Overclock(TEXT("overclock"));
+	const FName Farsight(TEXT("farsight"));
+	// Skills (GAME_SPEC 7.4) and their actions and effects (progression.json skills).
+	const FName SkillFirearms(TEXT("firearms"));
+	const FName SkillMelee(TEXT("melee"));
+	const FName SkillStealth(TEXT("stealth"));
+	const FName SkillBuilding(TEXT("building"));
+	const FName SkillMedicine(TEXT("medicine"));
+	const FName SkillScavenging(TEXT("scavenging"));
+
+	uint32 KeyOf(const UObject* Thing)
+	{
+		return Thing ? FCrc::StrCrc32(*Thing->GetPathName()) : 0u;
+	}
 
 	float Round1(double V)
 	{
@@ -89,6 +109,8 @@ void ASVCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetProgress, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetAbilities, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetChoices, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetSkills, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, FarsightUntil, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, ReloadUntil, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetAlignment, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetPvpFlags, COND_OwnerOnly);
@@ -278,8 +300,119 @@ void ASVCharacter::UpdateMovementSpeed()
 	const double Stamina = HasAuthority() ? Vitals.Stamina : NetVitals.Stamina;
 	const bool bCanSprint = bSprinting && Stamina > 0.0;
 	const double Speed = (bCanSprint ? Data.Player.SprintSpeedMps : Data.Player.WalkSpeedMps) * Mult;
-	GetCharacterMovement()->MaxWalkSpeed = float(Speed * CmPerM);
-	GetCharacterMovement()->MaxWalkSpeedCrouched = float(Data.Player.CrouchSpeedMps * Mult * CmPerM);
+	// Farsight (GAME_SPEC 7.3): the body cannot move while the view is away. Server and owner agree, so no corrections.
+	const double Hold = IsFarsightActive() ? 0.0 : 1.0;
+	GetCharacterMovement()->MaxWalkSpeed = float(Speed * CmPerM * Hold);
+	GetCharacterMovement()->MaxWalkSpeedCrouched = float(Data.Player.CrouchSpeedMps * Mult * CmPerM * Hold);
+}
+
+bool ASVCharacter::IsFarsightActive() const
+{
+	return ServerNow() < FarsightUntil;
+}
+
+double ASVCharacter::GetDamageTakenMultiplier() const
+{
+	return ServerNow() < BraceUntil ? 1.0 - BraceReduction : 1.0;
+}
+
+double ASVCharacter::SpeedBonus() const
+{
+	return ServerNow() < OverclockUntil ? 1.0 + OverclockBonus : 1.0;
+}
+
+double ASVCharacter::ServerSkillGain(FName Skill, FName Action, uint32 Key, double Scale)
+{
+	if (!bLoaded || bDead)
+	{
+		return 0.0;
+	}
+	const double Gained = Skills.Gain(FSVGameData::Get(), Skill, Action, Key, ServerNow(), Scale);
+	if (Gained > 0.0)
+	{
+		UE_LOG(LogSolarVoidPlayer, Verbose, TEXT("SVSkill: %s %s +%.3f (%s) = %.2f"), *PlayerKey, *Skill.ToString(), Gained, *Action.ToString(), Skills.Get(FSVGameData::Get(), Skill));
+	}
+	return Gained;
+}
+
+double ASVCharacter::SkillReduction(FName Skill, FName Effect) const
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	return SolarVoid::SkillRules::Reduction(Data, Skills, Skill, Effect, Attributes.Level(Data));
+}
+
+double ASVCharacter::SkillBonus(FName Skill, FName Effect) const
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	return SolarVoid::SkillRules::Bonus(Data, Skills, Skill, Effect, Attributes.Level(Data));
+}
+
+bool ASVCharacter::ServerSetSkill(FName Skill, double Value)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	if (!bLoaded || Data.Progression.Skills.Index(Skill) == INDEX_NONE)
+	{
+		return false;
+	}
+	Skills.Set(Data, Skill, Value);
+	PublishToOwner();
+	return true;
+}
+
+bool ASVCharacter::ServerSetWear(FName Item, int32 Wear)
+{
+	const int32 Index = Inventory.Find(Item);
+	if (!bLoaded || Index == INDEX_NONE)
+	{
+		return false;
+	}
+	Inventory.Stacks[Index].Wear = FMath::Max(0, Wear);
+	PublishInventory();
+	return true;
+}
+
+bool ASVCharacter::ServerGrantAbility(FName Id, int32 Rank)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	if (!bLoaded || !Data.Abilities.Find(Id))
+	{
+		return false;
+	}
+	Rank = FMath::Clamp(Rank, 1, Data.Progression.MaxAbilityRank());
+	for (FSVAbilitySlot& Slot : Abilities)
+	{
+		if (Slot.Id == Id)
+		{
+			Slot.Rank = Rank;
+			PublishToOwner();
+			return true;
+		}
+	}
+	Abilities.Add({ Id, Rank });
+	AbilityReadyAt.Add(0.0);
+	AbilityActiveUntil.Add(0.0);
+	Choices.Remove(Id);
+	PublishToOwner();
+	return true;
+}
+
+void ASVCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+	Super::CalcCamera(DeltaTime, OutResult);
+	if (IsLocallyControlled() && IsFarsightActive() && bFarsightWasActive)
+	{
+		OutResult.Location = FarsightView;
+	}
+}
+
+void ASVCharacter::AddMovementInput(FVector WorldDirection, float ScaleValue, bool bForce)
+{
+	if (IsLocallyControlled() && IsFarsightActive())
+	{
+		FarsightInput += WorldDirection * ScaleValue;
+		return;
+	}
+	Super::AddMovementInput(WorldDirection, ScaleValue, bForce);
 }
 
 void ASVCharacter::Tick(float DeltaSeconds)
@@ -304,6 +437,35 @@ void ASVCharacter::Tick(float DeltaSeconds)
 
 	if (IsLocallyControlled())
 	{
+		// Farsight (GAME_SPEC 7.3): movement input moves the view, up to the ability's distance from the body, never through walls.
+		const bool bFarsight = IsFarsightActive();
+		if (bFarsight)
+		{
+			const FSVGameData& FData = FSVGameData::Get();
+			const FSVAbilityDef* Def = FData.Abilities.Find(Farsight);
+			const FVector Eye = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : EyeLocation();
+			if (!bFarsightWasActive)
+			{
+				FarsightView = Eye;
+			}
+			const FVector Step = FarsightInput.GetClampedToMaxSize(1.0) * (Def ? Def->SpeedMps : 8.0) * CmPerM * DeltaSeconds;
+			FVector Next = FarsightView + Step;
+			const double Reach = (Def ? Def->Amount : 30.0) * CmPerM;
+			if (FVector::Dist(Next, Eye) > Reach)
+			{
+				Next = Eye + (Next - Eye).GetSafeNormal() * Reach;
+			}
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(SVFarsight), false, this);
+			if (GetWorld()->SweepSingleByChannel(Hit, FarsightView, Next, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(15.0f), Params))
+			{
+				Next = Hit.Location;
+			}
+			FarsightView = Next;
+		}
+		FarsightInput = FVector::ZeroVector;
+		bFarsightWasActive = bFarsight;
+
 		// Hand tremor below 50 Stability (GAME_SPEC 6.2): the view drifts a little; aim spread grows on the server.
 		const FSVGameData& Data = FSVGameData::Get();
 		if (NetVitals.MaxHealth > 0.0f && NetVitals.Stability < Data.Player.Survival.TremorBelow && !bDead)
@@ -365,6 +527,8 @@ void ASVCharacter::ServerLoad(const FSVCharacterRecord& Record, const FString& I
 	AbilityReadyAt.Init(0.0, Abilities.Num());
 	AbilityActiveUntil.Init(0.0, Abilities.Num());
 	Choices = Record.AbilityChoices;
+	Skills = Record.Skills;
+	Skills.Ensure(Data);
 	KillsByStage = Record.KillsByStage;
 	KillsByStage.SetNumZeroed(Data.Echoes.Stages.Num());
 	AppliedTransfers = Record.AppliedTransfers;
@@ -394,6 +558,8 @@ void ASVCharacter::ServerSave(FSVCharacterRecord& Record) const
 	Record.Equipped = Equipped;
 	Record.Abilities = Abilities;
 	Record.AbilityChoices = Choices;
+	Record.Skills = Skills;
+	Record.Skills.Recent.Reset();
 	Record.KillsByStage = KillsByStage;
 	Record.AppliedTransfers = AppliedTransfers;
 	Record.SecondsSurvived = SecondsSurvived;
@@ -432,6 +598,11 @@ void ASVCharacter::ServerTick(float DeltaSeconds)
 		ServerKill(Vitals.Stability <= 0.0 ? TEXT("Stability ran out (at 0 Stability you lose 1 Health a second)") : LastDamageCause);
 		return;
 	}
+	// Pulse keeps the revealed Echoes current once a second while it lasts.
+	if (Now < PulseUntil && Now >= NextPulseAt)
+	{
+		SendPulse();
+	}
 	if (Now >= NextPublish)
 	{
 		NextPublish = Now + 0.1;
@@ -468,6 +639,11 @@ void ASVCharacter::PublishToOwner()
 		NetAbilities[I].ActiveUntil = float(AbilityActiveUntil[I]);
 	}
 	NetChoices = Choices;
+	NetSkills.SetNum(Skills.Values.Num());
+	for (int32 I = 0; I < Skills.Values.Num(); ++I)
+	{
+		NetSkills[I] = float(FMath::RoundToDouble(Skills.Values[I] * 100.0) / 100.0);
+	}
 }
 
 void ASVCharacter::PublishInventory()
@@ -562,7 +738,8 @@ void ASVCharacter::SVApplyHit(const FSVHit& Hit)
 	{
 		return;
 	}
-	Vitals.Health -= Hit.Damage;
+	// Brace (GAME_SPEC 7.3): never above max_damage_reduction.
+	Vitals.Health -= Hit.Damage * GetDamageTakenMultiplier();
 	LastDamageCause = Hit.Cause;
 	if (Vitals.Health <= 0.0)
 	{
@@ -580,7 +757,7 @@ double ASVCharacter::SVNoiseMultiplier() const
 	{
 		return 0.0;
 	}
-	return bLoaded ? SolarVoid::PlayerRules::NoiseMultiplier(FSVGameData::Get(), Attributes) : 1.0;
+	return bLoaded ? SolarVoid::PlayerRules::NoiseMultiplier(FSVGameData::Get(), Attributes) * SkillReduction(SkillStealth, TEXT("stealth_noise")) : 1.0;
 }
 
 void ASVCharacter::Refuse(const FString& Why)
@@ -629,7 +806,8 @@ void ASVCharacter::CheckAbilitySlots()
 const FSVWeaponDef* ASVCharacter::EquippedWeapon(FSVItemStack** OutStack)
 {
 	const FSVGameData& Data = FSVGameData::Get();
-	const int32 Index = Inventory.Find(Equipped);
+	// M6.3: of several of the same weapon, the first that is not broken is the one in hand.
+	const int32 Index = Inventory.FindUsable(Data, Equipped);
 	if (Index == INDEX_NONE)
 	{
 		return nullptr;
@@ -678,8 +856,18 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 		return;
 	}
 	const double Now = ServerNow();
-	// Rate: never faster than the weapon allows (with a little tolerance for network jitter).
-	const double MinGap = (1.0 / Weapon->RatePerS) * (1.0 - Data.Weapons.RateTolerance);
+	if (IsFarsightActive())
+	{
+		return;
+	}
+	// M6.3: a broken weapon cannot be used until it is repaired.
+	if (Data.IsBroken(*Stack))
+	{
+		ClientNotice(FString::Printf(TEXT("Your %s is broken"), *Data.Items.Find(Stack->Item)->Name.ToLower()));
+		return;
+	}
+	// Rate: never faster than the weapon allows (with a little tolerance for network jitter). Overclock raises it.
+	const double MinGap = (1.0 / (Weapon->RatePerS * SpeedBonus())) * (1.0 - Data.Weapons.RateTolerance);
 	if (!AttackClock.TryAttack(Now, MinGap, Data.Weapons.RateJitterS))
 	{
 		Refuse(TEXT("attacked faster than the weapon allows"));
@@ -694,13 +882,41 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 	}
 	if (Weapon->Kind == ESVWeaponKind::Melee)
 	{
-		if (!SolarVoid::PlayerRules::SpendStamina(Data, Vitals, Weapon->Stamina))
+		if (!SolarVoid::PlayerRules::SpendStamina(Data, Vitals, Weapon->Stamina * SkillReduction(SkillMelee, TEXT("melee_stamina"))))
 		{
 			ClientNotice(TEXT("Too tired to swing"));
 			return;
 		}
 		LastAttackAt = Now;
+		Stack->Wear += 1;
+		const FName Item = Stack->Item;
 		MeleeAttack(*Weapon, From, Dir);
+		if (Data.IsBroken(*Stack))
+		{
+			ClientNotice(FString::Printf(TEXT("Your %s broke"), *Data.Items.Find(Item)->Name.ToLower()));
+		}
+		PublishInventory();
+	}
+	else if (Weapon->Kind == ESVWeaponKind::Bow)
+	{
+		// A bow draws one arrow from the inventory per shot (no magazine).
+		if (Inventory.Count(Weapon->Ammo) <= 0)
+		{
+			ClientNotice(TEXT("No arrows"));
+			return;
+		}
+		LastAttackAt = Now;
+		const FName Item = Stack->Item;
+		Stack->Wear += 1;
+		const bool bBroke = Data.IsBroken(*Stack);
+		// Removing the arrow can reorder stacks: the weapon is found again inside FireAttack's caller only through Item.
+		FireAttack(*Weapon, *Stack, From, Dir);
+		Inventory.Remove(Weapon->Ammo, 1);
+		if (bBroke)
+		{
+			ClientNotice(FString::Printf(TEXT("Your %s broke"), *Data.Items.Find(Item)->Name.ToLower()));
+		}
+		PublishInventory();
 	}
 	else
 	{
@@ -714,6 +930,12 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 			return;
 		}
 		LastAttackAt = Now;
+		Stack->Loaded -= 1;
+		Stack->Wear += 1;
+		if (Data.IsBroken(*Stack))
+		{
+			ClientNotice(FString::Printf(TEXT("Your %s broke"), *Data.Items.Find(Stack->Item)->Name.ToLower()));
+		}
 		FireAttack(*Weapon, *Stack, From, Dir);
 	}
 	PublishToOwner();
@@ -778,7 +1000,7 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	const FVector ToTarget = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
 	const bool bBehind = FVector::DotProduct(Target->GetActorForwardVector().GetSafeNormal2D(), ToTarget) >= FMath::Cos(FMath::DegreesToRadians(Data.Weapons.BehindAngleDeg * 0.5));
 	const bool bUnaware = !Hittable->SVIsHunting(GetController());
-	double Damage = Weapon.Damage * SolarVoid::PlayerRules::MeleeDamageMultiplier(Data, Attributes);
+	double Damage = Weapon.Damage * SolarVoid::PlayerRules::MeleeDamageMultiplier(Data, Attributes) * SkillBonus(SkillMelee, TEXT("melee_damage"));
 	ESVHitMethod Method = ESVHitMethod::Melee;
 	if (Weapon.BehindMultiplier > 1.0 && bBehind && bUnaware && !bRunning)
 	{
@@ -794,34 +1016,64 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 
 void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, const FVector& Origin, const FVector& Direction)
 {
+	// The caller has taken the round (magazine or arrow) and the wear. Pellets (shotgun) are traced one by one; those that
+	// land on the same thing count as one hit of their summed damage (GAME_SPEC 8: 9 x 12).
 	const FSVGameData& Data = FSVGameData::Get();
-	Stack.Loaded -= 1;
-	double Spread = Weapon.SpreadDeg * SolarVoid::PlayerRules::AimMultiplier(Data, Attributes);
+	double Spread = Weapon.SpreadDeg * SolarVoid::PlayerRules::AimMultiplier(Data, Attributes) * SkillReduction(SkillFirearms, TEXT("firearms_spread"));
 	if (SolarVoid::PlayerRules::HasTremor(Data, Vitals))
 	{
 		Spread += Data.Player.TremorAimSpreadDeg;
 	}
-	const FVector Shot = Spread > 0.0 ? FMath::VRandCone(Direction, float(FMath::DegreesToRadians(Spread * 0.5))) : Direction;
 	FCollisionObjectQueryParams Objects;
 	Objects.AddObjectTypesToQuery(ECC_Pawn);
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVShot), false, this);
-	FHitResult Hit;
-	const bool bHit = GetWorld()->LineTraceSingleByObjectType(Hit, Origin, Origin + Shot * Weapon.RangeM * CmPerM, Objects, Params);
+	struct FStruck
+	{
+		TWeakObjectPtr<AActor> Actor;
+		FHitResult Hit;
+		double Damage = 0.0;
+	};
+	TArray<FStruck> Struck;
+	for (int32 P = 0; P < FMath::Max(1, Weapon.Pellets); ++P)
+	{
+		const FVector Shot = Spread > 0.0 ? FMath::VRandCone(Direction, float(FMath::DegreesToRadians(Spread * 0.5))) : Direction;
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, Origin, Origin + Shot * Weapon.RangeM * CmPerM, Objects, Params))
+		{
+			continue;
+		}
+		AActor* Actor = Hit.GetActor();
+		const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
+		if (!Hittable || !Hittable->SVIsAlive() || !Hittable->SVIsHittablePart(Hit.GetComponent(), Hit.Item))
+		{
+			continue;
+		}
+		// Structures: each piece is its own target; everything else: one hit per body, weak point if any pellet found it.
+		FStruck* Same = Struck.FindByPredicate([&](const FStruck& S) { return S.Actor.Get() == Actor && S.Hit.GetComponent() == Hit.GetComponent() && S.Hit.Item == Hit.Item; });
+		if (!Same)
+		{
+			Same = &Struck.AddDefaulted_GetRef();
+			Same->Actor = Actor;
+			Same->Hit = Hit;
+		}
+		else if (Hit.ImpactPoint.Z > Same->Hit.ImpactPoint.Z)
+		{
+			Same->Hit = Hit;
+		}
+		Same->Damage += Weapon.Damage;
+	}
 	MakeNoise(Weapon.NoiseM);
 	PublishInventory();
-	if (!bHit)
-	{
-		return;
-	}
-	AActor* Actor = Hit.GetActor();
-	const ISVHittable* Hittable = Cast<ISVHittable>(Actor);
-	if (!Hittable || !Hittable->SVIsAlive() || !Hittable->SVIsHittablePart(Hit.GetComponent(), Hit.Item))
-	{
-		return;
-	}
 	const bool bMoving = GetVelocity().Size2D() > Data.Weapons.MovingShotSpeedMps * CmPerM;
-	LandHit(Actor, Hit.ImpactPoint, Weapon.Damage, bMoving ? ESVHitMethod::FirearmMoving : ESVHitMethod::FirearmStanding, 0.0, &Hit);
+	const ESVHitMethod Method = Weapon.Kind == ESVWeaponKind::Bow ? ESVHitMethod::Bow : bMoving ? ESVHitMethod::FirearmMoving : ESVHitMethod::FirearmStanding;
+	for (const FStruck& S : Struck)
+	{
+		if (AActor* Actor = S.Actor.Get())
+		{
+			LandHit(Actor, S.Hit.ImpactPoint, S.Damage, Method, 0.0, &S.Hit);
+		}
+	}
 }
 
 void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS, const FHitResult* Struck)
@@ -854,9 +1106,18 @@ void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, 
 		Hit.Component = Struck->GetComponent();
 		Hit.Item = Struck->Item;
 	}
-	const bool bFirearm = Method == ESVHitMethod::FirearmMoving || Method == ESVHitMethod::FirearmStanding;
+	const bool bFirearm = Method == ESVHitMethod::FirearmMoving || Method == ESVHitMethod::FirearmStanding || Method == ESVHitMethod::Bow;
 	Hit.StructureSource = bFirearm ? FName(TEXT("firearm")) : FName(TEXT("melee"));
+	const bool bEcho = Hittable->SVIsEcho();
 	Hittable->SVApplyHit(Hit);
+	// Skills grow through use on Echoes only (players and people cannot be farmed), GAME_SPEC 7.4. Bows train Firearms.
+	if (bEcho)
+	{
+		const uint32 Key = KeyOf(Target);
+		if (bFirearm) { ServerSkillGain(SkillFirearms, TEXT("firearms_hit"), Key); }
+		else if (Method == ESVHitMethod::StealthKill) { ServerSkillGain(SkillStealth, TEXT("stealth_hit"), Key); ServerSkillGain(SkillMelee, TEXT("melee_hit"), Key); }
+		else if (Method == ESVHitMethod::Melee || Method == ESVHitMethod::MeleeRunning) { ServerSkillGain(SkillMelee, TEXT("melee_hit"), Key); }
+	}
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVHit: %s %s %.1f%s on %s"), *PlayerKey, *HitMethodName(Method).ToString(), Damage, Hit.bWeakPoint ? TEXT(" weak point") : TEXT(""), *Target->GetName());
 	ClientHitConfirm(Hit.bWeakPoint, !Hittable->SVIsAlive());
 }
@@ -893,8 +1154,10 @@ void ASVCharacter::ServerReload_Implementation()
 		ClientNotice(TEXT("No ammunition"));
 		return;
 	}
-	ReloadUntil = float(Now + Weapon->ReloadS);
-	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ASVCharacter::FinishReload, float(Weapon->ReloadS), false);
+	// Firearms skill shortens reloads; Overclock speeds them up (GAME_SPEC 7.3, 7.4).
+	const double ReloadS = Weapon->ReloadS * SkillReduction(SkillFirearms, TEXT("firearms_reload")) / SpeedBonus();
+	ReloadUntil = float(Now + ReloadS);
+	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ASVCharacter::FinishReload, float(ReloadS), false);
 }
 
 void ASVCharacter::FinishReload()
@@ -910,7 +1173,7 @@ void ASVCharacter::FinishReload()
 	const int32 Want = Weapon->Magazine - Stack->Loaded;
 	// Removing the rounds can reorder stacks; find the weapon again afterwards.
 	const int32 Took = Inventory.Remove(Weapon->Ammo, Want);
-	const int32 Index = Inventory.Find(WeaponItem);
+	const int32 Index = Inventory.FindUsable(FSVGameData::Get(), WeaponItem);
 	if (Index != INDEX_NONE)
 	{
 		Inventory.Stacks[Index].Loaded += Took;
@@ -1096,6 +1359,24 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 	}
 	if (ASVLootContainer* Container = Cast<ASVLootContainer>(Target))
 	{
+		// M6.3 Scavenging (GAME_SPEC 7.4): the first search of a loot box by each player trains it; the box's first search may
+		// turn up one more roll from its table (chance grows with the skill).
+		if (Container->GetObjectKind() == TEXT("loot_box") && !Container->SearchedBy.Contains(PlayerKey))
+		{
+			Container->SearchedBy.Add(PlayerKey);
+			if (!Container->ExtraRollTable.IsNone())
+			{
+				const double Chance = Data.Progression.Skills.Effect(TEXT("scavenging_extra_roll")) *
+					SolarVoid::SkillRules::Fraction(Data, Skills, SkillScavenging, Attributes.Level(Data));
+				FSVRandom Rng(Container->ExtraRollSeed);
+				if (Rng.NextUnit() < Chance && Services && Services->ExtraLootRoll && Services->ExtraLootRoll(*Container))
+				{
+					UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVScavenge: %s found more in a loot box (chance %.2f)"), *PlayerKey, Chance);
+				}
+				Container->ExtraRollTable = NAME_None;
+			}
+			ServerSkillGain(SkillScavenging, TEXT("scavenging_container"), KeyOf(Container));
+		}
 		// M6 (GAME_SPEC 6.3): a spare life is used the moment it is taken; it never goes into the inventory.
 		TArray<FSVItemStack>& Stacks = Container->GetContents().Stacks;
 		for (int32 I = Stacks.Num() - 1; I >= 0; --I)
@@ -1509,19 +1790,63 @@ void ASVCharacter::ServerUseAbility_Implementation(int32 Slot)
 		ClientNotice(TEXT("Not enough Stability"));
 		return;
 	}
-	// Abilities cost Stability, which ties power back to survival (GAME_SPEC 7.3).
-	Vitals.Stability -= Def->Stability;
 	const double Power = SolarVoid::PlayerRules::AbilityPower(Data, Attributes, Abilities[Slot].Rank);
 	const double Duration = Def->DurationS * (Def->Scales == ESVAbilityScales::Duration ? Power : 1.0);
 	const double Amount = Def->Amount * (Def->Scales == ESVAbilityScales::Strength ? Power : 1.0);
+	// Blink must find room first: a blink that cannot go anywhere costs nothing.
+	if (Def->Id == Blink && !AbilityBlink(Amount))
+	{
+		ClientNotice(TEXT("No room to blink there"));
+		return;
+	}
+	if (Def->Id == Farsight && GetCharacterMovement()->IsFalling())
+	{
+		ClientNotice(TEXT("Not while falling"));
+		return;
+	}
+	// Abilities cost Stability, which ties power back to survival (GAME_SPEC 7.3).
+	Vitals.Stability -= Def->Stability;
 	if (Def->Id == Hush)
 	{
 		HushUntil = Now + Duration;
 	}
 	else if (Def->Id == Mend)
 	{
+		// Medicine heals more and is trained by what Mend can heal (GAME_SPEC 7.4).
+		const double Heal = Amount * SkillBonus(SkillMedicine, TEXT("medicine_heal"));
 		MendUntil = Now + Duration;
-		MendPerS = Amount / FMath::Max(Duration, 0.1);
+		MendPerS = Heal / FMath::Max(Duration, 0.1);
+		const double Missing = SolarVoid::PlayerRules::MaxHealth(Data, Attributes, Vitals.Stability) - Vitals.Health;
+		ServerSkillGain(SkillMedicine, TEXT("medicine_per_health"), 0x3e9du, FMath::Clamp(Missing, 0.0, Heal));
+	}
+	else if (Def->Id == Brace)
+	{
+		BraceUntil = Now + Duration;
+		BraceReduction = FMath::Min(Amount, Data.Progression.MaxDamageReduction);
+	}
+	else if (Def->Id == Pulse)
+	{
+		PulseUntil = Now + Duration;
+		PulseRadiusCm = Amount * CmPerM;
+		NextPulseAt = Now;
+		SendPulse();
+	}
+	else if (Def->Id == Shove)
+	{
+		const int32 Pushed = AbilityShove(*Def, Amount, Duration);
+		UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVShove: %s pushed %d"), *PlayerKey, Pushed);
+	}
+	else if (Def->Id == Overclock)
+	{
+		OverclockUntil = Now + Duration;
+		OverclockBonus = Amount;
+	}
+	else if (Def->Id == Farsight)
+	{
+		FarsightUntil = float(Now + Duration);
+		ReloadUntil = 0.0f;
+		GetWorldTimerManager().ClearTimer(ReloadTimer);
+		UpdateMovementSpeed();
 	}
 	else if (Def->Id == Timesense)
 	{
@@ -1540,6 +1865,119 @@ void ASVCharacter::ServerUseAbility_Implementation(int32 Slot)
 	AbilityReadyAt[Slot] = Now + Def->CooldownS;
 	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVAbility: %s used %s rank %d (power %.2f)"), *PlayerKey, *Def->Id.ToString(), Abilities[Slot].Rank, Power);
 	PublishToOwner();
+}
+
+bool ASVCharacter::AbilityBlink(double DistanceM)
+{
+	// GAME_SPEC 7.3: up to DistanceM in line of sight. The capsule is swept along the aim (never through anything);
+	// it lands where the sweep stops, then TeleportTo finds it a free spot (or refuses).
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return false;
+	}
+	FVector Dir = PC->GetControlRotation().Vector();
+	// Aiming into the ground still blinks forward.
+	if (Dir.Z < -0.2)
+	{
+		Dir.Z = -0.2;
+		Dir.Normalize();
+	}
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBlink), false, this);
+	// From step height, so small bumps in the ground do not stop it; the body drops to the ground where it lands.
+	const FVector Start = GetActorLocation() + FVector(0.0, 0.0, GetCharacterMovement()->MaxStepHeight + 5.0);
+	FHitResult Hit;
+	const FVector Wanted = Start + Dir * DistanceM * CmPerM;
+	const bool bBlocked = GetWorld()->SweepSingleByChannel(Hit, Start, Wanted, FQuat::Identity, ECC_Pawn, Shape, Params);
+	const FVector Dest = bBlocked ? Hit.Location : Wanted;
+	if (FVector::Dist(Start, Dest) < 100.0)
+	{
+		return false;
+	}
+	const FVector From = GetActorLocation();
+	if (!TeleportTo(Dest, GetActorRotation(), false, false))
+	{
+		return false;
+	}
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVBlink: %s moved %.1f m (aim pitch %.0f, %s)"), *PlayerKey, FVector::Dist(From, GetActorLocation()) / CmPerM, PC->GetControlRotation().Pitch, bBlocked && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("clear"));
+	LastServerLocation = GetActorLocation();
+	return true;
+}
+
+int32 ASVCharacter::AbilityShove(const FSVAbilityDef& Def, double PushMps, double StaggerS)
+{
+	// GAME_SPEC 7.3: knock back targets in a cone in front. Echoes and people are staggered (and notice who did it);
+	// players only where a hit on them would count (GAME_SPEC 10.1).
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	const FVector Forward = (PC ? PC->GetControlRotation().Vector() : GetActorForwardVector()).GetSafeNormal2D();
+	const double CosHalf = FMath::Cos(FMath::DegreesToRadians(Def.ConeDeg * 0.5));
+	TArray<FOverlapResult> Overlaps;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVShove), false, this);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	GetWorld()->OverlapMultiByObjectType(Overlaps, GetActorLocation(), FQuat::Identity, Objects, FCollisionShape::MakeSphere(float(Def.RangeM * CmPerM)), Params);
+	TSet<AActor*> Done;
+	int32 Pushed = 0;
+	for (const FOverlapResult& O : Overlaps)
+	{
+		ACharacter* Target = Cast<ACharacter>(O.GetActor());
+		ISVHittable* Hittable = Cast<ISVHittable>(Target);
+		if (!Target || !Hittable || Done.Contains(Target) || !Hittable->SVIsAlive())
+		{
+			continue;
+		}
+		Done.Add(Target);
+		const FVector To = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+		UE_LOG(LogSolarVoidPlayer, VeryVerbose, TEXT("SVShove: %s sees %s at %.1f m, %.0f deg off the aim"), *PlayerKey, *Target->GetName(),
+			FVector::Dist2D(Target->GetActorLocation(), GetActorLocation()) / CmPerM, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, Forward), -1.0, 1.0))));
+		if (FVector::DotProduct(To, Forward) < CosHalf)
+		{
+			continue;
+		}
+		if (ASVCharacter* Victim = Cast<ASVCharacter>(Target))
+		{
+			if (!Victim->IsLoaded() || !Services || !Services->ResolvePlayerHit || !Services->ResolvePlayerHit(*this, *Victim, true))
+			{
+				continue;
+			}
+		}
+		else
+		{
+			// A token hit carries the stagger and tells the Echo who pushed it.
+			LandHit(Target, Target->GetActorLocation(), 1.0, ESVHitMethod::Ability, StaggerS);
+		}
+		Target->LaunchCharacter(To * PushMps * CmPerM + FVector(0.0, 0.0, 250.0), true, true);
+		Pushed += 1;
+	}
+	return Pushed;
+}
+
+void ASVCharacter::SendPulse()
+{
+	TArray<FVector> Found;
+	if (Services && Services->EchoesNear)
+	{
+		Services->EchoesNear(GetActorLocation(), PulseRadiusCm, Found);
+	}
+	TArray<FVector_NetQuantize> Marks;
+	for (const FVector& At : Found)
+	{
+		Marks.Add(At);
+		if (Marks.Num() >= 64)
+		{
+			break;
+		}
+	}
+	ClientPulse(Marks, float(PulseUntil));
+	NextPulseAt = ServerNow() + 1.0;
+}
+
+void ASVCharacter::ClientPulse_Implementation(const TArray<FVector_NetQuantize>& Marks, float Until)
+{
+	PulseMarks = Marks;
+	PulseShownUntil = Until;
 }
 
 void ASVCharacter::ClientTimesense_Implementation(float SecondsLeft, float Duration, const FString& Zone)
@@ -1667,7 +2105,10 @@ double ASVCharacter::GetNoiseRadiusM() const
 	const TCHAR* Type = bIsCrouched ? TEXT("crouch") : Speed > Data.Player.WalkSpeedMps * CmPerM * 1.15 ? TEXT("sprint") : TEXT("walk");
 	const double* Radius = Data.Echoes.Sim.NoiseRadiiM.Find(FName(Type));
 	const FSVAttributeSet A = AttributesFrom(NetAttributes);
-	return (Radius ? *Radius : 0.0) * (A.Values.IsEmpty() ? 1.0 : SolarVoid::PlayerRules::NoiseMultiplier(Data, A));
+	FSVSkillSet S;
+	for (const float V : NetSkills) { S.Values.Add(V); }
+	const double Stealth = A.Values.IsEmpty() ? 1.0 : SolarVoid::SkillRules::Reduction(Data, S, SkillStealth, TEXT("stealth_noise"), A.Level(Data));
+	return (Radius ? *Radius : 0.0) * (A.Values.IsEmpty() ? 1.0 : SolarVoid::PlayerRules::NoiseMultiplier(Data, A)) * Stealth;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

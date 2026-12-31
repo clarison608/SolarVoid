@@ -41,6 +41,12 @@ public:
 	/** Server bookkeeping for saved loot boxes: which box of which zone generation this is (INDEX_NONE for others). */
 	int32 SaveIndex = INDEX_NONE;
 	FString SaveZoneKey;
+	/** Server (M6.3 Scavenging): the table a freshly rolled box came from and the seed for one more roll; None once used
+	 *  or for a box restored from a save (so a restart never gives a second extra roll). */
+	FName ExtraRollTable;
+	uint64 ExtraRollSeed = 0;
+	/** Server: players who have searched this box (Scavenging gains once per player and box). */
+	TSet<FString> SearchedBy;
 	/** Server: the body Echoes can eat, if this is a player body. */
 	uint64 BodyFoodId = 0;
 	/** Server (M5): the built chest piece this is (zone and piece id), or INDEX_NONE. */

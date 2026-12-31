@@ -507,18 +507,21 @@ void ASVPlayerController::NumberKey(int32 Number)
 	}
 	if (Number <= 3)
 	{
-		// Weapons in weapons.json order.
-		if (Data.Weapons.Weapons.IsValidIndex(Number - 1))
+		// M6.3: each weapon has a key (weapons.json key). The carried weapons on this key, in data order; pressing again
+		// moves on from the one in hand.
+		TArray<FName> OnKey;
+		for (const FSVItemDef& Item : Data.Items.Items)
 		{
-			const FName WeaponId = Data.Weapons.Weapons[Number - 1].Id;
-			for (const FSVItemDef& Item : Data.Items.Items)
+			const FSVWeaponDef* Weapon = Item.Kind == ESVItemKind::Weapon ? Data.Weapons.Find(Item.Weapon) : nullptr;
+			if (Weapon && Weapon->Key == Number && C->GetInventory().ContainsByPredicate([&Item](const FSVNetItem& S) { return S.Item == Item.Id; }))
 			{
-				if (Item.Kind == ESVItemKind::Weapon && Item.Weapon == WeaponId)
-				{
-					C->RequestEquip(Item.Id);
-					break;
-				}
+				OnKey.Add(Item.Id);
 			}
+		}
+		if (!OnKey.IsEmpty())
+		{
+			const int32 Current = OnKey.IndexOfByKey(C->GetEquipped());
+			C->RequestEquip(OnKey[(Current + 1) % OnKey.Num()]);
 		}
 		return;
 	}

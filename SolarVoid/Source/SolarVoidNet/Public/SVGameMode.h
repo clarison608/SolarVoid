@@ -94,6 +94,12 @@ public:
 	FString AdminKill(const FString& Target, bool bCollapse);
 	FString AdminTeleport(const FString& Target, const FZoneCoord& Coord);
 	FString AdminSetStat(const FString& Target, FName Stat, double Value);
+	/** M6.3 (tests): give an ability at a rank, set a skill, set a carried item's wear, deal damage. */
+	FString AdminGrantAbility(const FString& Target, FName Ability, int32 Rank);
+	FString AdminSetSkill(const FString& Target, FName Skill, double Value);
+	FString AdminSetWear(const FString& Target, FName Item, int32 Wear);
+	FString AdminHurt(const FString& Target, double Damage);
+	FString AdminGoToLoot(const FString& Target);
 	FString AdminInfo(const FString& Target);
 	FString AdminResetZoneOf(const FString& Target);
 	FString AdminList() const;

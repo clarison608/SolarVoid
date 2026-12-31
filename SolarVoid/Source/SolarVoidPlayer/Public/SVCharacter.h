@@ -46,6 +46,10 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UCameraComponent* GetFirstPersonCamera() const { return FirstPersonCamera; }
+	/** Farsight (M6.3) moves the view away from the body on the owning client. */
+	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
+	/** During Farsight, movement input moves the view, not the body. */
+	virtual void AddMovementInput(FVector WorldDirection, float ScaleValue = 1.0f, bool bForce = false) override;
 
 	/** Text shown above the body to other players. */
 	FString GetLabelText() const;
@@ -58,6 +62,17 @@ public:
 	void ServerSave(FSVCharacterRecord& Record) const;
 	/** Kill credit (GAME_SPEC 7.1): progress per attribute, indexed like progression.json attributes. */
 	void ServerAddKillProgress(const TArray<double>& ProgressByAttribute, int32 Stage);
+	/** Server: one use of a skill (GAME_SPEC 7.4); Key names what it was used on, so repeats are worth less. Returns the gain. */
+	double ServerSkillGain(FName Skill, FName Action, uint32 Key, double Scale = 1.0);
+	/** Server: a skill effect at this character's level (progression.json skills.effects). */
+	double SkillReduction(FName Skill, FName Effect) const;
+	double SkillBonus(FName Skill, FName Effect) const;
+	/** Server (admin, tests). */
+	FSVSkillSet& GetServerSkills() { return Skills; }
+	bool ServerGrantAbility(FName Id, int32 Rank);
+	bool ServerSetSkill(FName Skill, double Value);
+	/** Sets the wear of the first stack of Item (admin, tests). False if not carried. */
+	bool ServerSetWear(FName Item, int32 Wear);
 	/** Admin and loot: adds items that fit; returns how many. */
 	int32 ServerGiveItem(FName Item, int32 Count);
 	void ServerSetAttribute(FName Attribute, int32 Value);
@@ -136,6 +151,15 @@ public:
 	const TArray<float>& GetAttributeProgress() const { return NetProgress; }
 	const TArray<FSVNetAbility>& GetAbilities() const { return NetAbilities; }
 	const TArray<FName>& GetAbilityChoices() const { return NetChoices; }
+	/** Skill values, indexed like progression.json skills.ids (M6.3). */
+	const TArray<float>& GetSkills() const { return NetSkills; }
+	/** Pulse: Echoes revealed (positions at the last update) and until when, server time. */
+	const TArray<FVector_NetQuantize>& GetPulseMarks(double& OutUntil) const { OutUntil = PulseShownUntil; return PulseMarks; }
+	/** Farsight: the view is away from the body and the body cannot move (server and owning client). */
+	bool IsFarsightActive() const;
+	FVector GetFarsightView() const { return FarsightView; }
+	/** Brace: damage taken is reduced (server). */
+	double GetDamageTakenMultiplier() const;
 	bool IsBankOpen() const { return bBankOpen; }
 	/** The open panel is a chest, not the Bank. */
 	bool IsChestOpen() const { return bBankOpen && bChestOpen; }
@@ -203,6 +227,7 @@ private:
 	UFUNCTION(Client, Reliable) void ClientOpenChest(bool bOpen);
 	UFUNCTION(Client, Reliable) void ClientTimesense(float SecondsLeft, float Duration, const FString& Zone);
 	UFUNCTION(Client, Unreliable) void ClientHitConfirm(bool bWeakPoint, bool bKilled);
+	UFUNCTION(Client, Reliable) void ClientPulse(const TArray<FVector_NetQuantize>& Marks, float Until);
 
 	/** Applies player.json and visuals.json. Gameplay code never names a model directly. */
 	void ApplyGameData();
@@ -218,6 +243,12 @@ private:
 	FVector EyeLocation() const;
 	void MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin, const FVector& Direction);
 	void FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, const FVector& Origin, const FVector& Direction);
+	/** M6.3 abilities that act on the world (server). */
+	bool AbilityBlink(double DistanceM);
+	int32 AbilityShove(const FSVAbilityDef& Def, double PushMps, double StaggerS);
+	void SendPulse();
+	/** Fire and reload speed (Overclock), 1 when not active. */
+	double SpeedBonus() const;
 	void LandHit(AActor* Target, const FVector& Where, double Damage, ESVHitMethod Method, double StaggerS, const FHitResult* Struck = nullptr);
 	void MakeNoise(double RadiusM);
 	void FinishReload();
@@ -244,6 +275,9 @@ private:
 	UPROPERTY(Replicated) TArray<float> NetProgress;
 	UPROPERTY(Replicated) TArray<FSVNetAbility> NetAbilities;
 	UPROPERTY(Replicated) TArray<FName> NetChoices;
+	UPROPERTY(Replicated) TArray<float> NetSkills;
+	/** Server time Farsight ends (owner: stop moving the body, move the view). */
+	UPROPERTY(Replicated) float FarsightUntil = 0.0f;
 	UPROPERTY(Replicated) float ReloadUntil = 0.0f;
 	UPROPERTY(Replicated) float NetAlignment = 0.0f;
 	UPROPERTY(Replicated) TArray<FSVNetPvpFlag> NetPvpFlags;
@@ -279,6 +313,14 @@ private:
 	double HushUntil = 0.0;
 	double MendUntil = 0.0;
 	double MendPerS = 0.0;
+	FSVSkillSet Skills;
+	double BraceUntil = 0.0;
+	double BraceReduction = 0.0;
+	double OverclockUntil = 0.0;
+	double OverclockBonus = 0.0;
+	double PulseUntil = 0.0;
+	double PulseRadiusCm = 0.0;
+	double NextPulseAt = 0.0;
 	double NextPublish = 0.0;
 	FString LastDamageCause;
 	int32 BankTransfers = 0;
@@ -307,6 +349,12 @@ private:
 	double PlacementAt = -1000.0;
 	double LastPlacementCheckAt = -1000.0;
 	FRotator TremorOffset = FRotator::ZeroRotator;
+	/** Owning client (M6.3). */
+	TArray<FVector_NetQuantize> PulseMarks;
+	double PulseShownUntil = 0.0;
+	FVector FarsightView = FVector::ZeroVector;
+	FVector FarsightInput = FVector::ZeroVector;
+	bool bFarsightWasActive = false;
 	/** Clients refresh the name tag now and then: the character name and tier replicate after the body. */
 	double NextLabelRefresh = 0.0;
 	FString AlertText;

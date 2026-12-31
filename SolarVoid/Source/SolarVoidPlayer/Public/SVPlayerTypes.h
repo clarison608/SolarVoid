@@ -17,8 +17,11 @@ struct SOLARVOIDPLAYER_API FSVNetItem
 	UPROPERTY() FName Item;
 	UPROPERTY() int32 Count = 0;
 	UPROPERTY() int32 Loaded = 0;
+	/** Uses had and uses it has in all (0 = no durability), GAME_SPEC 8. */
+	UPROPERTY() int32 Wear = 0;
+	UPROPERTY() int32 MaxUses = 0;
 
-	bool operator==(const FSVNetItem& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded; }
+	bool operator==(const FSVNetItem& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear && MaxUses == O.MaxUses; }
 	static TArray<FSVNetItem> From(const FSVInventory& Inventory);
 };
 
@@ -184,4 +187,8 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<void(AActor& Chest)> ChestChanged;
 	/** M6: the player took a spare life (GAME_SPEC 6.3). True: a life was added. False (and why): it stays where it was. */
 	TFunction<bool(ASVCharacter& Body, FString& OutWhy)> GainLife;
+	/** M6.3 Pulse: positions of the Echoes within RadiusCm (every simulation level). */
+	TFunction<void(const FVector& At, double RadiusCm, TArray<FVector>& Out)> EchoesNear;
+	/** M6.3 Scavenging: one more roll from a fresh loot box's table, added to it. True if anything was added. */
+	TFunction<bool(class ASVLootContainer& Box)> ExtraLootRoll;
 };

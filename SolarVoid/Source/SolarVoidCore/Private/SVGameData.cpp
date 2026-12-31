@@ -1,4 +1,5 @@
 #include "SVGameData.h"
+#include "SVInventory.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -770,6 +771,42 @@ namespace
 		}
 		Out.AbilityLevelBonus = R.Number(Root, TEXT("ability_level_bonus"), FString());
 		Out.MaxDamageReduction = R.Number(Root, TEXT("max_damage_reduction"), FString());
+		if (const FJsonObj S = R.Object(Root, TEXT("skills"), FString()))
+		{
+			const FString C = TEXT("skills");
+			if (const FJsonArr* Ids = R.Array(S, TEXT("ids"), C))
+			{
+				for (const TSharedPtr<FJsonValue>& V : *Ids) { FString Id; if (V.IsValid() && V->TryGetString(Id)) { Out.Skills.Ids.AddUnique(FName(*Id)); } }
+			}
+			// The code names these skills (GAME_SPEC 7.4); the data must have every one.
+			for (const TCHAR* Needed : { TEXT("firearms"), TEXT("melee"), TEXT("stealth"), TEXT("crafting"), TEXT("building"), TEXT("medicine"), TEXT("driving"), TEXT("scavenging") })
+			{
+				if (Out.Skills.Index(FName(Needed)) == INDEX_NONE) { R.Error(TEXT("skills.ids"), FString::Printf(TEXT("missing '%s'"), Needed)); }
+			}
+			Out.Skills.Max = R.Number(S, TEXT("max"), C);
+			Out.Skills.LevelBonus = R.Number(S, TEXT("level_bonus"), C);
+			Out.Skills.RepeatWindowS = R.Number(S, TEXT("repeat_window_s"), C);
+			Out.Skills.RepeatFactor = R.Number(S, TEXT("repeat_factor"), C);
+			Out.Skills.RepeatFloor = R.Number(S, TEXT("repeat_floor"), C);
+			if (Out.Skills.Max <= 0.0) { R.Error(TEXT("skills.max"), TEXT("must be above 0")); }
+			if (Out.Skills.RepeatFactor <= 0.0 || Out.Skills.RepeatFactor > 1.0) { R.Error(TEXT("skills.repeat_factor"), TEXT("must be in (0, 1]")); }
+			if (Out.Skills.RepeatFloor > 1.0) { R.Error(TEXT("skills.repeat_floor"), TEXT("must be at most 1")); }
+			auto ReadMap = [&](const TCHAR* Key, TMap<FName, double>& Into, std::initializer_list<const TCHAR*> Needed, double MaxValue)
+			{
+				const FJsonObj M = R.Object(S, Key, C);
+				for (const TCHAR* Name : Needed)
+				{
+					const double V = R.Number(M, Name, C + TEXT(".") + Key);
+					if (V > MaxValue) { R.Error(FString::Printf(TEXT("skills.%s.%s"), Key, Name), FString::Printf(TEXT("must be at most %.2f"), MaxValue)); }
+					Into.Add(FName(Name), V);
+				}
+			};
+			ReadMap(TEXT("gains"), Out.Skills.Gains, { TEXT("firearms_hit"), TEXT("melee_hit"), TEXT("stealth_hit"), TEXT("medicine_per_health"), TEXT("scavenging_container"),
+				TEXT("building_piece"), TEXT("crafting_item"), TEXT("driving_per_km") }, Out.Skills.Max);
+			// Reductions stay below 1 so nothing becomes free or silent; bonuses are capped at doubling.
+			ReadMap(TEXT("effects"), Out.Skills.Effects, { TEXT("firearms_spread"), TEXT("firearms_reload"), TEXT("melee_stamina"), TEXT("stealth_noise"), TEXT("building_cost") }, 0.95);
+			ReadMap(TEXT("effects"), Out.Skills.Effects, { TEXT("melee_damage"), TEXT("medicine_heal"), TEXT("scavenging_extra_roll") }, 1.0);
+		}
 		if (Out.MaxDamageReduction >= 1.0) { R.Error(TEXT("max_damage_reduction"), TEXT("must be below 1")); }
 	}
 
@@ -905,7 +942,12 @@ namespace
 				const FString Kind = R.String(Obj, TEXT("kind"), Ctx);
 				if (Kind == TEXT("melee")) { W.Kind = ESVWeaponKind::Melee; }
 				else if (Kind == TEXT("firearm")) { W.Kind = ESVWeaponKind::Firearm; }
-				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s' (melee, firearm)"), *Kind)); }
+				else if (Kind == TEXT("bow")) { W.Kind = ESVWeaponKind::Bow; }
+				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s' (melee, firearm, bow)"), *Kind)); }
+				W.Durability = R.Int(Obj, TEXT("durability"), Ctx);
+				W.Key = R.Int(Obj, TEXT("key"), Ctx);
+				if (W.Key < 1 || W.Key > 3) { R.Error(Ctx + TEXT(".key"), TEXT("must be 1, 2 or 3")); }
+				if (W.Durability < 1) { R.Error(Ctx + TEXT(".durability"), TEXT("must be at least 1")); }
 				W.Damage = R.Number(Obj, TEXT("damage"), Ctx);
 				W.RatePerS = R.Number(Obj, TEXT("rate_per_s"), Ctx);
 				W.NoiseM = R.Number(Obj, TEXT("noise_m"), Ctx);
@@ -918,13 +960,20 @@ namespace
 					W.StaggerS = R.Number(Obj, TEXT("stagger_s"), Ctx);
 					if (W.BehindMultiplier < 1.0) { R.Error(Ctx + TEXT(".behind_multiplier"), TEXT("must be at least 1")); }
 				}
+				else if (W.Kind == ESVWeaponKind::Bow)
+				{
+					W.Ammo = FName(*R.String(Obj, TEXT("ammo"), Ctx));
+					W.SpreadDeg = R.Number(Obj, TEXT("spread_deg"), Ctx);
+				}
 				else
 				{
 					W.Magazine = R.Int(Obj, TEXT("magazine"), Ctx);
 					W.ReloadS = R.Number(Obj, TEXT("reload_s"), Ctx);
 					W.Ammo = FName(*R.String(Obj, TEXT("ammo"), Ctx));
 					W.SpreadDeg = R.Number(Obj, TEXT("spread_deg"), Ctx);
+					W.Pellets = int32(R.OptionalNumber(Obj, TEXT("pellets"), Ctx, 1.0));
 					if (W.Magazine < 1) { R.Error(Ctx + TEXT(".magazine"), TEXT("must be at least 1")); }
+					if (W.Pellets < 1 || W.Pellets > 32) { R.Error(Ctx + TEXT(".pellets"), TEXT("must be 1 to 32")); }
 				}
 				if (Out.Find(W.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate weapon")); }
 				Out.Weapons.Add(W);
@@ -955,6 +1004,20 @@ namespace
 		const FReader R(TEXT("items"), Errors);
 		Out.CatalystItem = FName(*R.String(Root, TEXT("catalyst_item"), FString()));
 		Out.LifeItem = FName(*R.String(Root, TEXT("life_item"), FString()));
+		if (const FJsonObj Tiers = R.Object(Root, TEXT("tier_durability"), FString()))
+		{
+			for (const auto& Pair : Tiers->Values)
+			{
+				double M = 0.0;
+				if (!Pair.Value.IsValid() || !Pair.Value->TryGetNumber(M) || M <= 0.0) { R.Error(TEXT("tier_durability.") + KeyToString(Pair.Key), TEXT("must be a number above 0")); }
+				Out.TierDurability.Add(FName(*KeyToString(Pair.Key)), M);
+			}
+		}
+		{
+			const TArray<double> Wear = NumberList(R, Root, TEXT("loot_wear"));
+			if (Wear.Num() != 2 || Wear[0] < 0.0 || Wear[1] < Wear[0] || Wear[1] >= 1.0) { R.Error(TEXT("loot_wear"), TEXT("must be [min, max] with 0 <= min <= max < 1")); }
+			else { Out.LootWear = FVector2D(Wear[0], Wear[1]); }
+		}
 		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
 			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing },
 			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive }, { TEXT("life"), ESVItemKind::Life } };
@@ -1022,6 +1085,9 @@ namespace
 				if (Scales == TEXT("strength")) { Def.Scales = ESVAbilityScales::Strength; }
 				else if (Scales == TEXT("duration")) { Def.Scales = ESVAbilityScales::Duration; }
 				else if (!Scales.IsEmpty()) { R.Error(Ctx + TEXT(".scales"), TEXT("must be strength or duration")); }
+				Def.RangeM = R.OptionalNumber(Obj, TEXT("range_m"), Ctx, 0.0);
+				Def.ConeDeg = R.OptionalNumber(Obj, TEXT("cone_deg"), Ctx, 0.0);
+				Def.SpeedMps = R.OptionalNumber(Obj, TEXT("speed_mps"), Ctx, 0.0);
 				if (Out.Find(Def.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate ability")); }
 				Out.Abilities.Add(Def);
 			}
@@ -1420,8 +1486,37 @@ namespace
 			if (!Data.FindVisual(Visual)) { Errors.Add(FString::Printf(TEXT("building.json: piece '%s': missing reference: no visual '%s'"), *P.Id.ToString(), *Visual.ToString())); }
 		}
 		for (const FSVItemCost& C : Data.Building.ClaimCost) { CheckItem(C.Item, TEXT("building.json: claim_cost")); }
+		// M6.3: a skill-reduced cost must never be paid back with more than was paid by salvage.
+		if (Data.Progression.Skills.Effect(TEXT("building_cost")) > 1.0 - Data.Building.SalvageFraction + 1e-9)
+		{
+			Errors.Add(TEXT("progression.json: skills.effects.building_cost must be at most 1 - building.json salvage_fraction"));
+		}
+		// M6.3: weapons name their ammunition, and every weapon's tier has a durability multiplier.
+		for (const FSVWeaponDef& W : Data.Weapons.Weapons)
+		{
+			if (W.IsRanged())
+			{
+				const FSVItemDef* Ammo = Data.Items.Find(W.Ammo);
+				if (!Ammo || Ammo->Kind != ESVItemKind::Ammo)
+				{
+					Errors.Add(FString::Printf(TEXT("weapons.json: weapon '%s': missing reference: ammo '%s' is not an ammo item in items.json"), *W.Id.ToString(), *W.Ammo.ToString()));
+				}
+			}
+		}
 		for (const FSVItemDef& Item : Data.Items.Items)
 		{
+			if (Item.Kind == ESVItemKind::Weapon && !Data.Weapons.Find(Item.Weapon))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s': missing reference: no weapon '%s' in weapons.json"), *Item.Id.ToString(), *Item.Weapon.ToString()));
+			}
+			if (Item.Kind == ESVItemKind::Weapon && !Data.Items.TierDurability.Contains(Item.Tier))
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s' tier '%s': missing reference: not in tier_durability"), *Item.Id.ToString(), *Item.Tier.ToString()));
+			}
+			if (Item.Kind == ESVItemKind::Weapon && Item.Stack != 1)
+			{
+				Errors.Add(FString::Printf(TEXT("items.json: item '%s': a weapon must stack 1 (it wears and holds its own rounds)"), *Item.Id.ToString()));
+			}
 			if (Item.Kind == ESVItemKind::Explosive && !Data.Weapons.FindExplosive(Item.Explosive))
 			{
 				Errors.Add(FString::Printf(TEXT("items.json: item '%s': missing reference: no explosive '%s' in weapons.json"), *Item.Id.ToString(), *Item.Explosive.ToString()));
@@ -1769,6 +1864,24 @@ const FSVWorldObjectDef& FSVItemData::WorldObject(FName Id) const
 	static const FSVWorldObjectDef Fallback{ FVector(50.0), NAME_None };
 	const FSVWorldObjectDef* Found = WorldObjects.Find(Id);
 	return Found ? *Found : Fallback;
+}
+
+int32 FSVGameData::MaxUses(FName Item) const
+{
+	const FSVItemDef* Def = Items.Find(Item);
+	if (!Def || Def->Kind != ESVItemKind::Weapon)
+	{
+		return 0;
+	}
+	const FSVWeaponDef* Weapon = Weapons.Find(Def->Weapon);
+	const double* Tier = Items.TierDurability.Find(Def->Tier);
+	return Weapon ? FMath::Max(1, FMath::RoundToInt32(Weapon->Durability * (Tier ? *Tier : 1.0))) : 0;
+}
+
+bool FSVGameData::IsBroken(const FSVItemStack& Stack) const
+{
+	const int32 Uses = MaxUses(Stack.Item);
+	return Uses > 0 && Stack.Wear >= Uses;
 }
 
 const FSVVisualDef* FSVGameData::FindVisual(FName Id) const

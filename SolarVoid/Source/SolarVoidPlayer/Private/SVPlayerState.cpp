@@ -1,6 +1,7 @@
 #include "SVPlayerState.h"
 
 #include "Net/UnrealNetwork.h"
+#include "SVGameData.h"
 
 TArray<FSVNetItem> FSVNetItem::From(const FSVInventory& Inventory)
 {
@@ -12,6 +13,8 @@ TArray<FSVNetItem> FSVNetItem::From(const FSVInventory& Inventory)
 		Item.Item = Stack.Item;
 		Item.Count = Stack.Count;
 		Item.Loaded = Stack.Loaded;
+		Item.Wear = Stack.Wear;
+		Item.MaxUses = FSVGameData::IsGlobalValid() ? FSVGameData::Get().MaxUses(Stack.Item) : 0;
 	}
 	return Out;
 }

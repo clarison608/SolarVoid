@@ -1,9 +1,15 @@
 {
   "version": 1,
-  "notes": "Abilities (GAME_SPEC 7.3). M3 builds three: Hush, Mend, Timesense (owner approved). Stability cost and cooldown are from the spec table and are real time (combat clock). scales: which value ability power multiplies (GAME_SPEC 7.2), strength = amount, duration = duration_s. Rank costs and multipliers are in progression.json.",
+  "notes": "Abilities (GAME_SPEC 7.3). M3 built Hush, Mend and Timesense; M6.3 adds the other six. Stability cost and cooldown are from the spec table and are real time (combat clock). scales: which value ability power multiplies (GAME_SPEC 7.2), strength = amount, duration = duration_s. Rank costs and multipliers are in progression.json. amount per ability: Mend Health, Brace damage reduction (never above progression.json max_damage_reduction), Pulse radius m, Shove push speed m/s (range_m, cone_deg), Overclock extra fire and reload speed, Farsight view distance m, Blink distance m. Blink scales duration, which it has none of, so its 12 m is never exceeded [ASSUMPTION]. Shove range, cone, push and stagger, and Farsight view speed, are [ASSUMPTION]s.",
   "abilities": [
     { "id": "hush",      "name": "Hush",      "stability": 5.0,  "cooldown_s": 40.0, "duration_s": 8.0,  "amount": 0.0,  "scales": "duration" },
     { "id": "mend",      "name": "Mend",      "stability": 10.0, "cooldown_s": 60.0, "duration_s": 6.0,  "amount": 40.0, "scales": "strength" },
-    { "id": "timesense", "name": "Timesense", "stability": 2.0,  "cooldown_s": 10.0, "duration_s": 10.0, "amount": 0.0,  "scales": "duration" }
+    { "id": "timesense", "name": "Timesense", "stability": 2.0,  "cooldown_s": 10.0, "duration_s": 10.0, "amount": 0.0,  "scales": "duration" },
+    { "id": "blink",     "name": "Blink",     "stability": 6.0,  "cooldown_s": 15.0, "duration_s": 0.0,  "amount": 12.0, "scales": "duration" },
+    { "id": "brace",     "name": "Brace",     "stability": 8.0,  "cooldown_s": 45.0, "duration_s": 5.0,  "amount": 0.6,  "scales": "strength" },
+    { "id": "pulse",     "name": "Pulse",     "stability": 4.0,  "cooldown_s": 30.0, "duration_s": 6.0,  "amount": 60.0, "scales": "duration" },
+    { "id": "shove",     "name": "Shove",     "stability": 6.0,  "cooldown_s": 12.0, "duration_s": 0.8,  "amount": 9.0,  "scales": "strength", "range_m": 4.0, "cone_deg": 70.0 },
+    { "id": "overclock", "name": "Overclock", "stability": 9.0,  "cooldown_s": 60.0, "duration_s": 8.0,  "amount": 0.4,  "scales": "duration" },
+    { "id": "farsight",  "name": "Farsight",  "stability": 7.0,  "cooldown_s": 60.0, "duration_s": 10.0, "amount": 30.0, "scales": "duration", "speed_mps": 8.0 }
   ]
 }

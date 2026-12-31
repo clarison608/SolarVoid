@@ -62,6 +62,7 @@ public:
 	virtual bool SVIsHunting(const UObject* Attacker) const override;
 	virtual double SVWeakPointZ() const override;
 	virtual bool SVIsAlive() const override;
+	virtual bool SVIsEcho() const override;
 
 	/** Debug: show kind, id and Mind above each one (sv.Life.Labels). */
 	static bool AreLabelsEnabled();

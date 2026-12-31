@@ -411,3 +411,88 @@ bool FSVSprintHistory::IsRunning(const FSVGameData& Data, double Now) const
 {
 	return SprintedMetres(Now, Data.Progression.RunningHitWindowSeconds) >= Data.Progression.RunningHitSprintDistanceMeters;
 }
+
+void FSVSkillSet::Ensure(const FSVGameData& Data)
+{
+	const TArray<FName>& Ids = Data.Progression.Skills.Ids;
+	if (Values.Num() < Ids.Num())
+	{
+		Values.SetNumZeroed(Ids.Num());
+	}
+	Names = Ids;
+	Names.SetNum(Values.Num());
+}
+
+double FSVSkillSet::Get(const FSVGameData& Data, FName Skill) const
+{
+	const int32 I = Data.Progression.Skills.Index(Skill);
+	return Values.IsValidIndex(I) ? Values[I] : 0.0;
+}
+
+void FSVSkillSet::Set(const FSVGameData& Data, FName Skill, double Value)
+{
+	const int32 I = Data.Progression.Skills.Index(Skill);
+	if (I == INDEX_NONE)
+	{
+		return;
+	}
+	Ensure(Data);
+	Values[I] = FMath::Clamp(Value, 0.0, Data.Progression.Skills.Max);
+}
+
+double FSVSkillSet::Gain(const FSVGameData& Data, FName Skill, FName Action, uint32 Key, double Now, double Scale)
+{
+	const auto& S = Data.Progression.Skills;
+	const int32 I = S.Index(Skill);
+	const double Base = S.Gain(Action) * Scale;
+	if (I == INDEX_NONE || Base <= 0.0)
+	{
+		return 0.0;
+	}
+	Ensure(Data);
+	// Forget gains older than the window (and keep the memory small).
+	Recent.RemoveAll([&](const FRecent& R) { return Now - R.At > S.RepeatWindowS; });
+	if (Recent.Num() > 512)
+	{
+		Recent.RemoveAt(0, Recent.Num() - 512);
+	}
+	int32 Repeats = 0;
+	for (const FRecent& R : Recent)
+	{
+		Repeats += (R.Skill == I && R.Key == Key) ? 1 : 0;
+	}
+	const double Repeat = FMath::Max(S.RepeatFloor, FMath::Pow(S.RepeatFactor, double(Repeats)));
+	const double Gained = Base * FMath::Max(0.0, 1.0 - Values[I] / S.Max) * Repeat;
+	Values[I] = FMath::Min(S.Max, Values[I] + Gained);
+	Recent.Add({ I, Key, Now });
+	return Gained;
+}
+
+namespace SolarVoid::SkillRules
+{
+	double Effective(const FSVGameData& Data, double Skill, int32 Level)
+	{
+		return Skill * (1.0 + Data.Progression.Skills.LevelBonus * Level);
+	}
+
+	double Fraction(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, int32 Level)
+	{
+		const double Max = Data.Progression.Skills.Max;
+		return Max > 0.0 ? FMath::Clamp(Effective(Data, Skills.Get(Data, Skill), Level) / Max, 0.0, 1.0) : 0.0;
+	}
+
+	double Reduction(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, FName Effect, int32 Level)
+	{
+		return 1.0 - Data.Progression.Skills.Effect(Effect) * Fraction(Data, Skills, Skill, Level);
+	}
+
+	double Bonus(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, FName Effect, int32 Level)
+	{
+		return 1.0 + Data.Progression.Skills.Effect(Effect) * Fraction(Data, Skills, Skill, Level);
+	}
+
+	int32 ReducedCost(int32 Count, double Reduction)
+	{
+		return Count <= 0 ? Count : FMath::Max(1, FMath::CeilToInt32(Count * Reduction - 1e-9));
+	}
+}

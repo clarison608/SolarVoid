@@ -34,6 +34,17 @@
     "resolve_stability_drain": 0.005,
     "resolve_ability_power": 0.005
   },
+  "skills": {
+    "notes": "GAME_SPEC 7.4. Skills go 0 to max through use; EffectiveSkill = skill * (1 + level_bonus * Level) (7.2). A gain is gains.<action> * (1 - skill / max), times repeat_factor for every gain from the same action on the same thing (target, container, spot) in the last repeat_window_s, never below repeat_floor. Gains: firearms_hit and melee_hit per hit on an Echo (bows train firearms), stealth_hit per stealth hit, medicine_per_health per Health healed by Mend, scavenging_container the first time a player opens a container, building_piece per piece placed; crafting_item and driving_per_km wait for crafting (M6.4) and vehicles (M6.5). effects are the size at effective skill max (scaled down linearly): firearms spread and reload time, melee damage and stamina, stealth movement noise, medicine Mend healing, scavenging chance of one more loot roll the first time a container is opened, building material cost (rounded up, never below 1). Every number here is an [ASSUMPTION].",
+    "ids": ["firearms", "melee", "stealth", "crafting", "building", "medicine", "driving", "scavenging"],
+    "max": 100.0,
+    "level_bonus": 0.01,
+    "repeat_window_s": 600.0,
+    "repeat_factor": 0.85,
+    "repeat_floor": 0.1,
+    "gains": { "firearms_hit": 0.1, "melee_hit": 0.15, "stealth_hit": 0.5, "medicine_per_health": 0.02, "scavenging_container": 0.6, "building_piece": 0.2, "crafting_item": 0.4, "driving_per_km": 0.6 },
+    "effects": { "firearms_spread": 0.4, "firearms_reload": 0.25, "melee_damage": 0.25, "melee_stamina": 0.3, "stealth_noise": 0.4, "medicine_heal": 0.5, "scavenging_extra_roll": 0.3, "building_cost": 0.2 }
+  },
   "ability_slot_levels": [5, 15, 25],
   "ability_choices": 3,
   "ability_rank_costs": [50, 150, 400, 1000],

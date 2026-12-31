@@ -105,6 +105,51 @@ namespace SolarVoid::PlayerRules
 	SOLARVOIDCORE_API TArray<FName> RollAbilityChoices(const FSVGameData& Data, const TArray<FName>& Owned, uint64 Seed);
 }
 
+/**
+ * Skills 0..max (GAME_SPEC 7.4, M6.3), indexed like progression.json skills.ids, plus the recent gains that make a repeated
+ * action (same skill, same thing) worth less. Only Values is saved; the memory of recent gains is short-lived.
+ */
+struct SOLARVOIDCORE_API FSVSkillSet
+{
+	TArray<double> Values;
+	/** The skill id of each value (kept so a save can name them without the game data). */
+	TArray<FName> Names;
+
+	/** Sizes Values and Names to the data's skills. */
+	void Ensure(const FSVGameData& Data);
+
+	struct FRecent
+	{
+		int32 Skill = 0;
+		uint32 Key = 0;
+		double At = 0.0;
+	};
+	TArray<FRecent> Recent;
+
+	double Get(const FSVGameData& Data, FName Skill) const;
+	/** Admin and loading: clamped to [0, max]. */
+	void Set(const FSVGameData& Data, FName Skill, double Value);
+	/**
+	 * One use: gains.Action * Scale * (1 - value / max), times repeat_factor for every earlier gain of this skill with the same
+	 * Key inside repeat_window_s (never below repeat_floor). Returns the amount gained.
+	 */
+	double Gain(const FSVGameData& Data, FName Skill, FName Action, uint32 Key, double Now, double Scale = 1.0);
+};
+
+namespace SolarVoid::SkillRules
+{
+	/** EffectiveSkill = Skill * (1 + level_bonus * Level) (GAME_SPEC 7.2). */
+	SOLARVOIDCORE_API double Effective(const FSVGameData& Data, double Skill, int32 Level);
+	/** Effective skill over max, clamped to [0, 1]: how much of a skill effect applies. */
+	SOLARVOIDCORE_API double Fraction(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, int32 Level);
+	/** 1 - effects.Effect * Fraction: multiplies a cost, a spread, a time or a noise. */
+	SOLARVOIDCORE_API double Reduction(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, FName Effect, int32 Level);
+	/** 1 + effects.Effect * Fraction: multiplies damage or healing. */
+	SOLARVOIDCORE_API double Bonus(const FSVGameData& Data, const FSVSkillSet& Skills, FName Skill, FName Effect, int32 Level);
+	/** Building cost with the Building skill: each count times Reduction, rounded up, never below 1 (M6.3). */
+	SOLARVOIDCORE_API int32 ReducedCost(int32 Count, double Reduction);
+}
+
 /** progression.json method_splits key for a method, NAME_None for Other. */
 SOLARVOIDCORE_API FName HitMethodName(ESVHitMethod Method);
 

@@ -78,6 +78,56 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
   - Generating a City takes 5-9 ms, and building it on the client 38-39 ms in total, spread over frames (longest step 6.1 ms).
   - A City collapse and rebuild matched on the client. No frame with a zone swap went over 50 ms (worst 32.6 ms, server).
 
+### M6.3 Weapons, tiers and durability, abilities, skills: my choices ([ASSUMPTION] where marked)
+
+- **New weapons** (`weapons.json`, spec 8 numbers for damage, rate and noise):
+  - Bow: 70 damage, 0.7/s, 10 m noise, no magazine. It draws one `arrow` per shot and trains Firearms. [ASSUMPTION] range 80 m, spread 0.4 deg.
+  - Pistol: 25 damage, 4/s, 200 m noise. [ASSUMPTION] magazine 12, reload 1.8 s, range 120 m, spread 1 deg.
+  - Shotgun: 9 x 12 pellets, 1.2/s, 200 m noise. [ASSUMPTION] magazine 6, reload 3.2 s, range 35 m, spread 7 deg.
+    Pellets that hit one target count as one hit of their sum, so a volley gives one hit marker, one skill gain and one
+    stagger check.
+  - New ammo items: `arrow` (stack 30), `pistol_ammo` (100), `shotgun_shells` (40). All six items are in every loot table.
+- **Weapon keys** [ASSUMPTION]: 1 melee (knife, heavy melee), 2 sidearm (bow, pistol, shotgun), 3 rifles. Pressing a key
+  again cycles through the carried weapons with that key. The key is `key` in `weapons.json`.
+- **Tiers and durability** [ASSUMPTION, every number]:
+  - Uses before a weapon breaks = `durability` (per weapon) x the tier multiplier (`tier_durability` in `items.json`):
+    scrap 0.5, common 1, military 2, prototype 4.
+  - Base uses: knife 600, heavy melee 400, bow 400, pistol 800, shotgun 400, rifle 1200, heavy rifle 300.
+  - One use = one swing that connects or not, or one shot. A broken weapon stays in the inventory (for repair in M6.4)
+    but cannot attack ("Your pistol is broken"); a usable copy is preferred when one is carried.
+  - Loot weapons come worn: 0-60% of their uses (`loot_wear`), never broken.
+  - Wear is saved with the item (account save version 3; version 2 saves still load).
+- **Skills** (spec 7.4; numbers in the `skills` block of `progression.json`) [ASSUMPTION, every number]:
+  - 0-100 each. Gains only from Echoes (not from animals or other players), building, crafting, healing, searching
+    and driving. Crafting and driving gains are wired when those systems arrive (M6.4, M6.5).
+  - A gain is `base x (1 - skill/100)`, so it slows towards the top.
+  - Anti-grind: the same action on the same thing (one Echo, one aim cell for building) within 10 minutes is worth
+    0.85x the last time, down to a floor of 0.1x.
+  - Effects scale with EffectiveSkill = Skill x (1 + 0.01 x Level) (spec 7.2), capped at 100:
+    - Firearms: up to 40% less spread, 25% faster reload.
+    - Melee: up to 25% more damage, 30% less stamina per swing.
+    - Stealth: up to 40% less noise.
+    - Medicine: up to 50% more healing (Mend).
+    - Scavenging: a box's first search (by anyone) has up to a 30% chance of one more roll from its table. Each player's
+      first search of a box trains Scavenging.
+    - Building: up to 20% off building costs, rounded up, never below 1. Data validation keeps it from going below
+      what salvage returns (no build-and-salvage loop).
+  - Boxes restored from a save give no extra roll.
+- **Abilities** (spec 7.3 costs and cooldowns) [ASSUMPTION, every effect number]:
+  - Blink: 12 m forward, stopped by walls and pawns; power scales its duration (0), so its reach never grows. A Blink
+    with no room costs nothing.
+  - Brace: 60% less damage taken for 5 s; power scales strength but it never passes `max_damage_reduction` (80%).
+  - Pulse: marks Echoes within 60 m on the user's HUD, refreshed every 1 s for 6 s (power scales the duration).
+  - Shove: a 70 deg cone, 4 m, launch at 9 m/s, 0.8 s stagger. It counts as a 1-damage Ability hit (so Echoes notice
+    who did it). Players are shoved only where a hit on them would count (spec 10.1).
+  - Overclock: 40% faster attacks and reloads for 8 s.
+  - Farsight: the view leaves the body for 10 s, moving at 8 m/s up to 30 m away and not through walls. The body stands
+    still and cannot attack meanwhile. Not while falling.
+- **Test-only admin:** `sv.Admin.GrantAbility`, `sv.Admin.SetSkill`, `sv.Admin.SetWear`, `sv.Admin.Hurt`, `sv.Admin.GoToLoot`.
+- **Tests:**
+  - Unit: `SolarVoid.Core.M6.WeaponsTiersDurability`, `SolarVoid.Core.M6.Skills`, `SolarVoid.Core.M6.AbilitiesAndSaves`.
+  - Net: `Scripts\RunArsenalTest.ps1`.
+
 ## Milestone 5: Building and destruction (started 2026-12-30)
 
 ### Owner rulings

@@ -11,6 +11,7 @@
 #include "SVGameData.h"
 #include "Misc/CoreMisc.h"
 #include "SVLifeSubsystem.h"
+#include "SVLootContainer.h"
 #include "SVLootSubsystem.h"
 #include "SVPlayerController.h"
 #include "SVPlayerState.h"
@@ -239,6 +240,93 @@ FString ASVGameMode::AdminSetStat(const FString& Target, FName Stat, double Valu
 		: FString(TEXT("Stats: health, stamina, stability, hunger, thirst"));
 }
 
+FString ASVGameMode::AdminGrantAbility(const FString& Target, FName Ability, int32 Rank)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	return Body->ServerGrantAbility(Ability, Rank) ? FString::Printf(TEXT("%s has %s at rank %d"), *Body->GetCharacterName(), *Ability.ToString(), Rank)
+		: FString::Printf(TEXT("No ability '%s' in abilities.json"), *Ability.ToString());
+}
+
+FString ASVGameMode::AdminSetSkill(const FString& Target, FName Skill, double Value)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	return Body->ServerSetSkill(Skill, Value) ? FString::Printf(TEXT("%s = %.1f"), *Skill.ToString(), Body->GetServerSkills().Get(FSVGameData::Get(), Skill))
+		: FString::Printf(TEXT("No skill '%s' in progression.json"), *Skill.ToString());
+}
+
+FString ASVGameMode::AdminSetWear(const FString& Target, FName Item, int32 Wear)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	return Body->ServerSetWear(Item, Wear) ? FString::Printf(TEXT("%s wear %d of %d uses"), *Item.ToString(), Wear, FSVGameData::Get().MaxUses(Item))
+		: FString::Printf(TEXT("Not carrying %s"), *Item.ToString());
+}
+
+FString ASVGameMode::AdminHurt(const FString& Target, double Damage)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body || Body->IsDead())
+	{
+		return Body ? FString(TEXT("Dead")) : Error;
+	}
+	const double Before = Body->GetVitals().Health;
+	FSVHit Hit;
+	Hit.Damage = Damage;
+	Hit.Cause = TEXT("Hurt by an admin");
+	Body->SVApplyHit(Hit);
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVAdminHurt: %s asked %.1f"), *Body->GetPlayerKey(), Damage);
+	return FString::Printf(TEXT("Hurt for %.1f (health was about %.1f)"), Damage, Before);
+}
+
+FString ASVGameMode::AdminGoToLoot(const FString& Target)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body || Body->IsDead())
+	{
+		return Body ? FString(TEXT("Dead")) : Error;
+	}
+	// The nearest loot box nobody has searched, with something in it; the player stands 1 m from it.
+	ASVLootContainer* Best = nullptr;
+	double BestD = TNumericLimits<double>::Max();
+	for (TActorIterator<ASVLootContainer> It(GetWorld()); It; ++It)
+	{
+		const double D = FVector::Dist(It->GetActorLocation(), Body->GetActorLocation());
+		if (It->GetObjectKind() == TEXT("loot_box") && It->SearchedBy.IsEmpty() && !It->GetContents().IsEmpty() && D < BestD)
+		{
+			BestD = D;
+			Best = *It;
+		}
+	}
+	if (!Best)
+	{
+		return TEXT("No unsearched loot box");
+	}
+	const FVector Spot = Best->GetActorLocation() + FVector(110.0, 0.0, 100.0);
+	if (!Body->TeleportTo(Spot, (Best->GetActorLocation() - Spot).Rotation(), false, false) &&
+		!Body->TeleportTo(Best->GetActorLocation() + FVector(-110.0, 0.0, 100.0), FRotator::ZeroRotator, false, false))
+	{
+		return TEXT("No room next to the box");
+	}
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVAdminGoToLoot: %s next to %s at %s (%.0f m away before), body now %s"), *Body->GetPlayerKey(), *Best->GetName(), *(Best->GetActorLocation() / 100.0).ToCompactString(), BestD / 100.0, *(Body->GetActorLocation() / 100.0).ToCompactString());
+	return FString::Printf(TEXT("Next to %s"), *Best->GetName());
+}
+
 FString ASVGameMode::AdminInfo(const FString& Target)
 {
 	FString Error;
@@ -278,7 +366,7 @@ namespace
 		TArray<FString> Out;
 		for (const FSVItemStack& S : Inventory.Stacks)
 		{
-			Out.Add(FString::Printf(TEXT("%s x%d/%d"), *S.Item.ToString(), S.Count, S.Loaded));
+			Out.Add(S.Wear > 0 ? FString::Printf(TEXT("%s x%d/%d wear %d"), *S.Item.ToString(), S.Count, S.Loaded, S.Wear) : FString::Printf(TEXT("%s x%d/%d"), *S.Item.ToString(), S.Count, S.Loaded));
 		}
 		Out.Sort();
 		return FString::Join(Out, TEXT(","));
@@ -430,6 +518,16 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminTeleport(A[0], FZoneCoord(FCString::Atoi(*A[1]), FCString::Atoi(*A[2]))); });
 			Add(TEXT("sv.Admin.SetStat"), TEXT("sv.Admin.SetStat <me|player> <health|stamina|stability|hunger|thirst> <value>"), 3,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetStat(A[0], FName(*A[1]), FCString::Atod(*A[2])); });
+			Add(TEXT("sv.Admin.GrantAbility"), TEXT("sv.Admin.GrantAbility <me|player> <ability> [rank]: give an ability (a new slot) at a rank (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGrantAbility(A[0], FName(*A[1]), FCString::Atoi(*Arg(A, 2, TEXT("1")))); });
+			Add(TEXT("sv.Admin.SetSkill"), TEXT("sv.Admin.SetSkill <me|player> <skill> <value>"), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetSkill(A[0], FName(*A[1]), FCString::Atod(*A[2])); });
+			Add(TEXT("sv.Admin.SetWear"), TEXT("sv.Admin.SetWear <me|player> <item> <uses had>: wear a carried weapon (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetWear(A[0], FName(*A[1]), FCString::Atoi(*A[2])); });
+			Add(TEXT("sv.Admin.Hurt"), TEXT("sv.Admin.Hurt <me|player> <damage>: a hit of this much damage (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminHurt(A[0], FCString::Atod(*A[1])); });
+			Add(TEXT("sv.Admin.GoToLoot"), TEXT("sv.Admin.GoToLoot <me|player>: stand next to the nearest unsearched loot box (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToLoot(A[0]); });
 			Add(TEXT("sv.Admin.Info"), TEXT("sv.Admin.Info <me|player>: stats, attributes, carried items and bank."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminInfo(A[0]); });
 			Add(TEXT("sv.Admin.ResetZoneOf"), TEXT("sv.Admin.ResetZoneOf <me|player>: collapse the zone the player stands in after 1 s."), 1,

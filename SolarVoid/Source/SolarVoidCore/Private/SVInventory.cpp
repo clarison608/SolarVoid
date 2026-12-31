@@ -71,7 +71,7 @@ int32 FSVInventory::SpaceFor(const FSVGameData& Data, FName Item, int32 MaxSlots
 	return int32(FMath::Min3<int64>(BySlots, ByWeight, MAX_int32));
 }
 
-int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded)
+int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded, int32 Wear)
 {
 	const FSVItemDef* Def = Data.Items.Find(Item);
 	if (!Def || Count <= 0)
@@ -109,11 +109,30 @@ int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 
 	while (ToAdd > 0)
 	{
 		const int32 Put = FMath::Min(ToAdd, Def->Stack);
-		Stacks.Add({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0 });
+		Stacks.Add({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0, Def->Stack == 1 ? Wear : 0 });
 		ToAdd -= Put;
 		Loaded = 0;
+		Wear = 0;
 	}
 	return Added;
+}
+
+int32 FSVInventory::FindUsable(const FSVGameData& Data, FName Item) const
+{
+	int32 First = INDEX_NONE;
+	for (int32 I = 0; I < Stacks.Num(); ++I)
+	{
+		if (Stacks[I].Item != Item)
+		{
+			continue;
+		}
+		if (!Data.IsBroken(Stacks[I]))
+		{
+			return I;
+		}
+		First = First == INDEX_NONE ? I : First;
+	}
+	return First;
 }
 
 int32 FSVInventory::Remove(FName Item, int32 Count)
@@ -148,7 +167,7 @@ int32 FSVInventory::Move(const FSVGameData& Data, FSVInventory& From, FSVInvento
 		}
 		FSVItemStack& Stack = From.Stacks[I];
 		const int32 Want = FMath::Min(Count - Moved, Stack.Count);
-		const int32 Put = To.Add(Data, Item, Want, ToSlots, ToKg, Stack.Loaded);
+		const int32 Put = To.Add(Data, Item, Want, ToSlots, ToKg, Stack.Loaded, Stack.Wear);
 		if (Put <= 0)
 		{
 			break;
@@ -212,7 +231,13 @@ namespace SolarVoid::Loot
 					}
 					else
 					{
-						Result.Add({ Entry.Item, Count, 0 });
+						FSVItemStack& Added = Result.Add_GetRef({ Entry.Item, Count, 0 });
+						const int32 Uses = Data.MaxUses(Entry.Item);
+						if (Uses > 0 && Count == 1)
+						{
+							const double Fraction = FMath::Lerp(Data.Items.LootWear.X, Data.Items.LootWear.Y, Rng.NextUnit());
+							Added.Wear = FMath::Clamp(FMath::FloorToInt32(Uses * Fraction), 0, Uses - 1);
+						}
 					}
 					break;
 				}

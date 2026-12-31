@@ -91,6 +91,14 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
+	/** M6.3 weapons, durability, abilities and skills (Scripts/RunArsenalTest.ps1, SVNetCheckArsenal.cpp). */
+	bool bArsenal = false;
+	void TickArsenal(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	int32 ArsenalWeapon = 0;
+	FVector ArsenalMark = FVector::ZeroVector;
+	double ArsenalValue = 0.0;
+	double ArsenalSkill = 0.0;
+	FVector ArsenalWalkDir = FVector::ForwardVector;
 	/** M6.2 zone tour (Scripts/RunTourTest.ps1, SVNetCheckTour.cpp). */
 	bool bTour = false;
 	void TickTour(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);

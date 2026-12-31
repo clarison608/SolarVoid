@@ -45,6 +45,9 @@ namespace
 			Stack.Item = FName(*I->GetStringField(TEXT("item")));
 			Stack.Count = I->GetIntegerField(TEXT("count"));
 			Stack.Loaded = I->GetIntegerField(TEXT("loaded"));
+			int32 Wear = 0;
+			I->TryGetNumberField(TEXT("wear"), Wear);
+			Stack.Wear = FMath::Max(0, Wear);
 			// Items removed from the data since the save are dropped.
 			if (FSVGameData::Get().Items.Find(Stack.Item) && Stack.Count > 0)
 			{
@@ -60,6 +63,7 @@ namespace
 		O->SetStringField(TEXT("item"), S.Item.ToString());
 		O->SetNumberField(TEXT("count"), S.Count);
 		O->SetNumberField(TEXT("loaded"), S.Loaded);
+		if (S.Wear > 0) { O->SetNumberField(TEXT("wear"), S.Wear); }
 		return O;
 	}
 
@@ -427,6 +431,11 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 		{
 			Container->SaveIndex = Index;
 			Container->SaveZoneKey = Coord.ToString();
+			if (!bUseSave)
+			{
+				Container->ExtraRollTable = Table->Id;
+				Container->ExtraRollSeed = SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x5ca7ull);
+			}
 			++Spawned;
 		}
 	}
@@ -475,7 +484,7 @@ ASVLootContainer* USVLootSubsystem::DropLooseItems(const FVector& Feet, const TA
 		{
 			for (const FSVItemStack& S : Items)
 			{
-				It->GetContents().Add(Data, S.Item, S.Count, -1, -1.0, S.Loaded);
+				It->GetContents().Add(Data, S.Item, S.Count, -1, -1.0, S.Loaded, S.Wear);
 			}
 			It->SunExposedS = FMath::Min(It->SunExposedS, SunExposedS);
 			It->ServerContentsChanged();

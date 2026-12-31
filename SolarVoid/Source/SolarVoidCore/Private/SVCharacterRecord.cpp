@@ -40,6 +40,7 @@ namespace
 			J->SetStringField(TEXT("item"), S.Item.ToString());
 			J->SetNumberField(TEXT("count"), S.Count);
 			if (S.Loaded > 0) { J->SetNumberField(TEXT("loaded"), S.Loaded); }
+			if (S.Wear > 0) { J->SetNumberField(TEXT("wear"), S.Wear); }
 			Stacks.Add(MakeShared<FJsonValueObject>(J));
 		}
 		O->SetArrayField(TEXT("stacks"), Stacks);
@@ -67,6 +68,9 @@ namespace
 			double Loaded = 0.0;
 			(*J)->TryGetNumberField(TEXT("loaded"), Loaded);
 			S.Loaded = int32(Loaded);
+			double Wear = 0.0;
+			(*J)->TryGetNumberField(TEXT("wear"), Wear);
+			S.Wear = FMath::Max(0, int32(Wear));
 			// Items removed from the data since the save are dropped rather than kept as unknown things.
 			if (Data.Items.Find(S.Item) && S.Count > 0)
 			{
@@ -139,6 +143,12 @@ namespace
 		FJsonVals Choices;
 		for (const FName& Choice : C.AbilityChoices) { Choices.Add(Str(Choice.ToString())); }
 		O->SetArrayField(TEXT("ability_choices"), Choices);
+		TSharedRef<FJsonObject> Skills = MakeShared<FJsonObject>();
+		for (int32 I = 0; I < C.Skills.Values.Num() && I < C.Skills.Names.Num(); ++I)
+		{
+			if (C.Skills.Values[I] > 0.0) { Skills->SetNumberField(C.Skills.Names[I].ToString(), C.Skills.Values[I]); }
+		}
+		O->SetObjectField(TEXT("skills"), Skills);
 		O->SetBoolField(TEXT("placed"), C.bPlaced);
 		O->SetArrayField(TEXT("position"), { Num(C.Position.X), Num(C.Position.Y), Num(C.Position.Z) });
 		O->SetNumberField(TEXT("yaw"), C.Yaw);
@@ -224,6 +234,18 @@ namespace
 			{
 				const FName Id(*Choice->AsString());
 				if (Data.Abilities.Find(Id)) { C.AbilityChoices.Add(Id); }
+			}
+		}
+		// Skills (save version 3); unknown names are dropped, missing ones start at 0.
+		C.Skills = FSVSkillSet();
+		C.Skills.Ensure(Data);
+		const TSharedPtr<FJsonObject>* Skills = nullptr;
+		if (O.TryGetObjectField(TEXT("skills"), Skills))
+		{
+			for (const auto& Pair : (*Skills)->Values)
+			{
+				double SkillValue = 0.0;
+				if (Pair.Value.IsValid() && Pair.Value->TryGetNumber(SkillValue)) { C.Skills.Set(Data, FName(*Pair.Key), SkillValue); }
 			}
 		}
 		C.bPlaced = O.GetBoolField(TEXT("placed"));
@@ -341,6 +363,7 @@ namespace SolarVoid::Characters
 		C.Attributes = FSVAttributeSet::NewCharacter(Data);
 		C.KillsByStage.SetNumZeroed(Data.Echoes.Stages.Num());
 		C.Alignment = Data.Alignment.Start;
+		C.Skills.Ensure(Data);
 		PrepareRespawn(Data, C);
 		OutCharacter = &Account.Characters.Add_GetRef(MoveTemp(C));
 		return true;

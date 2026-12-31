@@ -5,14 +5,18 @@
 class FSVGameData;
 struct FSVLootTable;
 
-/** Some of one item. A firearm carries the rounds in its magazine in Loaded. */
+/**
+ * Some of one item. A firearm carries the rounds in its magazine in Loaded. Wear counts the uses an item with durability
+ * (weapons, GAME_SPEC 8) has had; it is broken at FSVGameData::MaxUses. Only single-item stacks ever wear.
+ */
 struct SOLARVOIDCORE_API FSVItemStack
 {
 	FName Item;
 	int32 Count = 0;
 	int32 Loaded = 0;
+	int32 Wear = 0;
 
-	bool operator==(const FSVItemStack& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded; }
+	bool operator==(const FSVItemStack& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear; }
 };
 
 /**
@@ -29,8 +33,10 @@ public:
 	bool IsEmpty() const { return Stacks.IsEmpty(); }
 	/** How many of Item would fit. */
 	int32 SpaceFor(const FSVGameData& Data, FName Item, int32 MaxSlots, double MaxKg) const;
-	/** Adds as many as fit (up to Count). Loaded applies to a single weapon. Returns how many were added. */
-	int32 Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded = 0);
+	/** Adds as many as fit (up to Count). Loaded and Wear apply to a single weapon. Returns how many were added. */
+	int32 Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded = 0, int32 Wear = 0);
+	/** The stack of Item to use: the first one that is not broken, else the first one, else INDEX_NONE. */
+	int32 FindUsable(const FSVGameData& Data, FName Item) const;
 	/** Removes up to Count, last stacks first. Returns how many were removed. */
 	int32 Remove(FName Item, int32 Count);
 	/** Index of the first stack holding Item, or INDEX_NONE. */
@@ -48,6 +54,7 @@ public:
 
 namespace SolarVoid::Loot
 {
-	/** The contents of one loot box, rolled from a table with a seed (server only, GAME_SPEC 10). */
+	/** The contents of one loot box, rolled from a table with a seed (server only, GAME_SPEC 10). Items with durability come
+	 *  part worn (items.json loot_wear: a fraction of their uses, picked by the seed). */
 	SOLARVOIDCORE_API TArray<FSVItemStack> Roll(const FSVGameData& Data, const FSVLootTable& Table, uint64 Seed);
 }

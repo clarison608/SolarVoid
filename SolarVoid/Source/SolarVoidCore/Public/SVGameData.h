@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "SVZoneCoord.h"
 
+struct FSVItemStack;
+
 /**
  * Balance data loaded at runtime from the JSON files in <Project>/Data (GAME_SPEC 12).
  * Numbers live in those files, never in code. The server reads its own copy from disk,
@@ -357,6 +359,23 @@ struct SOLARVOIDCORE_API FSVProgressionData
 	double AbilityLevelBonus = 0.0;
 	double MaxDamageReduction = 0.0;
 
+	/** Skills (GAME_SPEC 7.4, M6.3): progression.json "skills". */
+	struct FSkills
+	{
+		TArray<FName> Ids;
+		double Max = 100.0;
+		double LevelBonus = 0.0;
+		double RepeatWindowS = 0.0;
+		double RepeatFactor = 1.0;
+		double RepeatFloor = 0.0;
+		TMap<FName, double> Gains;
+		TMap<FName, double> Effects;
+
+		int32 Index(FName Id) const { return Ids.IndexOfByKey(Id); }
+		double Gain(FName Action) const { return Gains.FindRef(Action); }
+		double Effect(FName Name) const { return Effects.FindRef(Name); }
+	} Skills;
+
 	int32 MaxAbilityRank() const { return AbilityRankMultipliers.Num(); }
 	/** Index of an attribute in Attributes, or INDEX_NONE. */
 	int32 AttributeIndex(FName Name) const { return Attributes.IndexOfByKey(Name); }
@@ -435,6 +454,8 @@ enum class ESVWeaponKind : uint8
 {
 	Melee,
 	Firearm,
+	/** M6.3: no magazine; each draw takes one round (arrow) from the inventory. */
+	Bow,
 };
 
 /** One weapon (GAME_SPEC 8, weapons.json). */
@@ -453,6 +474,14 @@ struct SOLARVOIDCORE_API FSVWeaponDef
 	double ReloadS = 0.0;
 	FName Ammo;
 	double SpreadDeg = 0.0;
+	/** Shots per trigger pull, each of Damage (shotgun); 1 for everything else. */
+	int32 Pellets = 1;
+	/** Uses before it breaks at tier common (M6.3), times items.json tier_durability. */
+	int32 Durability = 0;
+	/** Number key that equips it (1-3); pressing it again moves to the next weapon carried on the same key. */
+	int32 Key = 0;
+
+	bool IsRanged() const { return Kind != ESVWeaponKind::Melee; }
 };
 
 /** A placed explosive (GAME_SPEC 8, weapons.json explosives). Damage falls off to half at the edge of the radius. */
@@ -524,6 +553,10 @@ struct SOLARVOIDCORE_API FSVItemData
 	FName LifeItem;
 	TArray<FSVItemDef> Items;
 	TMap<FName, FSVWorldObjectDef> WorldObjects;
+	/** M6.3: multiplies a weapon's durability by its item's tier. */
+	TMap<FName, double> TierDurability;
+	/** M6.3: range of the fraction of its uses a looted item has already had. */
+	FVector2D LootWear = FVector2D::ZeroVector;
 
 	const FSVItemDef* Find(FName Id) const { return Items.FindByPredicate([Id](const FSVItemDef& I) { return I.Id == Id; }); }
 	const FSVWorldObjectDef& WorldObject(FName Id) const;
@@ -544,6 +577,11 @@ struct SOLARVOIDCORE_API FSVAbilityDef
 	double DurationS = 0.0;
 	double Amount = 0.0;
 	ESVAbilityScales Scales = ESVAbilityScales::Strength;
+	/** Shove: reach and cone (M6.3). */
+	double RangeM = 0.0;
+	double ConeDeg = 0.0;
+	/** Farsight: how fast the view moves. */
+	double SpeedMps = 0.0;
 };
 
 struct SOLARVOIDCORE_API FSVAbilityData
@@ -773,6 +811,9 @@ public:
 	bool LoadFromStrings(const TMap<FString, FString>& FileContents, TArray<FString>& OutErrors);
 
 	const FSVVisualDef* FindVisual(FName Id) const;
+	/** Uses an item has before it breaks, 0 if it has no durability (M6.3). */
+	int32 MaxUses(FName Item) const;
+	bool IsBroken(const FSVItemStack& Stack) const;
 	const FSVEchoStageDef* FindEchoStage(int32 Stage) const;
 	const FSVLootTable* FindLootTable(FName Id) const;
 

@@ -245,22 +245,45 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 	const FName Equipped = Body.GetEquipped();
 	if (Equipped.IsNone())
 	{
-		Right.Add(TEXT("Bare hands  (1-3 to equip)"));
+		Right.Add(TEXT("Bare hands  (1 melee, 2 bow/pistol/shotgun, 3 rifles)"));
 	}
 	else
 	{
 		const FSVItemDef* Item = Data.Items.Find(Equipped);
 		const FSVWeaponDef* Weapon = Item ? Data.Weapons.Find(Item->Weapon) : nullptr;
 		FString Line = ItemName(Equipped);
+		// M6.3 durability: of several of the same weapon, the first unbroken one is in hand (as on the server).
+		const FSVNetItem* InHand = nullptr;
+		for (const FSVNetItem& Stack : Body.GetInventory())
+		{
+			if (Stack.Item == Equipped && (!InHand || (InHand->MaxUses > 0 && InHand->Wear >= InHand->MaxUses)))
+			{
+				InHand = &Stack;
+			}
+		}
+		if (InHand && InHand->MaxUses > 0)
+		{
+			const int32 Left = FMath::Max(0, InHand->MaxUses - InHand->Wear);
+			Line += Left == 0 ? FString(TEXT("  BROKEN")) : FString::Printf(TEXT("  [%d%%]"), FMath::CeilToInt32(100.0 * Left / InHand->MaxUses));
+		}
+		if (Weapon && Weapon->Kind == ESVWeaponKind::Bow)
+		{
+			int32 Arrows = 0;
+			for (const FSVNetItem& Stack : Body.GetInventory())
+			{
+				Arrows += Stack.Item == Weapon->Ammo ? Stack.Count : 0;
+			}
+			Line += FString::Printf(TEXT("  %d arrows"), Arrows);
+		}
 		if (Weapon && Weapon->Kind == ESVWeaponKind::Firearm)
 		{
 			int32 Loaded = 0;
 			int32 Spare = 0;
 			for (const FSVNetItem& Stack : Body.GetInventory())
 			{
-				Loaded = Stack.Item == Equipped ? Stack.Loaded : Loaded;
 				Spare += Stack.Item == Weapon->Ammo ? Stack.Count : 0;
 			}
+			Loaded = InHand ? InHand->Loaded : 0;
 			Line += FString::Printf(TEXT("  %d / %d"), Loaded, Spare);
 			if (Body.GetReloadUntil() > ServerNow)
 			{
@@ -283,6 +306,10 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 	{
 		Right.Add(TEXT("New ability slot! Tab to choose"));
 	}
+	if (Body.IsFarsightActive())
+	{
+		Right.Add(TEXT("Farsight: your view is away from your body, which cannot move"));
+	}
 	float RW = 0.0f;
 	for (const FString& Line : Right)
 	{
@@ -292,6 +319,22 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		RW = FMath::Max(RW, W);
 	}
 	DrawPanel(Right, Canvas->ClipX - RW - 44.0f, Canvas->ClipY - Right.Num() * LineH - 36.0f, Amber);
+
+	// Pulse (GAME_SPEC 7.3): every Echo within reach is marked through walls while the ability lasts.
+	double PulseUntil = 0.0;
+	const TArray<FVector_NetQuantize>& Marks = Body.GetPulseMarks(PulseUntil);
+	if (ServerNow < PulseUntil)
+	{
+		for (const FVector& At : Marks)
+		{
+			const FVector Screen = Canvas->Project(At + FVector(0.0, 0.0, 100.0));
+			if (Screen.Z > 0.0 && Screen.X >= 0.0 && Screen.X <= Canvas->ClipX && Screen.Y >= 0.0 && Screen.Y <= Canvas->ClipY)
+			{
+				DrawText(TEXT("[ ! ]"), Alarm, float(Screen.X) - 14.0f, float(Screen.Y) - 8.0f, GEngine->GetMediumFont());
+			}
+		}
+		DrawText(FString::Printf(TEXT("Pulse: %d Echo(es) near"), Marks.Num()), Alarm, Canvas->ClipX * 0.5f - 70.0f, 80.0f, GEngine->GetMediumFont());
+	}
 
 	// Timesense: the zone's exact time left, only while the ability lasts.
 	double ZoneLeft = 0.0;
@@ -363,12 +406,12 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		Panel.Add(TEXT("Carried:"));
 		for (const FSVNetItem& Stack : Body.GetInventory())
 		{
-			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));
+			Panel.Add(FString::Printf(TEXT("   %s x%d%s"), *ItemName(Stack.Item), Stack.Count, Stack.MaxUses > 0 ? *FString::Printf(TEXT(" (%d/%d uses left)"), FMath::Max(0, Stack.MaxUses - Stack.Wear), Stack.MaxUses) : TEXT("")));
 		}
 		Panel.Add(bChest ? TEXT("In the chest:") : TEXT("In the bank:"));
 		for (const FSVNetItem& Stack : Body.GetBank())
 		{
-			Panel.Add(FString::Printf(TEXT("   %s x%d"), *ItemName(Stack.Item), Stack.Count));
+			Panel.Add(FString::Printf(TEXT("   %s x%d%s"), *ItemName(Stack.Item), Stack.Count, Stack.MaxUses > 0 ? *FString::Printf(TEXT(" (%d/%d uses left)"), FMath::Max(0, Stack.MaxUses - Stack.Wear), Stack.MaxUses) : TEXT("")));
 		}
 		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.18f, Amber, true);
 		return;
@@ -391,6 +434,19 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		{
 			Panel.Add(FString::Printf(TEXT("   %-12s %3d   progress %.2f"), *Data.Progression.Attributes[I].ToString(), Values[I], Progress.IsValidIndex(I) ? Progress[I] : 0.0f));
 		}
+		// M6.3 skills (GAME_SPEC 7.4): 0-100, raised through use.
+		const TArray<float>& SkillValues = Body.GetSkills();
+		FString SkillLine = TEXT("Skills:");
+		for (int32 I = 0; I < Data.Progression.Skills.Ids.Num(); ++I)
+		{
+			SkillLine += FString::Printf(TEXT("  %s %.1f"), *Data.Progression.Skills.Ids[I].ToString(), SkillValues.IsValidIndex(I) ? SkillValues[I] : 0.0f);
+			if (I == 3)
+			{
+				Panel.Add(SkillLine);
+				SkillLine = TEXT("       ");
+			}
+		}
+		Panel.Add(SkillLine);
 		Panel.Add(TEXT(""));
 		const TArray<FName>& Choices = Body.GetAbilityChoices();
 		if (!Choices.IsEmpty())
@@ -418,7 +474,7 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 			Panel.Add(FString::Printf(TEXT("First ability slot at level %d"), Data.Progression.AbilitySlotLevels.IsEmpty() ? 0 : Data.Progression.AbilitySlotLevels[0]));
 		}
 		Panel.Add(TEXT(""));
-		Panel.Add(TEXT("Keys: 1-3 weapons, 4 Catalyst, 5 eat, 6 drink, 7 holster, R reload, E use, Shift sprint, Ctrl crouch"));
+		Panel.Add(TEXT("Keys: 1 melee, 2 bow/pistol/shotgun, 3 rifles (again to switch), 4 Catalyst, 5 eat, 6 drink, 7 holster, R reload, E use, Shift sprint, Ctrl crouch"));
 		Panel.Add(TEXT("Group: T invite the player in front, Y accept, M marker; console SVInvite/SVAccept/SVLeave/SVKick <name>"));
 		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.15f, Amber, true);
 	}

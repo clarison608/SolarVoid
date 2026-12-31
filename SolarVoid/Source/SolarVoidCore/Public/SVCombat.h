@@ -54,6 +54,8 @@ public:
 	virtual double SVWeakPointZ() const { return TNumericLimits<double>::Max(); }
 	/** False once dead. */
 	virtual bool SVIsAlive() const { return true; }
+	/** An Echo (skills grow only from use on Echoes, M6.3). */
+	virtual bool SVIsEcho() const { return false; }
 	/** Multiplies this body's movement noise (Agility lowers it, Hush silences it). */
 	virtual double SVNoiseMultiplier() const { return 1.0; }
 	/** Structures (M5): whether this part (component and instance) can take a hit; terrain and props cannot. */

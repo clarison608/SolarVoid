@@ -44,9 +44,21 @@ namespace
 	}
 
 	/** What a piece costs to place: a Claim Marker costs the claim (building.json claim_cost). */
-	TArray<FSVItemCost> CostOf(const FSVGameData& Data, const FSVPieceDef& Def)
+	TArray<FSVItemCost> CostOf(const FSVGameData& Data, const FSVPieceDef& Def, const ASVCharacter& Body)
 	{
-		return Def.Kind == ESVPieceKind::ClaimMarker ? Data.Building.ClaimCost : Def.Cost;
+		if (Def.Kind == ESVPieceKind::ClaimMarker)
+		{
+			return Data.Building.ClaimCost;
+		}
+		// M6.3: the Building skill makes pieces cheaper (rounded up, never below 1). Salvage stays a share of the full cost,
+		// and the data keeps building_cost <= 1 - salvage_fraction, so salvaging never pays back more than was paid.
+		TArray<FSVItemCost> Cost = Def.Cost;
+		const double Reduction = Body.SkillReduction(TEXT("building"), TEXT("building_cost"));
+		for (FSVItemCost& C : Cost)
+		{
+			C.Count = SolarVoid::SkillRules::ReducedCost(C.Count, Reduction);
+		}
+		return Cost;
 	}
 }
 
@@ -124,6 +136,47 @@ void ASVGameMode::BindBuild()
 		ASVGameMode* Self = WeakThis.Get();
 		return Self && Self->HandleGainLife(Body, OutWhy);
 	};
+	// M6.3 Pulse: Echo records near a point, at every simulation level (a body or not).
+	Services->EchoesNear = [WeakThis](const FVector& At, double RadiusCm, TArray<FVector>& Out)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		const USVLifeSubsystem* Life = Self ? Self->GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;
+		if (!Life || !Life->IsRunning())
+		{
+			return;
+		}
+		TArray<int32> Near;
+		Life->GetSim().Near(At, RadiusCm, Near);
+		for (const int32 Index : Near)
+		{
+			const FSVLifeRecord& R = Life->GetSim().At(Index);
+			if (R.IsEcho())
+			{
+				const ASVLifeCharacter* Actor = Life->FindActor(R.Id);
+				Out.Add(Actor ? Actor->GetActorLocation() : R.Position);
+			}
+		}
+	};
+	// M6.3 Scavenging: one more single roll from the box's own table.
+	Services->ExtraLootRoll = [](ASVLootContainer& Box)
+	{
+		const FSVGameData& Data = FSVGameData::Get();
+		const FSVLootTable* Table = Data.FindLootTable(Box.ExtraRollTable);
+		if (!Table)
+		{
+			return false;
+		}
+		FSVLootTable One = *Table;
+		One.Rolls.Min = 1;
+		One.Rolls.Max = 1;
+		const TArray<FSVItemStack> More = SolarVoid::Loot::Roll(Data, One, Box.ExtraRollSeed ^ 0x9e3779b97f4a7c15ull);
+		for (const FSVItemStack& S : More)
+		{
+			Box.GetContents().Add(Data, S.Item, S.Count, -1, -1.0, 0, S.Wear);
+		}
+		Box.ServerContentsChanged();
+		return !More.IsEmpty();
+	};
 }
 
 bool ASVGameMode::HandleGainLife(ASVCharacter& Body, FString& OutWhy)
@@ -159,7 +212,7 @@ void ASVGameMode::HandleBuildPiece(ASVCharacter& Body, FName Piece, const FVecto
 	{
 		return;
 	}
-	const TArray<FSVItemCost> Cost = CostOf(Data, *Def);
+	const TArray<FSVItemCost> Cost = CostOf(Data, *Def, Body);
 	for (const FSVItemCost& C : Cost)
 	{
 		if (Body.GetServerInventory().Count(C.Item) < C.Count)
@@ -185,6 +238,9 @@ void ASVGameMode::HandleBuildPiece(ASVCharacter& Body, FName Piece, const FVecto
 		Body.ClientNotice(TEXT("Missing materials"));
 		return;
 	}
+	// Building trains the Building skill; a piece put up again and again in the same spot counts less each time.
+	Body.ServerSkillGain(TEXT("building"), TEXT("building_piece"),
+		HashCombine(GetTypeHash(FIntVector(FMath::RoundToInt32(Aim.X / 100.0), FMath::RoundToInt32(Aim.Y / 100.0), FMath::RoundToInt32(Aim.Z / 100.0))), GetTypeHash(Piece)));
 	if (Def->Kind == ESVPieceKind::ClaimMarker)
 	{
 		Body.ClientAlert(TEXT("Plot claimed. Build on it within 3 days or it is lost."), false);
@@ -321,7 +377,7 @@ bool ASVGameMode::HandleCheckPlacement(ASVCharacter& Body, FName Piece, const FV
 	{
 		return false;
 	}
-	const TArray<FSVItemCost> Cost = CostOf(Data, *Def);
+	const TArray<FSVItemCost> Cost = CostOf(Data, *Def, Body);
 	for (const FSVItemCost& C : Cost)
 	{
 		if (Body.GetServerInventory().Count(C.Item) < C.Count)

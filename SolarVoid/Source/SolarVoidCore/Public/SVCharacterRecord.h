@@ -34,6 +34,8 @@ struct SOLARVOIDCORE_API FSVCharacterRecord
 	TArray<FSVAbilitySlot> Abilities;
 	/** Abilities offered for the next free slot, waiting for the player's choice. */
 	TArray<FName> AbilityChoices;
+	/** M6.3 (GAME_SPEC 7.4). Kept through deaths like attributes; gone at final death. */
+	FSVSkillSet Skills;
 
 	/** True while its body is in the world or it logged out alive: the next login wakes it where it was (GAME_SPEC 3.4). */
 	bool bPlaced = false;
@@ -76,8 +78,9 @@ struct SOLARVOIDCORE_API FSVMemorial
 /** One player account: character slots, living characters and memorials (GAME_SPEC 6.6). */
 struct SOLARVOIDCORE_API FSVAccount
 {
-	/** 2 (M4): characters gained alignment, citizens_killed and players_killed. Version 1 saves load with the defaults. */
-	static constexpr int32 SaveVersion = 2;
+	/** 2 (M4): characters gained alignment, citizens_killed and players_killed. 3 (M6.3): skills and item wear.
+	 *  Older saves load with the defaults (no skills, unworn items). */
+	static constexpr int32 SaveVersion = 3;
 
 	FString Name;
 	/** Buying the game includes one; admins grant more (GAME_SPEC 6.6, M3). */
