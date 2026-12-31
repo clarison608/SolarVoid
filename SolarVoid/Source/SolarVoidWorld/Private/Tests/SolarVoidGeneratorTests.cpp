@@ -34,7 +34,7 @@ namespace
 		return Req;
 	}
 
-	const FName GenTypes[] = { TEXT("wilderness"), TEXT("town"), TEXT("industrial"), TEXT("anchor") };
+	const FName GenTypes[] = { TEXT("wilderness"), TEXT("town"), TEXT("industrial"), TEXT("anchor"), TEXT("rural"), TEXT("city"), TEXT("military") };
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorDeterministicTest, "SolarVoid.World.Generator.Deterministic", GenTestFlags)
@@ -72,7 +72,12 @@ bool FSVGeneratorDeterministicTest::RunTest(const FString& Parameters)
 		FSVGenRequest OtherSecret = Req;
 		OtherSecret.SecretSeed += 1;
 		const FSVZoneLayout D = FSVZoneGenerator::Generate(Data, OtherSecret);
-		TestEqual(T + TEXT(": the secret seed does not change the visible layout"), D.VisualHash, A.VisualHash);
+		// Loot that cannot be placed reachably makes the generator try the next attempt, so another secret can settle on
+		// another attempt (clients replay whichever the server accepted). For the same attempt the visible layout is the same.
+		AddInfo(FString::Printf(TEXT("%s: attempt %d with the secret, %d with another"), *T, A.Attempt, D.Attempt));
+		FSVGenRequest SameAttempt = OtherSecret;
+		SameAttempt.ReplayAttempt = A.Attempt;
+		TestEqual(T + TEXT(": the secret seed does not change the visible layout of an attempt"), FSVZoneGenerator::Generate(Data, SameAttempt).VisualHash, A.VisualHash);
 	}
 	return true;
 }
@@ -109,8 +114,8 @@ bool FSVGeneratorBordersTest::RunTest(const FString& Parameters)
 		const FZoneCoord B = FSVZoneGenerator::Neighbour(A, Edge);
 		const ESVEdge Back = FSVZoneGenerator::Opposite(Edge);
 
-		FSVGenRequest RA = Request(WorldSeed, A, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, 3)]);
-		FSVGenRequest RB = Request(WorldSeed, B, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, 3)]);
+		FSVGenRequest RA = Request(WorldSeed, A, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
+		FSVGenRequest RB = Request(WorldSeed, B, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
 		// Every tenth pair has one side as a dead zone: borders must hold for those too.
 		if (S % 10 == 0)
 		{
@@ -284,6 +289,87 @@ bool FSVGeneratorRubbleTest::RunTest(const FString& Parameters)
 	}
 	AddError(TEXT("no town generation in 200 produced a collapsing cut building"));
 	return false;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorAllTypesTest, "SolarVoid.World.Generator.AllTypes", GenTestFlags)
+bool FSVGeneratorAllTypesTest::RunTest(const FString& Parameters)
+{
+	// M6.2 (GAME_SPEC 3.2, 4): every zone type that generates must do so reliably within the generator's budgets.
+	FSVGameData Data;
+	if (!LoadData(*this, Data))
+	{
+		return false;
+	}
+	const FSVGenerationSettings& G = Data.Zones.Generation;
+	constexpr int32 Seeds = 60;
+	for (const FSVZoneTypeDef& Type : Data.Zones.Types)
+	{
+		if (!Type.bHasGeneration)
+		{
+			continue;
+		}
+		int32 Dead = 0;
+		int32 Retries = 0;
+		double TotalMs = 0.0;
+		double WorstMs = 0.0;
+		double WorstKb = 0.0;
+		int32 Cells = 0;
+		int32 Buildings = 0;
+		int32 Loot = 0;
+		int32 MaxFloors = 0;
+		TMap<FName, int32> Features;
+		TMap<FString, int32> Why;
+		for (int32 S = 0; S < Seeds; ++S)
+		{
+			FSVRandom Rng(SolarVoid::Seed::Mix(uint64(S) * 31 + 5));
+			const FSVZoneLayout L = FSVZoneGenerator::Generate(Data, Request(Rng.NextU64(), FZoneCoord(Rng.RangeInt(-20, 20), Rng.RangeInt(-20, 20)), Rng.RangeInt(1, 40), Type.Id));
+			Dead += L.DeadZone != EDeadZone::None ? 1 : 0;
+			Retries += FMath::Max(0, L.AttemptsTried - 1);
+			TotalMs += L.GenerationMs;
+			WorstMs = FMath::Max(WorstMs, L.GenerationMs);
+			WorstKb = FMath::Max(WorstKb, L.ApproxBytes() / 1024.0);
+			Buildings += L.Buildings.Num();
+			Loot += L.LootContainers.Num();
+			for (const FSVBuilding& B : L.Buildings)
+			{
+				Cells += B.Cells.Num();
+				MaxFloors = FMath::Max(MaxFloors, B.Floors);
+			}
+			for (const FSVBox& Box : L.Props)
+			{
+				Features.FindOrAdd(Box.Visual) += 1;
+			}
+			for (const FString& F : L.AttemptFailures)
+			{
+				int32 Colon = INDEX_NONE;
+				const FString Reason = F.FindChar(TEXT(':'), Colon) ? F.Mid(Colon + 2).Left(60) : F.Left(60);
+				Why.FindOrAdd(Reason) += 1;
+			}
+		}
+		FString Reasons;
+		for (const TPair<FString, int32>& P : Why)
+		{
+			Reasons += FString::Printf(TEXT(" [%dx %s]"), P.Value, *P.Key);
+		}
+		AddInfo(FString::Printf(TEXT("%s: %d seeds, %d fell back to a dead zone, %d retries, mean %.1f ms, worst %.1f ms, worst %.0f KB; per zone %.1f buildings, %.0f cells, %.1f loot, up to %d floors.%s"),
+			*Type.Id.ToString(), Seeds, Dead, Retries, TotalMs / Seeds, WorstMs, WorstKb, double(Buildings) / Seeds, double(Cells) / Seeds, double(Loot) / Seeds, MaxFloors, *Reasons));
+		TestTrue(*FString::Printf(TEXT("%s: at most 1 in 20 zones falls back to a dead zone"), *Type.Id.ToString()), Dead * 20 <= Seeds);
+		TestTrue(*FString::Printf(TEXT("%s: worst generation within time_budget_s"), *Type.Id.ToString()), WorstMs <= G.TimeBudgetS * 1000.0);
+		TestTrue(*FString::Printf(TEXT("%s: worst layout within memory_budget_mb"), *Type.Id.ToString()), WorstKb <= G.MemoryBudgetMB * 1024.0);
+		if (Type.Loot != TEXT("none"))
+		{
+			TestTrue(*FString::Printf(TEXT("%s: has loot"), *Type.Id.ToString()), Loot > 0);
+		}
+		// M6.2 type character: each feature shows up exactly where the type asks for it.
+		const FString T = Type.Id.ToString();
+		AddInfo(FString::Printf(TEXT("%s features per zone: %.1f vehicles, %.1f crates, %.1f fields, %.1f tanks, %.1f fence pieces"), *T,
+			Features.FindRef(TEXT("prop_vehicle")) / double(Seeds), Features.FindRef(TEXT("prop_crate")) / double(Seeds), Features.FindRef(TEXT("prop_field")) / double(Seeds),
+			Features.FindRef(TEXT("prop_tank")) / double(Seeds), Features.FindRef(TEXT("prop_fence")) / double(Seeds)));
+		TestEqual(T + TEXT(": fields only where asked for"), Features.FindRef(TEXT("prop_field")) > 0, Type.Gen.Fields.Max > 0);
+		TestEqual(T + TEXT(": tanks only where asked for"), Features.FindRef(TEXT("prop_tank")) > 0, Type.Gen.Tanks.Max > 0);
+		TestEqual(T + TEXT(": a perimeter fence only where asked for"), Features.FindRef(TEXT("prop_fence")) > 0, Type.Gen.bPerimeterFence);
+	}
+	return true;
 }
 
 #endif

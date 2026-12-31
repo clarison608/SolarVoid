@@ -289,6 +289,11 @@ private:
 	/** M6: hunting Echoes whose stage commands lower ones, gathered once a second (most of the time there are none, and
 	 *  every Echo asks at every think). */
 	mutable TArray<int32> Commanders;
+	/** The highest Echo stage in each bucket, never too low: raised whenever an Echo enters a bucket or grows, made exact
+	 *  again once a second. Lets the "is anything bigger near?" questions skip buckets with nothing bigger (most of them). */
+	mutable TMap<FIntPoint, uint8> TopStage;
+	void RaiseTop(const FIntPoint& Bucket, const FSVLifeRecord& R) const;
+	bool AnyLargerEchoNear(const FVector& At, double RadiusCm, uint8 Stage) const;
 	void RecountHomeBosses(double Now) const;
 	/** The highest stage the per-zone limits allow this home-bound Echo to grow into (Stage itself if none applies). */
 	int32 CapForHome(const FSVLifeRecord& R, int32 Stage) const;

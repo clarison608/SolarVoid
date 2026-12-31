@@ -308,7 +308,7 @@ bool FSVLifeTravelTest::RunTest(const FString& Parameters)
 		{
 			const bool bInner = Pair.Key.X > R.Data.Region.OriginX && Pair.Key.Y > R.Data.Region.OriginY
 				&& Pair.Key.X < R.Data.Region.OriginX + R.Data.Region.Width - 1 && Pair.Key.Y < R.Data.Region.OriginY + R.Data.Region.Height - 1;
-			if (!bInner || Pair.Value != TEXT("wilderness"))
+			if (!bInner || (Pair.Value != TEXT("wilderness") && Pair.Value != TEXT("rural")))
 			{
 				continue;
 			}
@@ -328,7 +328,7 @@ bool FSVLifeTravelTest::RunTest(const FString& Parameters)
 	}
 	if (WaterZone.X == INDEX_NONE)
 	{
-		AddError(TEXT("no inner wilderness zone with water found"));
+		AddError(TEXT("no inner wilderness or rural zone with water found"));
 		return false;
 	}
 	R.Build(FZoneCoord(WaterZone.X - 1, WaterZone.Y - 1), 3, 3, WaterGeneration, 5);
@@ -472,7 +472,8 @@ bool FSVLifeHungerTest::RunTest(const FString& Parameters)
 	FSVLifeRecord* Small = R.Sim.Find(B);
 	Big->Biomass = 50.0f;
 	Big->bEscapedHome = true;
-	Big->Stage = 3;
+	R.Sim.UpdateStage(*Big); // as the game does: stages only change through UpdateStage
+	TestEqual(TEXT("50 Biomass, escaped: stage 3"), int32(Big->Stage), 3);
 	Small->Hunger = R.Data.Echoes.Sim.HungerMax;
 	Small->Mind = ESVMind::Idle;
 	R.Sim.MoveTo(R.Sim.IndexOf(B), Big->Position + FVector(300.0, 0.0, 0.0), -1.0);

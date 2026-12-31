@@ -50,6 +50,34 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
   rifle (35 x 8/s) does more damage per second than the heavy rifle (120 x 1/s). The heavy rifle needs about a third
   of the rounds (Brute 8 against 25, Apex 150 against 515) but takes longer. The numbers are as specified.
 
+### M6.2 All zone types: my choices ([ASSUMPTION] where marked)
+
+- **Which zones changed type** (`zone_profiles.json`): City (1, 1), Rural (2, 1) and (4, 3), Military (4, 4). The zones
+  the net tests stand in keep their types: Anchor (2, 2), (0, 2), (1, 2), (0, 4) and Industrial (3, 2). A saved zone
+  whose type no longer matches starts fresh at generation 1 (`FSVRegionLifecycle::Init`), so old saves load.
+- **Type character** comes from an optional `features` block per type in `zones.json` [ASSUMPTION, every number]:
+  - Rural: walk-over crop fields (3-6 per zone, 10-22 m), and 70% of props are vehicles.
+  - Industrial: blocking fuel tanks (2-5, 5 m wide, 7 m tall).
+  - Military: a perimeter fence 36 m in from the edge, 2.6 m tall. It has an 8 m gate every 48 m and opens where
+    roads, water or buildings cross it. 60% of props are vehicles.
+  - City: 50% vehicles.
+  - Tower heights, density and loot tiers were already in `zones.json` from M1 and are unchanged.
+- **Industrial loot** has its own table (`industrial`): the high tier, weighted to building materials (spec 3.2
+  "crafting materials"). Fuel waits for vehicles (M6.5).
+- **Generator version 2.** Props changed, so a saved zone from version 1 moves to its next generation rather than
+  rebuild differently from what clients were sent.
+- **Deterministic test:** a different secret seed may settle on a different attempt (the loot of attempt 0 could not be
+  placed reachably), so the test now compares the same attempt under both seeds. Clients replay the server's attempt.
+- **Budget test fixed** (KNOWN_ISSUES #3):
+  - Profiling showed 67% of travel time in `Think`, mostly in the "is a larger Echo near?" scans (keep-away, follow).
+    These visited every record in a 64 m square for each Echo.
+  - Each 32 m bucket now keeps the highest Echo stage in it (`TopStage`). It is raised whenever an Echo enters a bucket
+    or grows, and rebuilt exactly once a second, so it is never too low. The scans skip buckets with nothing larger.
+  - The mean went from 2.04-2.22 ms to 1.47-1.68 ms.
+- **City cost in game** (`Scripts\RunTourTest.ps1`):
+  - Generating a City takes 5-9 ms, and building it on the client 38-39 ms in total, spread over frames (longest step 6.1 ms).
+  - A City collapse and rebuild matched on the client. No frame with a zone swap went over 50 ms (worst 32.6 ms, server).
+
 ## Milestone 5: Building and destruction (started 2026-12-30)
 
 ### Owner rulings

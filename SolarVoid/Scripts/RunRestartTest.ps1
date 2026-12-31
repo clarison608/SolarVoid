@@ -70,7 +70,7 @@ function Get-Snapshot([string]$Log, [string]$Tag) {
     return $Map
 }
 
-# Compares two snapshots. Characters and groups must match exactly; zones exactly unless the zone moved on to a later
+# Compares two snapshots. Characters and groups must match exactly; zones exactly (the clock-driven state may only move forward) unless the zone moved on to a later
 # generation in between (only if its saved collapse time had passed); flags: same pair and fight state, and the time left may
 # only have gone down, by at most $MaxFlagDrop seconds.
 function Compare-Snapshots($Before, $After, [string]$What, [double]$MaxFlagDrop, [string[]]$Skip = @()) {
@@ -87,7 +87,14 @@ function Compare-Snapshots($Before, $After, [string]$What, [double]$MaxFlagDrop,
             $BG = if ($B -match 'gen=(\d+)') { [int]$Matches[1] } else { -1 }
             $AG = if ($A -match 'gen=(\d+)') { [int]$Matches[1] } else { -1 }
             $BC = if ($B -match 'collapse=(\d+)') { [int64]$Matches[1] } else { 0 }
-            if ($AG -eq $BG) { if ($A -ne $B) { $Problems += "$Key changed: '$B' -> '$A'" } }
+            if ($AG -eq $BG) {
+                # The state follows the clock, so it may move on (short-lived types such as Military pass Settled while the
+                # server is down); everything else, the saved timers included, must be exactly the same.
+                $Order = 'Fresh', 'Settled', 'Overrun', 'Critical', 'Fade', 'Void', 'Rebuilding'
+                $BS = if ($B -match 'state=(\w+)') { [array]::IndexOf($Order, $Matches[1]) } else { -1 }
+                $AS = if ($A -match 'state=(\w+)') { [array]::IndexOf($Order, $Matches[1]) } else { -1 }
+                if (($A -replace 'state=\w+', '') -ne ($B -replace 'state=\w+', '') -or $AS -lt $BS) { $Problems += "$Key changed: '$B' -> '$A'" }
+            }
             elseif ($AG -lt $BG -or $BC -gt $Utc) { $Problems += "$Key went from gen $BG to $AG before its collapse time" }
         } elseif ($Key -like 'flag *') {
             $BL = [double]($B -replace '^.*left=', ''); $AL = [double]($A -replace '^.*left=', '')

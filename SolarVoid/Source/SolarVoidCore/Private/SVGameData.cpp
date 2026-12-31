@@ -309,6 +309,18 @@ namespace
 				S.VehicleSizeM = FVector(W, L, H);
 			}
 			S.CrateSizeM = R.Number(G, TEXT("crate_size_m"), C);
+			S.FieldSizeM = R.Range(G, TEXT("field_size_m"), C);
+			S.TankDiameterM = R.Number(G, TEXT("tank_diameter_m"), C);
+			S.TankHeightM = R.Number(G, TEXT("tank_height_m"), C);
+			S.FenceHeightM = R.Number(G, TEXT("fence_height_m"), C);
+			S.FenceThicknessM = R.Number(G, TEXT("fence_thickness_m"), C);
+			S.FenceInsetM = R.Number(G, TEXT("fence_inset_m"), C);
+			S.FenceGateM = R.Number(G, TEXT("fence_gate_m"), C);
+			S.FenceGateEveryM = R.Number(G, TEXT("fence_gate_every_m"), C);
+			if (S.FieldSizeM.Min < 2 || S.TankDiameterM <= 0.0 || S.TankHeightM <= 0.0 || S.FenceHeightM <= 0.0 || S.FenceThicknessM <= 0.0 || S.FenceGateM <= 0.0 || S.FenceGateEveryM <= S.FenceGateM)
+			{
+				R.Error(C, TEXT("feature sizes: field_size_m at least 2, tank and fence sizes above 0, fence_gate_every_m above fence_gate_m"));
+			}
 			S.DeadZoneShapeSizeM = R.Range(G, TEXT("dead_zone_shape_size_m"), C);
 			if (const FJsonArr* V = R.Array(G, TEXT("rubble_chunk_fraction"), C))
 			{
@@ -394,6 +406,16 @@ namespace
 					P.Props = R.Range(G, TEXT("props"), GCtx);
 					P.Trees = R.Range(G, TEXT("trees"), GCtx);
 					P.AnimalShare = R.Number(G, TEXT("animal_share"), GCtx);
+					if (G.IsValid() && G->HasField(TEXT("features")))
+					{
+						const FJsonObj F = R.Object(G, TEXT("features"), GCtx);
+						const FString FCtx = GCtx + TEXT(".features");
+						P.VehicleShare = R.OptionalNumber(F, TEXT("vehicle_share"), FCtx, 0.4);
+						if (F.IsValid() && F->HasField(TEXT("fields"))) { P.Fields = R.Range(F, TEXT("fields"), FCtx); }
+						if (F.IsValid() && F->HasField(TEXT("tanks"))) { P.Tanks = R.Range(F, TEXT("tanks"), FCtx); }
+						P.bPerimeterFence = FReader::OptionalBool(F, TEXT("perimeter_fence"), false);
+						if (P.VehicleShare < 0.0 || P.VehicleShare > 1.0) { R.Error(FCtx + TEXT(".vehicle_share"), TEXT("must be 0-1")); }
+					}
 					if (P.WaterChance > 1.0) { R.Error(GCtx + TEXT(".water_chance"), TEXT("must be 0-1")); }
 					if (P.CutBuildingChance > 1.0) { R.Error(GCtx + TEXT(".cut_building_chance"), TEXT("must be 0-1")); }
 					if (P.AnimalShare > 1.0) { R.Error(GCtx + TEXT(".animal_share"), TEXT("must be 0-1")); }
@@ -1483,7 +1505,7 @@ namespace
 		{
 			Errors.Add(TEXT("zones.json: generation.cell_size_m must divide server.json zone_size_m exactly"));
 		}
-		for (const TCHAR* Needed : { TEXT("road"), TEXT("water"), TEXT("void"), TEXT("rubble_blocker"), TEXT("prop_vehicle"), TEXT("prop_crate"), TEXT("prop_tree"), TEXT("prop_remains") })
+		for (const TCHAR* Needed : { TEXT("road"), TEXT("water"), TEXT("void"), TEXT("rubble_blocker"), TEXT("prop_vehicle"), TEXT("prop_crate"), TEXT("prop_tree"), TEXT("prop_remains"), TEXT("prop_field"), TEXT("prop_tank"), TEXT("prop_fence") })
 		{
 			if (!Data.FindVisual(FName(Needed)))
 			{

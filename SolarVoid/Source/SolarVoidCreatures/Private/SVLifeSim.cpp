@@ -46,6 +46,7 @@ void FSVLifeSim::Init(const FSVGameData& InData, FSVRegionNav& InNav, FSVLifeWor
 	Records.Empty();
 	IdToIndex.Reset();
 	Buckets.Reset();
+	TopStage.Reset();
 	Origins.Reset();
 	Noises.Reset();
 	NextId = 1;
@@ -66,7 +67,35 @@ int32 FSVLifeSim::Add(FSVLifeRecord&& Record)
 	const int32 Index = Records.Add(MoveTemp(Record));
 	IdToIndex.Add(Id, Index);
 	Buckets.FindOrAdd(Bucket).Add(Index);
+	RaiseTop(Bucket, Records[Index]);
 	return Index;
+}
+
+void FSVLifeSim::RaiseTop(const FIntPoint& Bucket, const FSVLifeRecord& R) const
+{
+	if (R.IsEcho())
+	{
+		uint8& Top = TopStage.FindOrAdd(Bucket);
+		Top = FMath::Max(Top, R.Stage);
+	}
+}
+
+bool FSVLifeSim::AnyLargerEchoNear(const FVector& At, double RadiusCm, uint8 Stage) const
+{
+	const FIntPoint Min = BucketOf(At - FVector(RadiusCm, RadiusCm, 0.0));
+	const FIntPoint Max = BucketOf(At + FVector(RadiusCm, RadiusCm, 0.0));
+	for (int32 Y = Min.Y; Y <= Max.Y; ++Y)
+	{
+		for (int32 X = Min.X; X <= Max.X; ++X)
+		{
+			const uint8* Top = TopStage.Find(FIntPoint(X, Y));
+			if (Top && *Top > Stage)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void FSVLifeSim::Remove(int32 Index)
@@ -92,6 +121,7 @@ void FSVLifeSim::Rebucket(int32 Index, const FVector& From, const FVector& To)
 			List->RemoveSingleSwap(Index);
 		}
 		Buckets.FindOrAdd(B).Add(Index);
+		RaiseTop(B, Records[Index]);
 	}
 }
 
@@ -282,6 +312,12 @@ void FSVLifeSim::UpdateStage(FSVLifeRecord& R) const
 			Commanders.AddUnique(Index);
 		}
 	}
+	if (Stage > R.Stage)
+	{
+		FSVLifeRecord Grown = R;
+		Grown.Stage = uint8(Stage);
+		RaiseTop(BucketOf(R.Position), Grown);
+	}
 	if (Stage != R.Stage)
 	{
 		const double OldMax = Data->Echoes.StageDef(R.Stage).HP;
@@ -300,10 +336,12 @@ void FSVLifeSim::RecountHomeBosses(double Now) const
 	HomeBossCountedAt = Now;
 	HomeBossCounts.Reset();
 	Commanders.Reset();
+	TopStage.Reset();
 	const int32 Size = Data->Echoes.Stages.Num() + 1;
 	for (auto It = Records.CreateConstIterator(); It; ++It)
 	{
 		const FSVLifeRecord& O = *It;
+		RaiseTop(BucketOf(O.Position), O);
 		if (O.IsEcho() && Data->Echoes.StageDef(O.Stage).bCommands)
 		{
 			Commanders.Add(It.GetIndex());
@@ -751,7 +789,7 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 	}
 
 	// Smaller Echoes are wary of larger ones (owner ruling), unless starving.
-	if (!bStarving)
+	if (!bStarving && AnyLargerEchoNear(R.Position, S.KeepAwayM * CmPerM, R.Stage))
 	{
 		const uint8 MyStage = R.Stage;
 		const int32 Larger = NearestOf(S.KeepAwayM * CmPerM, [MyStage](const FSVLifeRecord& O) { return O.IsEcho() && O.Stage > MyStage; });
@@ -854,7 +892,7 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 		}
 	}
 	// Smaller Echoes trail a larger one at a distance (owner ruling).
-	if (Unit(R.Id ^ 0xf011ull) < S.FollowChance)
+	if (Unit(R.Id ^ 0xf011ull) < S.FollowChance && AnyLargerEchoNear(R.Position, S.FollowDistanceM * 2.5 * CmPerM, R.Stage))
 	{
 		const uint8 MyStage = R.Stage;
 		double LeaderD = 0.0;
@@ -1242,6 +1280,7 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 	// GAME_SPEC 5.5 step 4: Distance = StageSpeed x 0.5 x ElapsedSeconds.
 	const double Budget = SpeedMps(Records[Index]) * CmPerM * S.TravelSpeedFactor * Elapsed;
 	const bool bRouted = FollowRoute(Index, Budget);
+
 	{
 		// Walled in: no route at all, or the route ends at the nearest open ground short of the goal and the Echo is there.
 		const FSVLifeRecord& M = Records[Index];
@@ -1259,6 +1298,7 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 		ScheduleTurn(Records[Index], Now);
 	}
 }
+
 
 bool FSVLifeSim::PressesThroughWalls(const FSVLifeRecord& R) const
 {

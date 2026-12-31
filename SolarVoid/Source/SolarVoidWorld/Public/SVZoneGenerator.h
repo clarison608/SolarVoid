@@ -38,7 +38,7 @@ class SOLARVOIDWORLD_API FSVZoneGenerator
 {
 public:
 	/** Bump whenever a change alters layouts for the same seed. */
-	static constexpr int32 Version = 1;
+	static constexpr int32 Version = 2;
 
 	static FSVZoneLayout Generate(const FSVGameData& Data, const FSVGenRequest& Request);
 

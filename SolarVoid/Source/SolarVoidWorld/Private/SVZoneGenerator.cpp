@@ -821,7 +821,7 @@ namespace
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
 			{
 				FSVBox Box;
-				const bool bVehicle = !Roads.IsEmpty() && Rng.NextUnit() < 0.4;
+				const bool bVehicle = !Roads.IsEmpty() && Rng.NextUnit() < P.VehicleShare;
 				if (bVehicle)
 				{
 					const FSegment& Road = Roads[Rng.RangeInt(0, Roads.Num() - 1)];
@@ -868,6 +868,123 @@ namespace
 				Box.Center.Z = L.HeightAt(X, Y) + Box.HalfExtent.Z;
 				L.Props.Add(Box);
 				break;
+			}
+		}
+
+		// M6.2 type character (GAME_SPEC 3.2 notes). A separate stream, so types without features keep their old layouts.
+		FSVRandom FeatureRng(PropSeed ^ 0xFEA7u);
+		auto Clear = [&](double X, double Y, double HalfX, double HalfY, double Pad)
+		{
+			for (double DX : { -HalfX, 0.0, HalfX })
+			{
+				for (double DY : { -HalfY, 0.0, HalfY })
+				{
+					const double PX = X + DX;
+					const double PY = Y + DY;
+					if (PX < 2.0 || PY < 2.0 || PX > C.Size - 2.0 || PY > C.Size - 2.0 || C.InKeepout(PX, PY, Pad) || InAnyRect(Buildings, PX, PY, Pad))
+					{
+						return false;
+					}
+					const int32 Idx = C.NearestVertex(PX, PY);
+					if (L.Road[Idx] || L.IsWater(Idx % C.N, Idx / C.N))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+		// Rural farms: flat crop fields, walked over (they do not block).
+		const int32 Fields = P.Fields.Max > 0 ? FeatureRng.RangeInt(P.Fields.Min, P.Fields.Max) : 0;
+		for (int32 K = 0; K < Fields; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				const double W = FeatureRng.RangeInt(G.FieldSizeM.Min, G.FieldSizeM.Max);
+				const double H = FeatureRng.RangeInt(G.FieldSizeM.Min, G.FieldSizeM.Max);
+				const double X = RandRange(FeatureRng, W, C.Size - W);
+				const double Y = RandRange(FeatureRng, H, C.Size - H);
+				if (!Clear(X, Y, W * 0.5, H * 0.5, 1.0))
+				{
+					continue;
+				}
+				FSVBox& Field = L.Props.AddDefaulted_GetRef();
+				Field.HalfExtent = FVector(W * 0.5, H * 0.5, 0.08);
+				Field.Center = FVector(X, Y, L.HeightAt(X, Y) + 0.02);
+				Field.Visual = TEXT("prop_field");
+				Field.bBlocking = false;
+				break;
+			}
+		}
+		// Industrial fuel: storage tanks.
+		const int32 Tanks = P.Tanks.Max > 0 ? FeatureRng.RangeInt(P.Tanks.Min, P.Tanks.Max) : 0;
+		for (int32 K = 0; K < Tanks; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				const double R = G.TankDiameterM * 0.5;
+				const double X = RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
+				const double Y = RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
+				if (!Clear(X, Y, R, R, 2.0))
+				{
+					continue;
+				}
+				FSVBox& Tank = L.Props.AddDefaulted_GetRef();
+				Tank.HalfExtent = FVector(R, R, G.TankHeightM * 0.5);
+				Tank.Center = FVector(X, Y, L.HeightAt(X, Y) + G.TankHeightM * 0.5 - 0.2);
+				Tank.Visual = TEXT("prop_tank");
+				break;
+			}
+		}
+		// Military: a fence round the base, open where roads cross it and every fence_gate_every_m.
+		if (P.bPerimeterFence && G.FenceInsetM > 0.0 && C.Size > G.FenceInsetM * 2.0 + G.FenceGateEveryM)
+		{
+			const double Lo = G.FenceInsetM;
+			const double Hi = C.Size - G.FenceInsetM;
+			const double Step = 2.0;
+			for (int32 Side = 0; Side < 4; ++Side)
+			{
+				const bool bAlongX = Side < 2;
+				const double Fixed = (Side % 2 == 0) ? Lo : Hi;
+				double RunStart = -1.0;
+				auto Flush = [&](double End)
+				{
+					if (RunStart >= 0.0 && End - RunStart >= Step)
+					{
+						const double Mid = (RunStart + End) * 0.5;
+						const double X = bAlongX ? Mid : Fixed;
+						const double Y = bAlongX ? Fixed : Mid;
+						FSVBox& Fence = L.Props.AddDefaulted_GetRef();
+						Fence.HalfExtent = bAlongX ? FVector((End - RunStart) * 0.5, G.FenceThicknessM * 0.5, G.FenceHeightM * 0.5)
+							: FVector(G.FenceThicknessM * 0.5, (End - RunStart) * 0.5, G.FenceHeightM * 0.5);
+						Fence.Center = FVector(X, Y, L.HeightAt(X, Y) + G.FenceHeightM * 0.5 - 0.3);
+						Fence.Visual = TEXT("prop_fence");
+					}
+					RunStart = -1.0;
+				};
+				for (double T = Lo; T < Hi; T += Step)
+				{
+					const double X = bAlongX ? T : Fixed;
+					const double Y = bAlongX ? Fixed : T;
+					const int32 Idx = C.NearestVertex(X, Y);
+					const double Along = T - Lo;
+					const bool bGate = FMath::Fmod(Along, G.FenceGateEveryM) < G.FenceGateM;
+					const bool bOpen = bGate || L.Road[Idx] || L.IsWater(Idx % C.N, Idx / C.N) || InAnyRect(Buildings, X, Y, 1.0) || C.InKeepout(X, Y, 1.0);
+					// Long runs are cut into pieces of at most 12 m (a fence on uneven ground follows it piece by piece).
+					if (bOpen)
+					{
+						Flush(T);
+					}
+					else if (RunStart < 0.0)
+					{
+						RunStart = T;
+					}
+					else if (T + Step - RunStart > 12.0)
+					{
+						Flush(T + Step);
+					}
+				}
+				Flush(Hi);
 			}
 		}
 	}

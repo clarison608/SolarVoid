@@ -58,6 +58,14 @@ struct SOLARVOIDCORE_API FSVZoneGenParams
 	FSVIntRange Props;
 	FSVIntRange Trees;
 	double AnimalShare = 0.0;
+	/** M6.2 type character (GAME_SPEC 3.2 notes), from the optional "features" block. Share of props that are vehicles. */
+	double VehicleShare = 0.4;
+	/** Rural farms: flat crop fields players walk over. */
+	FSVIntRange Fields;
+	/** Industrial fuel: storage tanks. */
+	FSVIntRange Tanks;
+	/** Military: a fence round the base, open at roads and gates. */
+	bool bPerimeterFence = false;
 };
 
 struct SOLARVOIDCORE_API FSVZoneTypeDef
@@ -109,6 +117,15 @@ struct SOLARVOIDCORE_API FSVGenerationSettings
 	double TreeSpacingM = 0.0;
 	FVector VehicleSizeM = FVector::ZeroVector;
 	double CrateSizeM = 0.0;
+	/** M6.2 features: field side lengths; tank diameter and height; the perimeter fence. */
+	FSVIntRange FieldSizeM;
+	double TankDiameterM = 0.0;
+	double TankHeightM = 0.0;
+	double FenceHeightM = 0.0;
+	double FenceThicknessM = 0.0;
+	double FenceInsetM = 0.0;
+	double FenceGateM = 0.0;
+	double FenceGateEveryM = 0.0;
 	FSVIntRange DeadZoneShapeSizeM;
 	double RubbleChunkMin = 0.0;
 	double RubbleChunkMax = 0.0;

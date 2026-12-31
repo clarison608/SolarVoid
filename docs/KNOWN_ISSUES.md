@@ -32,11 +32,3 @@ Open problems that are worked around or intermittent. Add an entry when a proble
 - **Possibly** the same drift as issue 1 (a swing at a copy in the wrong place reaching C), but not confirmed.
 - **Next time:** keep the logs (`RunNetTest.ps1 -Pvp`, then copy `Saved/Logs/Scripts/NetTest_*.log` before the next
   test) and read the server's `SVPvpHit` lines for who hit C, and the clients' `SVProxySnap` lines.
-
-## 3. The 50,000-record budget test is at its limit on this machine
-
-- **Seen:** M6.1. `SolarVoid.Creatures.Life.Budget50000Records` needs a mean under 2 ms per tick. The committed M5
-  code measured 1.84, 1.97 and 1.84 ms here; M6.1 measured 1.77-2.07 ms. So it fails now and then on run-to-run
-  noise, not because M6.1 added cost.
-- **Next:** profile the travel logic (`FSVLifeSim::TravelUpdate`, `Near`) for a real margin, or run the test on a
-  quiet machine. The budget is not loosened.

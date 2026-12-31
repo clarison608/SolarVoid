@@ -91,6 +91,11 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
+	/** M6.2 zone tour (Scripts/RunTourTest.ps1, SVNetCheckTour.cpp). */
+	bool bTour = false;
+	void TickTour(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	bool bTourAsked = false;
+	double TourSeenAt = -1.0;
 	/** M6.1 stages check (Scripts/RunStagesTest.ps1). */
 	bool bStages = false;
 	void TickStages(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);

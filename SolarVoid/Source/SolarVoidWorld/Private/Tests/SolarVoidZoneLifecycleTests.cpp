@@ -1,4 +1,4 @@
-﻿#include "Engine/Engine.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "SVGameData.h"
@@ -61,9 +61,10 @@ bool FSVZoneLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("anchor never ages"), StateAt(FZoneCoord(2, 2), L * 100.0), EZoneState::Fresh);
 
 	// Two neighbours with equal timers collapse in the same step.
-	const FZoneCoord A(1, 2);
-	const FZoneCoord B(1, 1);
-	TestEqual(TEXT("(1,1) is also a town"), Data.Region.TypeAt(B), FName(TEXT("town")));
+	const FZoneCoord A(2, 3);
+	const FZoneCoord B(3, 3);
+	TestEqual(TEXT("(2,3) is a town"), Data.Region.TypeAt(A), FName(TEXT("town")));
+	TestEqual(TEXT("(3,3) is also a town"), Data.Region.TypeAt(B), FName(TEXT("town")));
 	Life.SetCollapseIn(A, 30.0, T0);
 	Life.SetCollapseIn(B, 30.0, T0);
 	FSVLifecycleEvents Before = Life.Step(At(29.0));
