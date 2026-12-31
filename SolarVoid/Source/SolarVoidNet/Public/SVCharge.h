@@ -25,6 +25,8 @@ public:
 	TFunction<void(ASVCharge& Charge)> OnExploded;
 	FName GetExplosive() const { return Explosive; }
 	const FString& GetOwnerKey() const { return OwnerKey; }
+	/** Server: seconds until it goes off. */
+	float GetFuseLeft() const { return GetWorldTimerManager().GetTimerRemaining(Fuse); }
 
 private:
 	void Explode();

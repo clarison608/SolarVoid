@@ -14,6 +14,7 @@ class ASVCharacter;
 class ASVPlayerController;
 class ASVPlayerState;
 struct FSVEchoKill;
+struct FSVExplosiveDef;
 struct FSVPersonKill;
 struct FSVPlayerServices;
 struct FSVPlacedPiece;
@@ -108,7 +109,11 @@ public:
 	/** Moves the player to the first clear plot of their Anchor, counted from the east edge, OffsetXM east of its centre (test). */
 	FString AdminGoToPlot(const FString& Target, double OffsetXM);
 	/** Builds a closed ring of chests with a Bank in it around the player (Anchor wipe test). */
-	FString AdminBuildRing(const FString& Target);
+	FString AdminBuildRing(const FString& Target, bool bCore);
+	/** Test (M5 explosives): around the charge the player just set, a wall for cover, another player, an Echo and a person in the open, and an Echo behind the wall. */
+	FString AdminBlastSetup(const FString& Target, const FString& Other);
+	/** Test (M5 Core): the nearest piece of this kind within 30 m of the player breaks as if Echoes broke it. */
+	FString AdminBreakPiece(const FString& Target, FName Piece, bool bAnywhereInZone = false);
 	FString AdminDropAt(const FString& Target, double ForwardM, FName Item, int32 Count);
 	FString GroupInfo() const;
 	/** Saves everything (characters, social, loot, zones, life), then logs one "SVSnap: <tag> ..." line per zone, character,
@@ -182,6 +187,14 @@ private:
 	void HandlePlotLost(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double Unused);
 	void WarnPlots(const FString& Key);
 	void GiveOrDrop(ASVCharacter& Body, const TArray<FSVItemCost>& Items);
+	/** Owner ruling (M5): the Core each player is moving (zone, piece id), set when they start the move. */
+	bool HandleMoveCore(ASVCharacter& Body, const FVector& Aim, double Yaw, FString& OutWhy);
+	bool HandleCheckPlacement(ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw, bool bMoveCore, FString& OutWhy) const;
+	void HandleCoreLost(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double SecondsLeft);
+	void HandleCoreRestored(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double Unused);
+	/** Owner ruling (M5): an explosion hurts every living thing in its radius that it can reach (walls give cover). Returns bodies hit. */
+	int32 ExplodeOnBodies(const FVector& Center, const FVector& Normal, const FSVExplosiveDef& Def, const FString& OwnerKey);
+	TMap<FString, TPair<FZoneCoord, int32>> CoreMoves;
 	/** Bank and chest actors standing for built pieces. */
 	TMap<TPair<FZoneCoord, int32>, TWeakObjectPtr<AActor>> PieceActors;
 	/** Owner ruling 2026-12-29: players inside a collapsing zone die and respawn at a random ground point in a Fresh zone. */

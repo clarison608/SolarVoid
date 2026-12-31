@@ -212,4 +212,56 @@ bool FSVBuildRulesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVBuildCoreTest, "SolarVoid.Core.M5.CoreAndExplosives", SVTestFlags)
+bool FSVBuildCoreTest::RunTest(const FString& Parameters)
+{
+	using namespace SolarVoid::BuildRules;
+	FSVGameData Data;
+	if (!LoadBuildData(*this, Data))
+	{
+		return false;
+	}
+	const FSVPieceDef* Core = Data.Building.FirstOfKind(ESVPieceKind::Core);
+	TestNotNull(TEXT("building.json has a Core"), Core);
+
+	// Owner ruling: one Core per plot, built first.
+	FString Why;
+	TestTrue(TEXT("a Core may go on a plot without one"), CoreAllows(ESVPieceKind::Core, false, Why));
+	TestFalse(TEXT("a second Core is refused"), CoreAllows(ESVPieceKind::Core, true, Why));
+	TestFalse(TEXT("a wall before the Core is refused"), CoreAllows(ESVPieceKind::Wall, false, Why));
+	TestTrue(TEXT("a wall after the Core is fine"), CoreAllows(ESVPieceKind::Wall, true, Why));
+	TestTrue(TEXT("the Claim Marker needs no Core"), CoreAllows(ESVPieceKind::ClaimMarker, false, Why));
+
+	// Falling apart: within core_fall_apart_hours (time_scale applied), full health for every piece.
+	const double Window = CoreFallApartSeconds(Data);
+	TestEqual(TEXT("fall apart window is hours / time_scale"), Window, Data.Building.CoreFallApartHours * 3600.0 / Data.Server.TimeScale, 1e-6);
+	TestEqual(TEXT("a full piece is gone exactly at the end of the window"), FallApartPerSecond(Data, 900.0) * Window, 900.0, 1e-6);
+
+	const int64 T0 = FDateTime(2027, 1, 1).GetTicks();
+	FSVPlotState Plot;
+	OnCoreLost(Plot, T0);
+	TestFalse(TEXT("an unowned plot does not fall apart"), Plot.IsFallingApart());
+	Plot.Owner = TEXT("owner");
+	OnCoreLost(Plot, T0);
+	TestTrue(TEXT("an owned plot falls apart when its Core breaks"), Plot.IsFallingApart());
+	const int64 Half = T0 + int64(Window * 0.5 * ETimespan::TicksPerSecond);
+	TestEqual(TEXT("half the window left halfway"), FallApartSecondsLeft(Data, Plot, Half), Window * 0.5, 0.01);
+	OnCoreLost(Plot, Half);
+	TestEqual(TEXT("a second break does not restart the clock"), FallApartSecondsLeft(Data, Plot, Half), Window * 0.5, 0.01);
+	TestFalse(TEXT("not lost while something stands"), LostToFallingApart(Plot, 3));
+	TestTrue(TEXT("lost once nothing stands"), LostToFallingApart(Plot, 0));
+	TestTrue(TEXT("a new Core stops it"), OnCoreBuilt(Plot));
+	TestFalse(TEXT("no longer falling"), Plot.IsFallingApart());
+	TestFalse(TEXT("an empty plot with a Core history is not lost by this rule"), LostToFallingApart(Plot, 0));
+	TestFalse(TEXT("a Core on a whole base changes nothing"), OnCoreBuilt(Plot));
+
+	// Explosives (owner ruling): never structures in Anchors; full damage at the centre, half at the edge, none beyond.
+	TestFalse(TEXT("no structure damage in Anchors"), ExplosiveDamagesStructure(true));
+	TestTrue(TEXT("structure damage elsewhere"), ExplosiveDamagesStructure(false));
+	TestEqual(TEXT("centre"), ExplosionDamageAt(300.0, 400.0, 0.0), 300.0, 1e-6);
+	TestEqual(TEXT("edge"), ExplosionDamageAt(300.0, 400.0, 400.0), 150.0, 1e-6);
+	TestEqual(TEXT("beyond"), ExplosionDamageAt(300.0, 400.0, 401.0), 0.0, 1e-6);
+	return true;
+}
+
 #endif

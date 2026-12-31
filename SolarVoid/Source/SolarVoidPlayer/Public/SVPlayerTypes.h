@@ -145,6 +145,8 @@ enum class ESVStructureOp : uint8
 {
 	Salvage,
 	Repair,
+	/** Owner ruling (M5): start moving your Core (the one in view). */
+	MoveCore,
 };
 
 struct SOLARVOIDPLAYER_API FSVPlayerServices
@@ -170,6 +172,10 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<void(ASVCharacter& Body, FName Piece, const FVector& AimCm, double YawDeg)> BuildPiece;
 	/** M5: salvage or repair the piece seen from EyeCm along Dir. */
 	TFunction<void(ASVCharacter& Body, ESVStructureOp Op, const FVector& EyeCm, const FVector& Dir)> StructureOp;
+	/** M5: move the Core this player started moving (StructureOp MoveCore) to AimCm. False (and why) leaves it where it was. */
+	TFunction<bool(ASVCharacter& Body, const FVector& AimCm, double YawDeg, FString& OutWhy)> MoveCore;
+	/** M5: would this piece (or the Core being moved) fit at AimCm? For the green or red outline. */
+	TFunction<bool(ASVCharacter& Body, FName Piece, const FVector& AimCm, double YawDeg, bool bMoveCore, FString& OutWhy)> CheckPlacement;
 	/** M5: place an explosive from the inventory where the view meets the world. True if placed (the game mode took the item). */
 	TFunction<bool(ASVCharacter& Body, const FSVItemDef& Item, const FVector& EyeCm, const FVector& Dir)> PlaceExplosive;
 	/** M5: may this player open this chest (Anchor plots: only the owner)? */

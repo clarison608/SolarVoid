@@ -462,8 +462,12 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBlastBuilding(A[0], FCString::Atoi(*Arg(A, 1, TEXT("1")))); });
 			Add(TEXT("sv.Admin.GoToPlot"), TEXT("sv.Admin.GoToPlot <me|player> [offset_x_m]: move to the first clear plot of this Anchor, counted from its east edge (test)."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToPlot(A[0], FCString::Atod(*Arg(A, 1, TEXT("0")))); });
-			Add(TEXT("sv.Admin.BuildRing"), TEXT("sv.Admin.BuildRing <me|player>: a closed ring of chests and a Bank around the player (test)."), 1,
-				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBuildRing(A[0]); });
+			Add(TEXT("sv.Admin.BuildRing"), TEXT("sv.Admin.BuildRing <me|player> [core]: a closed ring of chests and a Bank (and the plot's Core on its east side) around the player (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBuildRing(A[0], Arg(A, 1).Equals(TEXT("core"), ESearchCase::IgnoreCase)); });
+			Add(TEXT("sv.Admin.BlastSetup"), TEXT("sv.Admin.BlastSetup <me|player> <other player>: around the player's charge, a wall, the other player, an Echo and a person in the open and an Echo behind the wall (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBlastSetup(A[0], A[1]); });
+			Add(TEXT("sv.Admin.BreakPiece"), TEXT("sv.Admin.BreakPiece <me|player> <piece> [any]: the nearest such piece within 30 m (any: anywhere in the player's zone) breaks as if Echoes broke it (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminBreakPiece(A[0], FName(*A[1]), A.Num() > 2 && A[2].Equals(TEXT("any"), ESearchCase::IgnoreCase)); });
 			Add(TEXT("sv.Build.Info"), TEXT("sv.Build.Info: building and destruction counters and zones with structures (GAME_SPEC 9)."), 0,
 				[](ASVGameMode& M, const TArray<FString>&) { return M.AdminBuildInfo(); });
 			Add(TEXT("sv.Pvp.Info"), TEXT("sv.Pvp.Info: PvP flags, fights and counts (GAME_SPEC 10.1)."), 0,

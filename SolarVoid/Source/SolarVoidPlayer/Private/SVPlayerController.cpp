@@ -74,6 +74,7 @@ void ASVPlayerController::CreateInputObjects()
 	BuildAction = NewAction(TEXT("IA_Build"), false);
 	SalvageAction = NewAction(TEXT("IA_Salvage"), false);
 	RepairAction = NewAction(TEXT("IA_Repair"), false);
+	MoveCoreAction = NewAction(TEXT("IA_MoveCore"), false);
 	WheelUpAction = NewAction(TEXT("IA_WheelUp"), false);
 	WheelDownAction = NewAction(TEXT("IA_WheelDown"), false);
 
@@ -114,6 +115,7 @@ void ASVPlayerController::CreateInputObjects()
 	MappingContext->MapKey(BuildAction, EKeys::B);
 	MappingContext->MapKey(SalvageAction, EKeys::X);
 	MappingContext->MapKey(RepairAction, EKeys::V);
+	MappingContext->MapKey(MoveCoreAction, EKeys::H);
 	MappingContext->MapKey(WheelUpAction, EKeys::MouseScrollUp);
 	MappingContext->MapKey(WheelDownAction, EKeys::MouseScrollDown);
 
@@ -172,9 +174,10 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindActionValueLambda(FireAction, ETriggerEvent::Triggered, [this](const FInputActionValue&) { Fire(); });
 	Input->BindActionValueLambda(ReloadAction, ETriggerEvent::Started, [this](const FInputActionValue&)
 	{
-		if (bBuildMode)
+		const ASVCharacter* Body = GetSVCharacter();
+		if (bBuildMode || (Body && Body->IsMovingCore()))
 		{
-			BuildYaw = FRotator::NormalizeAxis(BuildYaw + 90.0); // R turns the piece in build mode
+			BuildYaw = FRotator::NormalizeAxis(BuildYaw + 90.0); // R turns the piece in build mode (or the Core being moved)
 		}
 		else if (ASVCharacter* C = GetSVCharacter())
 		{
@@ -184,6 +187,7 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindActionValueLambda(BuildAction, ETriggerEvent::Started, [this](const FInputActionValue&) { ToggleBuild(); });
 	Input->BindActionValueLambda(SalvageAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Salvage); } });
 	Input->BindActionValueLambda(RepairAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Repair); } });
+	Input->BindActionValueLambda(MoveCoreAction, ETriggerEvent::Started, [this](const FInputActionValue&) { ToggleCoreMove(); });
 	Input->BindActionValueLambda(WheelUpAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(1); });
 	Input->BindActionValueLambda(WheelDownAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(-1); });
 	Input->BindActionValueLambda(InteractAction, ETriggerEvent::Started, [this](const FInputActionValue&) { Interact(); });
@@ -219,10 +223,42 @@ FName ASVPlayerController::GetBuildPiece() const
 	return Pieces.IsValidIndex(BuildIndex) ? Pieces[BuildIndex].Id : NAME_None;
 }
 
+FName ASVPlayerController::GetPreviewPiece() const
+{
+	const ASVCharacter* C = GetSVCharacter();
+	if (C && C->IsMovingCore() && FSVGameData::IsGlobalValid())
+	{
+		const FSVPieceDef* Core = FSVGameData::Get().Building.FirstOfKind(ESVPieceKind::Core);
+		return Core ? Core->Id : NAME_None;
+	}
+	return GetBuildPiece();
+}
+
 void ASVPlayerController::ToggleBuild()
 {
 	bBuildMode = !bBuildMode && FSVGameData::IsGlobalValid() && !FSVGameData::Get().Building.Pieces.IsEmpty();
+	if (ASVCharacter* C = GetSVCharacter())
+	{
+		C->CancelCoreMove();
+	}
 	UpdatePreview();
+}
+
+void ASVPlayerController::ToggleCoreMove()
+{
+	ASVCharacter* C = GetSVCharacter();
+	if (!C)
+	{
+		return;
+	}
+	if (C->IsMovingCore())
+	{
+		C->CancelCoreMove(); // nothing was moved; the Core stays where it is
+		C->ClientNotice(TEXT("Core move cancelled"));
+		return;
+	}
+	bBuildMode = false;
+	C->RequestStructure(ESVStructureOp::MoveCore);
 }
 
 void ASVPlayerController::CycleBuild(int32 Step)
@@ -238,7 +274,14 @@ void ASVPlayerController::CycleBuild(int32 Step)
 void ASVPlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
-	if (IsLocalPlayerController() && (bBuildMode || (Preview && Preview->GetInstanceCount() > 0)))
+	const ASVCharacter* C = GetSVCharacter();
+	const bool bMovingCore = C && C->IsMovingCore();
+	if (bMovingCore && !bWasMovingCore)
+	{
+		BuildYaw = C->GetCoreMoveYaw(); // start from the way the Core faces now
+	}
+	bWasMovingCore = bMovingCore;
+	if (IsLocalPlayerController() && (bBuildMode || bMovingCore || (Preview && Preview->GetInstanceCount() > 0)))
 	{
 		UpdatePreview();
 	}
@@ -248,7 +291,7 @@ void ASVPlayerController::UpdatePreview()
 {
 	const ASVCharacter* C = GetSVCharacter();
 	const FSVGameData* Data = FSVGameData::IsGlobalValid() ? &FSVGameData::Get() : nullptr;
-	const FSVPieceDef* Def = Data ? Data->Building.FindPiece(GetBuildPiece()) : nullptr;
+	const FSVPieceDef* Def = Data ? Data->Building.FindPiece(GetPreviewPiece()) : nullptr;
 	if (!Def || !C || C->IsDead())
 	{
 		if (Preview)
@@ -266,16 +309,32 @@ void ASVPlayerController::UpdatePreview()
 		Preview->SetCastShadow(false);
 		Preview->SetAbsolute(true, true, true);
 		Preview->RegisterComponent();
+		const FSVVisualDef* Bad = Data->FindVisual(TEXT("build_preview_bad"));
 		if (Visual)
 		{
 			Preview->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, *Visual->Mesh));
 			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, *Visual->Material))
 			{
-				UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
-				Mid->SetVectorParameterValue(TEXT("Color"), Visual->Color);
-				Preview->SetMaterial(0, Mid);
+				PreviewOk = UMaterialInstanceDynamic::Create(Base, this);
+				PreviewOk->SetVectorParameterValue(TEXT("Color"), Visual->Color);
+				PreviewBad = UMaterialInstanceDynamic::Create(Base, this);
+				PreviewBad->SetVectorParameterValue(TEXT("Color"), Bad ? Bad->Color : Visual->Color);
 			}
 		}
+	}
+	// Green only where the server says it fits (checked a few times a second); red otherwise.
+	ASVCharacter* Body = GetSVCharacter();
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now - LastPlacementCheckAt >= 0.2)
+	{
+		LastPlacementCheckAt = Now;
+		Body->RequestPlacementCheck(Def->Id, BuildYaw, Body->IsMovingCore());
+	}
+	FString Why;
+	UMaterialInstanceDynamic* Look = Body->IsPlacementOk(Why) ? PreviewOk : PreviewBad;
+	if (Look && Preview->GetMaterial(0) != Look)
+	{
+		Preview->SetMaterial(0, Look);
 	}
 	FVector Origin;
 	FRotator Rotation;
@@ -348,14 +407,21 @@ void ASVPlayerController::Fire()
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
-	if (bBuildMode)
+	if (bBuildMode || C->IsMovingCore())
 	{
 		// One piece per click: held, the button would place a row.
 		const double Now = GetWorld()->GetTimeSeconds();
 		if (Now - LastFireAt >= 0.3)
 		{
 			LastFireAt = Now;
-			C->RequestBuild(GetBuildPiece(), BuildYaw);
+			if (C->IsMovingCore())
+			{
+				C->RequestMoveCore(BuildYaw);
+			}
+			else
+			{
+				C->RequestBuild(GetBuildPiece(), BuildYaw);
+			}
 		}
 		return;
 	}

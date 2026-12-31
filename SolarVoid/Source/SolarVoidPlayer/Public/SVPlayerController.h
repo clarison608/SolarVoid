@@ -8,6 +8,7 @@ class ASVCharacter;
 class UInputAction;
 class UInstancedStaticMeshComponent;
 class UInputMappingContext;
+class UMaterialInstanceDynamic;
 struct FInputActionValue;
 
 /**
@@ -18,6 +19,8 @@ struct FInputActionValue;
  * Q/F/G abilities 1-3, Tab character sheet.
  * Building (M5): B build mode on/off; in build mode the mouse wheel picks the piece, R turns it, left mouse places it.
  * X salvages and V repairs the built piece in view (any time). 8 places an explosive charge.
+ * H starts moving your Core (the one in view): its outline follows the view, green where it fits and red where not; left
+ * mouse moves it there (only if it fits; the Core stays put until then), R turns it, H again cancels.
  * Number keys depend on what is open:
  *   normal: 1-3 equip knife / heavy melee / rifle (data order), 4 use Catalyst, 5 eat, 6 drink, 7 put the weapon away;
  *   sheet:  1-3 pick an offered ability, or raise the rank of ability 1-3 when nothing is offered;
@@ -59,6 +62,8 @@ public:
 	/** M5 build mode: the piece being placed (none when off) and its yaw. */
 	FName GetBuildPiece() const;
 	bool IsBuildMode() const { return bBuildMode; }
+	/** The piece the outline shows: the build piece, or the Core while moving it. */
+	FName GetPreviewPiece() const;
 	double GetBuildYaw() const { return BuildYaw; }
 	virtual void PlayerTick(float DeltaTime) override;
 	/** Non-empty while the logout warning is showing. */
@@ -100,6 +105,7 @@ private:
 	void ToggleBuild();
 	void CycleBuild(int32 Step);
 	void UpdatePreview();
+	void ToggleCoreMove();
 
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> MappingContext;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
@@ -119,6 +125,10 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> BuildAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> SalvageAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RepairAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveCoreAction;
+	/** Outline colours: fits (green) and does not fit or not checked yet (red). */
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewOk;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewBad;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WheelUpAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WheelDownAction;
 	/** Client-only outline of the piece about to be placed. */
@@ -127,6 +137,8 @@ private:
 	bool bBuildMode = false;
 	int32 BuildIndex = 0;
 	double BuildYaw = 0.0;
+	bool bWasMovingCore = false;
+	double LastPlacementCheckAt = -1000.0;
 
 	bool bSheetOpen = false;
 	double LastFireAt = -1000.0;

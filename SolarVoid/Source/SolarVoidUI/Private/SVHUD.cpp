@@ -334,13 +334,25 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 			{
 				Parts.Add(FString::Printf(TEXT("%d %s"), C.Count, *ItemName(C.Item)));
 			}
-			const FString Line = FString::Printf(TEXT("BUILD  %s  (%s)    wheel: piece   R: turn   click: place   X: salvage   V: repair   B: leave"),
+			const FString Line = FString::Printf(TEXT("BUILD  %s  (%s)    wheel: piece   R: turn   click: place   X: salvage   V: repair   H: move Core   B: leave"),
 				*Def->Name, Parts.IsEmpty() ? TEXT("free") : *FString::Join(Parts, TEXT(", ")));
 			float W = 0.0f;
 			float H = 0.0f;
 			GetTextSize(Line, W, H, GEngine->GetMediumFont());
 			DrawText(Line, Amber, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.82f, GEngine->GetMediumFont());
 		}
+	}
+	// Moving the Core (owner ruling M5): the outline is green where it fits; the Core stays put until then.
+	if (Body.IsMovingCore())
+	{
+		FString Why;
+		const bool bOk = Body.IsPlacementOk(Why);
+		const FString Line = bOk ? FString(TEXT("MOVE CORE    click: move it here   R: turn   H: cancel"))
+			: FString::Printf(TEXT("MOVE CORE    %s    R: turn   H: cancel (the Core stays where it is)"), Why.IsEmpty() ? TEXT("find a spot on your plot") : *Why);
+		float W = 0.0f;
+		float H = 0.0f;
+		GetTextSize(Line, W, H, GEngine->GetMediumFont());
+		DrawText(Line, bOk ? FLinearColor(0.3f, 1.0f, 0.4f) : Amber, (Canvas->ClipX - W) * 0.5f, Canvas->ClipY * 0.82f, GEngine->GetMediumFont());
 	}
 
 	// Bank screen (GAME_SPEC 9.4).

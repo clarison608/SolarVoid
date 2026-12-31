@@ -101,8 +101,20 @@ public:
 	void CloseBank();
 	/** M5: build the piece where the view meets the world. */
 	void RequestBuild(FName Piece, double YawDeg);
-	/** M5: salvage or repair the piece in view. */
+	/** M5: salvage or repair the piece in view, or start moving the Core in view. */
 	void RequestStructure(ESVStructureOp Op);
+	/** M5 (owner ruling): finish moving the Core to where the view meets the world. Nothing moves unless the spot is good. */
+	void RequestMoveCore(double YawDeg);
+	/** M5: ask the server whether the outline fits (answer in IsPlacementOk). */
+	void RequestPlacementCheck(FName Piece, double YawDeg, bool bMoveCore);
+	/** Client: moving the Core (the server accepted the start). */
+	bool IsMovingCore() const { return bMovingCore; }
+	double GetCoreMoveYaw() const { return CoreMoveYaw; }
+	void CancelCoreMove() { bMovingCore = false; }
+	/** Client: the server's last answer on the outline, fresh for a second. */
+	bool IsPlacementOk(FString& OutWhy) const;
+	/** Server: tell the owning client it is moving its Core (or no longer). */
+	UFUNCTION(Client, Reliable) void ClientCoreMove(bool bMoving, float YawDeg);
 	/** Server: takes all of these items or none. */
 	bool ServerTakeItems(const TArray<FSVItemCost>& Items);
 	/** Server: the chest this player has open, if any. */
@@ -177,6 +189,11 @@ private:
 	UFUNCTION(Server, Reliable) void ServerMarker(FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
 	UFUNCTION(Server, Reliable) void ServerBuild(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
 	UFUNCTION(Server, Reliable) void ServerStructure(ESVStructureOp Op, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION(Server, Reliable) void ServerMoveCore(float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction);
+	UFUNCTION(Server, Unreliable) void ServerCheckPlacement(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction, bool bMoveCore);
+	UFUNCTION(Client, Unreliable) void ClientPlacementResult(bool bOk, const FString& Why);
+	/** Server: where a build request from this view lands (the view meets the world, within build_reach_m). */
+	FVector BuildAimPoint(const FVector& From, const FVector& Dir) const;
 	UFUNCTION(Server, Reliable) void ServerCloseStorage();
 	/** Checks a claimed view origin against the eyes; returns the one to use. */
 	FVector CheckedOrigin(const FVector& Origin, const TCHAR* What);
@@ -282,6 +299,13 @@ private:
 	FString TimesenseZone;
 	FString HitText;
 	float HitTextAt = -1000.0f;
+	/** M5 Core move and outline checks (client copies; LastPlacementCheckAt is the server's rate limit). */
+	bool bMovingCore = false;
+	double CoreMoveYaw = 0.0;
+	bool bPlacementOk = false;
+	FString PlacementWhy;
+	double PlacementAt = -1000.0;
+	double LastPlacementCheckAt = -1000.0;
 	FRotator TremorOffset = FRotator::ZeroRotator;
 	/** Clients refresh the name tag now and then: the character name and tier replicate after the body. */
 	double NextLabelRefresh = 0.0;

@@ -5,10 +5,12 @@
 #include "SVGameMode.h"
 
 #include "EngineUtils.h"
+#include "Engine/OverlapResult.h"
 #include "SVBuildSubsystem.h"
 #include "SVCharacter.h"
 #include "SVCharge.h"
 #include "SVGameData.h"
+#include "SVLifeCharacter.h"
 #include "SVLifeSubsystem.h"
 #include "SVLootContainer.h"
 #include "SVLootSubsystem.h"
@@ -60,6 +62,8 @@ void ASVGameMode::BindBuild()
 	Build->OnPieceRemoved.AddUObject(this, &ASVGameMode::HandlePieceRemoved);
 	Build->OnPlotTimerStarted.AddUObject(this, &ASVGameMode::HandlePlotTimer);
 	Build->OnPlotLost.AddUObject(this, &ASVGameMode::HandlePlotLost);
+	Build->OnCoreLost.AddUObject(this, &ASVGameMode::HandleCoreLost);
+	Build->OnCoreRestored.AddUObject(this, &ASVGameMode::HandleCoreRestored);
 	TWeakObjectPtr<USVBuildSubsystem> WeakBuild(Build);
 	if (USVLifeSubsystem* Life = World->GetSubsystem<USVLifeSubsystem>())
 	{
@@ -85,6 +89,16 @@ void ASVGameMode::BindBuild()
 	Services->StructureOp = [WeakThis](ASVCharacter& Body, ESVStructureOp Op, const FVector& Eye, const FVector& Dir)
 	{
 		if (ASVGameMode* Self = WeakThis.Get()) { Self->HandleStructureOp(Body, Op, Eye, Dir); }
+	};
+	Services->MoveCore = [WeakThis](ASVCharacter& Body, const FVector& Aim, double Yaw, FString& OutWhy)
+	{
+		ASVGameMode* Self = WeakThis.Get();
+		return Self && Self->HandleMoveCore(Body, Aim, Yaw, OutWhy);
+	};
+	Services->CheckPlacement = [WeakThis](ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw, bool bMoveCore, FString& OutWhy)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		return Self && Self->HandleCheckPlacement(Body, Piece, Aim, Yaw, bMoveCore, OutWhy);
 	};
 	Services->PlaceExplosive = [WeakThis](ASVCharacter& Body, const FSVItemDef& Item, const FVector& Eye, const FVector& Dir)
 	{
@@ -183,6 +197,27 @@ void ASVGameMode::HandleStructureOp(ASVCharacter& Body, ESVStructureOp Op, const
 		return;
 	}
 	FString Why;
+	if (Op == ESVStructureOp::MoveCore)
+	{
+		// Owner ruling: the plot owner may move the Core around the base. Here the move only starts; nothing changes yet.
+		const FSVPlacedPiece* Piece = Build->FindPiece(Zone, Id);
+		const FSVPieceDef* Def = Piece ? Data.Building.FindPiece(Piece->Piece) : nullptr;
+		const FSVPlotState* Plot = Piece ? Build->FindPlot(Zone, Piece->Plot) : nullptr;
+		if (!Def || Def->Kind != ESVPieceKind::Core)
+		{
+			Body.ClientNotice(TEXT("Aim at your Core to move it"));
+			return;
+		}
+		if (!Plot || Plot->Owner != Body.GetPlayerKey())
+		{
+			Body.ClientNotice(TEXT("Not your Core"));
+			return;
+		}
+		CoreMoves.Add(Body.GetPlayerKey(), TPair<FZoneCoord, int32>(Zone, Id));
+		Body.ClientCoreMove(true, float(Piece->Transform.Rotator().Yaw));
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVCoreMove: %s started moving Core #%d in %s"), *Body.GetPlayerKey(), Id, *Zone.ToString());
+		return;
+	}
 	if (Op == ESVStructureOp::Salvage)
 	{
 		TArray<FSVItemCost> Items;
@@ -209,6 +244,136 @@ void ASVGameMode::HandleStructureOp(ASVCharacter& Body, ESVStructureOp Op, const
 	Build->Repair(Zone, Id);
 	Body.ClientNotice(FString::Printf(TEXT("Repaired for %s"), *Describe(Cost)));
 	UE_LOG(LogSolarVoidNet, Log, TEXT("SVBuildRepair: %s repaired #%d in %s for %s"), *Body.GetPlayerKey(), Id, *Zone.ToString(), *Describe(Cost));
+}
+
+bool ASVGameMode::HandleMoveCore(ASVCharacter& Body, const FVector& Aim, double Yaw, FString& OutWhy)
+{
+	USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>();
+	const TPair<FZoneCoord, int32>* Move = CoreMoves.Find(Body.GetPlayerKey());
+	if (!Build || !Build->IsRunning() || !Move)
+	{
+		OutWhy = TEXT("Aim at your Core and press H first");
+		return false;
+	}
+	if (!Build->MoveCore(Body.GetPlayerKey(), Move->Key, Move->Value, Aim, Yaw, Body.GetActorLocation(), OutWhy))
+	{
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVCoreMoveRefused: %s: %s (the Core stays where it was)"), *Body.GetPlayerKey(), *OutWhy);
+		return false;
+	}
+	CoreMoves.Remove(Body.GetPlayerKey());
+	return true;
+}
+
+bool ASVGameMode::HandleCheckPlacement(ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw, bool bMoveCore, FString& OutWhy) const
+{
+	const USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>();
+	const FSVGameData& Data = FSVGameData::Get();
+	if (!Build || !Build->IsRunning())
+	{
+		return false;
+	}
+	FTransform T;
+	if (bMoveCore)
+	{
+		const TPair<FZoneCoord, int32>* Move = CoreMoves.Find(Body.GetPlayerKey());
+		return Move && Build->CanMoveCore(Body.GetPlayerKey(), Move->Key, Move->Value, Aim, Yaw, Body.GetActorLocation(), OutWhy, T);
+	}
+	const FSVPieceDef* Def = Data.Building.FindPiece(Piece);
+	if (!Def)
+	{
+		return false;
+	}
+	const TArray<FSVItemCost> Cost = CostOf(Data, *Def);
+	for (const FSVItemCost& C : Cost)
+	{
+		if (Body.GetServerInventory().Count(C.Item) < C.Count)
+		{
+			OutWhy = FString::Printf(TEXT("Needs %s"), *Describe(Cost));
+			return false;
+		}
+	}
+	return Build->CanPlace(Body.GetPlayerKey(), Piece, Aim, Yaw, Body.GetActorLocation(), OutWhy, T);
+}
+
+int32 ASVGameMode::ExplodeOnBodies(const FVector& Center, const FVector& Normal, const FSVExplosiveDef& Def, const FString& OwnerKey)
+{
+	const double RadiusCm = Def.RadiusM * Cm;
+	// The blast starts a little off the surface the charge sits on, so that surface does not shield everything behind the charge.
+	const FVector From = Center + Normal.GetSafeNormal() * 20.0;
+	FCollisionObjectQueryParams Pawns;
+	Pawns.AddObjectTypesToQuery(ECC_Pawn);
+	TArray<FOverlapResult> Overlaps;
+	GetWorld()->OverlapMultiByObjectType(Overlaps, Center, FQuat::Identity, Pawns, FCollisionShape::MakeSphere(float(RadiusCm)), FCollisionQueryParams(SCENE_QUERY_STAT(SVBlastBodies), false));
+	TSet<AActor*> Done;
+	ASVCharacter* Setter = FindBody(OwnerKey);
+	int32 Hits = 0;
+	for (const FOverlapResult& O : Overlaps)
+	{
+		AActor* Actor = O.GetActor();
+		ISVHittable* Target = Cast<ISVHittable>(Actor);
+		if (!Actor || !Target || Done.Contains(Actor) || !Target->SVIsAlive() || Cast<APawn>(Actor) == nullptr)
+		{
+			continue;
+		}
+		Done.Add(Actor);
+		// Cover: walls, buildings and the ground between the blast and the body stop it (any of feet, middle or head in sight is enough).
+		const FVector Mid = Actor->GetActorLocation();
+		const double Half = Actor->GetSimpleCollisionHalfHeight();
+		bool bInSight = false;
+		for (const double Up : { -0.7, 0.0, 0.8 })
+		{
+			FHitResult Block;
+			FCollisionObjectQueryParams Solid;
+			Solid.AddObjectTypesToQuery(ECC_WorldStatic);
+			if (!GetWorld()->LineTraceSingleByObjectType(Block, From, Mid + FVector(0.0, 0.0, Half * Up), Solid, FCollisionQueryParams(SCENE_QUERY_STAT(SVBlastCover), false)))
+			{
+				bInSight = true;
+				break;
+			}
+		}
+		const double Distance = FMath::Max(0.0, FVector::Dist(Center, Mid) - Actor->GetSimpleCollisionRadius());
+		const double Damage = SolarVoid::BuildRules::ExplosionDamageAt(Def.Damage, RadiusCm, Distance);
+		const ASVLifeCharacter* LifeBody = Cast<ASVLifeCharacter>(Actor);
+		const FString Name = Cast<ASVCharacter>(Actor) ? Cast<ASVCharacter>(Actor)->GetPlayerKey()
+			: LifeBody ? FString::Printf(TEXT("life %llu"), LifeBody->GetRecordId()) : Actor->GetName();
+		if (!bInSight || Damage <= 0.0)
+		{
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVBlastBody: %s at %.1f m: %s"), *Name, Distance / Cm, bInSight ? TEXT("out of range") : TEXT("behind cover, no damage"));
+			continue;
+		}
+		// Players: the PvP rules decide (area damage: always outside Anchors, inside only within a fight). The owner is hurt too.
+		if (ASVCharacter* Victim = Cast<ASVCharacter>(Actor))
+		{
+			const FString VictimKey = Victim->GetPlayerKey();
+			if (!Victim->IsLoaded())
+			{
+				continue;
+			}
+			if (VictimKey != OwnerKey)
+			{
+				const bool bInAnchor = IsInAnchor(Center) || IsInAnchor(Victim->GetActorLocation());
+				const ESVPvpOutcome Outcome = Pvp.ResolveHit(FSVGameData::Get(), OwnerKey, VictimKey, bInAnchor, false);
+				UE_LOG(LogSolarVoidNet, Log, TEXT("SVPvpHit: %s -> %s %s anchor=%d direct=0 (explosion)"), *OwnerKey, *VictimKey, SolarVoid::Pvp::OutcomeName(Outcome), bInAnchor ? 1 : 0);
+				if (Outcome != ESVPvpOutcome::Damage)
+				{
+					UE_LOG(LogSolarVoidNet, Log, TEXT("SVBlastBody: %s at %.1f m: no damage (PvP rules)"), *VictimKey, Distance / Cm);
+					continue;
+				}
+			}
+		}
+		FSVHit Hit;
+		Hit.Damage = Damage;
+		Hit.Method = ESVHitMethod::ExplosiveTrap;
+		Hit.Location = Mid;
+		Hit.Instigator = Setter ? Setter->GetController() : nullptr;
+		Hit.InstigatorKey = OwnerKey;
+		Hit.Cause = Setter ? FString::Printf(TEXT("Killed by an explosion set by %s"), *Setter->GetCharacterName()) : FString(TEXT("Killed by an explosion"));
+		Hit.StructureSource = TEXT("explosive");
+		Target->SVApplyHit(Hit);
+		++Hits;
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVBlastBody: %s at %.1f m took %.0f%s"), *Name, Distance / Cm, Damage, Target->SVIsAlive() ? TEXT("") : TEXT(" (killed)"));
+	}
+	return Hits;
 }
 
 bool ASVGameMode::HandlePlaceExplosive(ASVCharacter& Body, const FSVItemDef& Item, const FVector& Eye, const FVector& Dir)
@@ -252,6 +417,7 @@ bool ASVGameMode::HandlePlaceExplosive(ASVCharacter& Body, const FSVItemDef& Ite
 		{
 			Build->Explode(C.GetActorLocation(), E->RadiusM * Cm, E->Damage, C.GetOwnerKey());
 		}
+		Self->ExplodeOnBodies(C.GetActorLocation(), C.GetActorForwardVector(), *E, C.GetOwnerKey());
 		if (USVNoiseSubsystem* Noise = Self->GetWorld()->GetSubsystem<USVNoiseSubsystem>())
 		{
 			Noise->ReportNoise(C.GetActorLocation(), float(E->NoiseM * Cm), &C, TEXT("explosion"));
@@ -353,9 +519,19 @@ void ASVGameMode::HandlePlotTimer(const FZoneCoord& Zone, int32 Plot, const FStr
 	Notify(PlotOwner, FString::Printf(TEXT("Your plot is empty. Build on it within %s or it is lost."), *Duration(SecondsLeft)), true, true);
 }
 
-void ASVGameMode::HandlePlotLost(const FZoneCoord& Zone, int32 Plot, const FString& PlotOwner, double)
+void ASVGameMode::HandlePlotLost(const FZoneCoord& Zone, int32 Plot, const FString& PlotOwner, double How)
 {
-	Notify(PlotOwner, TEXT("Your plot stood empty too long and is lost."), true, true);
+	Notify(PlotOwner, How < 0.0 ? TEXT("Your base fell apart and the plot is lost.") : TEXT("Your plot stood empty too long and is lost."), true, true);
+}
+
+void ASVGameMode::HandleCoreLost(const FZoneCoord& Zone, int32 Plot, const FString& PlotOwner, double SecondsLeft)
+{
+	Notify(PlotOwner, FString::Printf(TEXT("Your Core was destroyed! Your base falls apart within %s unless you build a new Core."), *Duration(SecondsLeft)), true, true);
+}
+
+void ASVGameMode::HandleCoreRestored(const FZoneCoord& Zone, int32 Plot, const FString& PlotOwner, double)
+{
+	Notify(PlotOwner, TEXT("New Core built: your base has stopped falling apart."), true);
 }
 
 void ASVGameMode::WarnPlots(const FString& Key)
@@ -368,6 +544,13 @@ void ASVGameMode::WarnPlots(const FString& Key)
 	const double Expiry = SolarVoid::BuildRules::PlotExpirySeconds(FSVGameData::Get());
 	for (const TTuple<FZoneCoord, int32, double>& P : Build->PlotsOf(Key))
 	{
+		const FSVPlotState* State = Build->FindPlot(P.Get<0>(), P.Get<1>());
+		if (State && State->IsFallingApart())
+		{
+			const double Left = SolarVoid::BuildRules::FallApartSecondsLeft(FSVGameData::Get(), *State, FDateTime::UtcNow().GetTicks());
+			Notify(Key, FString::Printf(TEXT("Your Core is gone! Your base falls apart within %s unless you build a new Core."), *Duration(Left)), true, true);
+			continue;
+		}
 		// Owner warning on login (GAME_SPEC 9.3) for a plot whose timer runs.
 		if (P.Get<2>() < Expiry * 2.0)
 		{
@@ -432,8 +615,9 @@ FString ASVGameMode::AdminBuildInfo() const
 		return TEXT("Building is not running");
 	}
 	const USVBuildSubsystem::FStats& S = Build->GetStats();
-	FString Out = FString::Printf(TEXT("placed=%d refused=%d cells_broken=%d pieces_broken=%d waves=%d salvaged=%d repaired=%d decayed=%d claims=%d plots_lost=%d echo_hits=%d denied_hits=%d peak_queue=%d"),
-		S.Placed, S.Refused, S.CellsBroken, S.PiecesBroken, S.Waves, S.Salvaged, S.Repaired, S.Decayed, S.Claims, S.PlotsLost, S.EchoHits, S.DeniedHits, Build->GetPeakQueue());
+	FString Out = FString::Printf(TEXT("placed=%d refused=%d cells_broken=%d pieces_broken=%d waves=%d salvaged=%d repaired=%d decayed=%d claims=%d plots_lost=%d echo_hits=%d denied_hits=%d peak_queue=%d cores_lost=%d cores_restored=%d cores_moved=%d fell_apart=%d anchor_blasts_blocked=%d"),
+		S.Placed, S.Refused, S.CellsBroken, S.PiecesBroken, S.Waves, S.Salvaged, S.Repaired, S.Decayed, S.Claims, S.PlotsLost, S.EchoHits, S.DeniedHits, Build->GetPeakQueue(),
+		S.CoresLost, S.CoresRestored, S.CoresMoved, S.FellApart, S.AnchorBlastsBlocked);
 	for (const FString& Line : Build->DebugLines())
 	{
 		Out += TEXT("\n") + Line;
@@ -818,7 +1002,7 @@ FString ASVGameMode::AdminGoToPlot(const FString& Target, double OffsetXM)
 	return TEXT("No clear plot");
 }
 
-FString ASVGameMode::AdminBuildRing(const FString& Target)
+FString ASVGameMode::AdminBuildRing(const FString& Target, bool bCore)
 {
 	FString Error;
 	ASVCharacter* Body = ResolveTarget(Target, Error);
@@ -848,8 +1032,13 @@ FString ASVGameMode::AdminBuildRing(const FString& Target)
 	};
 	int32 Placed = 0;
 	FString FirstFailure;
-	for (const FSpot& S : Spots)
+	for (FSpot S : Spots)
 	{
+		// With the Core: it takes the middle of the east side (where Echoes from the east arrive), its inner face where the chest's was.
+		if (bCore && S.X == 1.80 && S.Y == 0.35)
+		{
+			S = { TEXT("core"), 2.05, 0.35, 0.0 };
+		}
 		const double X = Feet.X + S.X * Cm;
 		const double Y = Feet.Y + S.Y * Cm;
 		const FVector At(X, Y, O.Z + Layout->HeightAt((X - O.X) / Cm, (Y - O.Y) / Cm) * Cm);
@@ -867,4 +1056,123 @@ FString ASVGameMode::AdminBuildRing(const FString& Target)
 	}
 	return FString::Printf(TEXT("Ring around %s: placed %d of %d%s%s"), *Body->GetCharacterName(), Placed, int32(UE_ARRAY_COUNT(Spots)),
 		FirstFailure.IsEmpty() ? TEXT("") : TEXT("; first failure: "), *FirstFailure);
+}
+
+FString ASVGameMode::AdminBlastSetup(const FString& Target, const FString& OtherName)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	ASVCharacter* Other = ResolveTarget(OtherName, Error);
+	USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>();
+	USVLifeSubsystem* Life = GetWorld()->GetSubsystem<USVLifeSubsystem>();
+	if (!Body || !Other || !Build || !Life)
+	{
+		return Error.IsEmpty() ? FString(TEXT("Building or life is not running")) : Error;
+	}
+	// The charge this player set last, within 5 m.
+	const ASVCharge* Charge = nullptr;
+	for (TActorIterator<ASVCharge> It(GetWorld()); It; ++It)
+	{
+		if (It->GetOwnerKey() == Body->GetPlayerKey() && FVector::Dist(It->GetActorLocation(), Body->GetActorLocation()) < 500.0)
+		{
+			Charge = *It;
+		}
+	}
+	if (!Charge)
+	{
+		return TEXT("No charge of yours within 5 m");
+	}
+	const FVector C = Charge->GetActorLocation();
+	const double Yaw = Body->GetActorRotation().Yaw;
+	const FVector F = FRotator(0.0, Yaw, 0.0).Vector();
+	const FVector R = FRotator(0.0, Yaw + 90.0, 0.0).Vector();
+	auto Ground = [this](const FVector& P)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBlastSetup), false);
+		return GetWorld()->LineTraceSingleByChannel(Hit, P + FVector(0.0, 0.0, 400.0), P - FVector(0.0, 0.0, 800.0), ECC_Visibility, Params) ? Hit.ImpactPoint : P;
+	};
+	TArray<FString> Notes;
+	// Cover: a concrete wall across the line 2.2 m beyond the charge.
+	FString Why;
+	int32 WallId = INDEX_NONE;
+	FZoneCoord Zone;
+	if (Build->PlacePiece(Body->GetPlayerKey(), Body->GetCharacterName(), TEXT("concrete_wall"), Ground(C + F * 220.0), Yaw + 90.0, Body->GetActorLocation(), Why, WallId, Zone, true))
+	{
+		Notes.Add(FString::Printf(TEXT("wall #%d"), WallId));
+	}
+	else
+	{
+		Notes.Add(FString::Printf(TEXT("no wall (%s)"), *Why));
+	}
+	// Everyone else is put in place just before it goes off (0.15 s): people flee and Echoes chase, so placed earlier they
+	// would no longer be where the check expects them.
+	const float Delay = FMath::Max(0.01f, Charge->GetFuseLeft() - 0.15f);
+	TWeakObjectPtr<ASVCharacter> WeakOther = Other;
+	auto Arrange = [this, WeakOther, Life, C, F, R, Ground, Notes]() mutable
+	{
+	ASVCharacter* Other = WeakOther.Get();
+	if (!Other)
+	{
+		return;
+	}
+	// The other player in the open, 2.5 m to the right of the charge.
+	const FVector OtherAt = Ground(C + R * 250.0);
+	Other->TeleportTo(OtherAt + FVector(0.0, 0.0, Other->GetSimpleCollisionHalfHeight() + 5.0), Other->GetActorRotation(), false, true);
+	Notes.Add(FString::Printf(TEXT("%s at %s"), *Other->GetPlayerKey(), *OtherAt.ToCompactString()));
+	// Life: an Echo in the open (left), a person in the open (front right), and an Echo behind the wall.
+	TSet<uint64> Used;
+	struct FSpot { const TCHAR* Label; FVector At; bool bEcho; };
+	const FSpot Spots[] = {
+		{ TEXT("open Echo"), Ground(C - R * 250.0), true },
+		{ TEXT("open person"), Ground(C + F * 100.0 + R * 150.0), false },
+		{ TEXT("covered Echo"), Ground(C + F * 360.0), true },
+	};
+	for (const FSpot& S : Spots)
+	{
+		FString Note;
+		const uint64 Id = Life->DebugBringNearest(S.At, S.bEcho, Used, Note);
+		if (Id != 0)
+		{
+			Used.Add(Id);
+		}
+		Notes.Add(FString::Printf(TEXT("%s: %s at %s"), S.Label, *Note, *S.At.ToCompactString()));
+	}
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVBlastSetup: Blast setup around the charge at %s: %s"), *C.ToCompactString(), *FString::Join(Notes, TEXT("; ")));
+	};
+	FTimerHandle Handle;
+	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, MoveTemp(Arrange)), Delay, false);
+	return FString::Printf(TEXT("Blast setup: %s; the others are put in place in %.2f s, just before the charge goes off"), *FString::Join(Notes, TEXT("; ")), Delay);
+}
+
+FString ASVGameMode::AdminBreakPiece(const FString& Target, FName Piece, bool bAnywhereInZone)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	USVBuildSubsystem* Build = GetWorld()->GetSubsystem<USVBuildSubsystem>();
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	if (!Body || !Build || !Zones)
+	{
+		return Body ? FString(TEXT("Building is not running")) : Error;
+	}
+	const FZoneCoord Zone = Zones->ZoneAt(Body->GetActorLocation());
+	const FSVPlacedPiece* Best = nullptr;
+	double BestD = bAnywhereInZone ? TNumericLimits<double>::Max() : 30.0 * Cm;
+	for (const FSVPlacedPiece& P : Build->PiecesIn(Zone))
+	{
+		const double D = FVector::Dist(P.Transform.GetLocation(), Body->GetActorLocation());
+		if (P.Piece == Piece && D < BestD)
+		{
+			BestD = D;
+			Best = Build->FindPiece(Zone, P.Id);
+		}
+	}
+	if (!Best)
+	{
+		return FString::Printf(TEXT("No %s %s"), *Piece.ToString(), bAnywhereInZone ? TEXT("in this zone") : TEXT("within 30 m"));
+	}
+	const int32 Id = Best->Id;
+	// As an Echo would: no attacking player, Echo damage, enough to break it in one blow.
+	Build->DamagePiece(Zone, Id, 1.0e9, TEXT("echo"), FString());
+	return FString::Printf(TEXT("Broke %s #%d in %s"), *Piece.ToString(), Id, *Zone.ToString());
 }

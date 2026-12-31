@@ -46,6 +46,7 @@
     { "id": "building_concrete", "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.60, 0.60, 0.58] },
     { "id": "building_steel",    "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.30, 0.36, 0.42] },
     { "id": "chest",             "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.50, 0.36, 0.16], "fit_to_collision": true, "label": true },
+    { "id": "core",              "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.95, 0.55, 0.05], "label": true },
     { "id": "claim_marker",      "mesh": "/Engine/BasicShapes/Cylinder.Cylinder", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.10, 0.75, 0.95], "fit_to_collision": true, "label": true },
     { "id": "loose_items",       "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.70, 0.70, 0.62], "fit_to_collision": true },
     { "id": "explosive",         "mesh": "/Engine/BasicShapes/Cube.Cube", "material": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial", "color": [0.85, 0.10, 0.05], "fit_to_collision": true },

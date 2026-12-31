@@ -72,6 +72,15 @@ private:
 	double BuildGroundZ = 0.0;
 	double BuildGiveCooldown = 0.0;
 	TMap<int32, double> BuildCharged;
+	/** M5 owner ruling: charges hurt whoever is near, so after setting one the tester walks off until it has gone off. */
+	double BuildRetreatUntil = -1.0;
+	double BuildRetreatMoveUntil = -1.0;
+	FVector BuildRetreatDir = FVector::ZeroVector;
+	double BuildKeepAlive = 0.0;
+	bool bBuildDied = false;
+	double BuildGuard = 0.0;
+	int32 BuildWalkWall = INDEX_NONE;
+	double BuildWalkSince = 0.0;
 	int64 BuildBytesStart = -1;
 	double BuildBytesSeconds = 0.0;
 	double BuildAvgKbps = 0.0;
@@ -82,6 +91,13 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
+	bool bWipeCoreForced = false;
+	double WipeCoreAt = -1.0;
+	double PlotClaimedAt = 0.0;
+	FVector PlotStart = FVector::ZeroVector;
+	FVector PlotCoreFrom = FVector::ZeroVector;
+	double PlotRetreatUntil = -1.0;
+	int32 PlotWallHealth = 0;
 	FVector WipeBait = FVector::ZeroVector;
 	int32 WipeChests = 0;
 	int32 WipeLeft = 0;

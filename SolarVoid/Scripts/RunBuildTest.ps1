@@ -2,7 +2,10 @@
 # and it stays within budget.
 #   Server + two clients, all with -SVBlockHashLog. Client A (netc0) builds a five-storey concrete tower in a zone with
 #   generated buildings and brings it down with explosive charges placed through ordinary requests, then breaks the base of a
-#   generated building; client B (netc1) follows A and watches (SVNetCheckBuild.cpp).
+#   generated building; client B (netc1) follows A and watches (SVNetCheckBuild.cpp). A walks clear of each charge.
+#   Last, the blast check (owner ruling M5): A sets a charge at its feet; around it the server puts a concrete wall, B and an Echo
+#   and a person in the open, and an Echo behind the wall (sv.Admin.BlastSetup).
+#   - blast check: A (who set it) and B are hurt, the open Echo and person are hurt, the Echo behind the wall is not.
 # Passes when:
 #   - both clients pass (tower built with >= 60 pieces, brought down, a generated building broken);
 #   - the server and both clients logged the same blocking hash for every settled state the server logged (the server logs a
@@ -112,6 +115,29 @@ try {
     $Broken = @(Select-String -Path $ServerLog -Pattern 'SVBuildBroken: ').Count
     Write-Host "Server: $Charges charge(s) set, $Broken piece(s) broken outright (the rest fell)"
     if ($Charges -lt 1) { $Failures += 'no charge was set through a request' }
+
+    # ---- Blast check: every living thing in reach is hurt, the setter too; walls give cover ----
+    $Setup = Select-String -Path $ServerLog -Pattern 'SVBlastSetup: (.*)' | Select-Object -Last 1
+    if (-not $Setup) { $Failures += 'no blast setup' }
+    else {
+        $SetupText = $Setup.Matches[0].Groups[1].Value
+        Write-Host "Blast setup: $SetupText"
+        $Ids = @{}
+        foreach ($Label in 'open Echo', 'open person', 'covered Echo') {
+            if ($SetupText -match ([regex]::Escape($Label) + ': (?:Echo|person) (\d+)')) { $Ids[$Label] = $Matches[1] } else { $Failures += "blast setup has no $Label" }
+        }
+        $Bodies = @(Select-String -Path $ServerLog -Pattern 'SVBlastBody: (.*)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        $Bodies | Select-Object -Last 8 | ForEach-Object { Write-Host "    $_" }
+        function Test-Took([string]$Who) { return @($Bodies | Where-Object { $_ -match ('^' + [regex]::Escape($Who) + '(?:/\S+)? at [\d.]+ m took') }).Count -gt 0 }
+        if (-not (Test-Took 'netc0')) { $Failures += 'the blast did not hurt the player who set it' }
+        if (-not (Test-Took 'netc1')) { $Failures += 'the blast did not hurt the other player' }
+        if ($Ids['open Echo'] -and -not (Test-Took "life $($Ids['open Echo'])")) { $Failures += 'the blast did not hurt the Echo in the open' }
+        if ($Ids['open person'] -and -not (Test-Took "life $($Ids['open person'])")) { $Failures += 'the blast did not hurt the person in the open' }
+        if ($Ids['covered Echo']) {
+            if (Test-Took "life $($Ids['covered Echo'])") { $Failures += 'the blast hurt the Echo behind the wall' }
+            elseif (-not (@($Bodies | Where-Object { $_ -match ('^life ' + $Ids['covered Echo'] + ' .*behind cover') }).Count)) { $Failures += 'the Echo behind the wall was not in the blast (no cover line)' }
+        }
+    }
 } finally {
     foreach ($P in $script:Spawned) { if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force -ErrorAction SilentlyContinue } }
 }

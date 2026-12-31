@@ -1226,6 +1226,8 @@ namespace
 		Out.AnchorDamageMultiplier = R.Number(Root, TEXT("anchor_damage_multiplier"), FString());
 		Out.SalvageFraction = R.Number(Root, TEXT("salvage_fraction"), FString());
 		Out.BuildReachM = R.Number(Root, TEXT("build_reach_m"), FString());
+		Out.CoreFallApartHours = R.Number(Root, TEXT("core_fall_apart_hours"), FString());
+		if (Out.CoreFallApartHours <= 0.0) { R.Error(TEXT("core_fall_apart_hours"), TEXT("must be greater than 0")); }
 		Out.RoofCheckM = R.Number(Root, TEXT("roof_check_m"), FString());
 		Out.EchoStuckS = R.Number(Root, TEXT("echo_stuck_s"), FString());
 		Out.EchoStuckSpeedFraction = R.Number(Root, TEXT("echo_stuck_speed_fraction"), FString());
@@ -1284,7 +1286,7 @@ namespace
 		}
 		static const TMap<FString, ESVPieceKind> Kinds = { { TEXT("foundation"), ESVPieceKind::Foundation }, { TEXT("wall"), ESVPieceKind::Wall },
 			{ TEXT("door"), ESVPieceKind::Door }, { TEXT("floor"), ESVPieceKind::Floor }, { TEXT("roof"), ESVPieceKind::Roof }, { TEXT("stairs"), ESVPieceKind::Stairs },
-			{ TEXT("chest"), ESVPieceKind::Chest }, { TEXT("bank"), ESVPieceKind::Bank }, { TEXT("claim_marker"), ESVPieceKind::ClaimMarker } };
+			{ TEXT("chest"), ESVPieceKind::Chest }, { TEXT("bank"), ESVPieceKind::Bank }, { TEXT("claim_marker"), ESVPieceKind::ClaimMarker }, { TEXT("core"), ESVPieceKind::Core } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("pieces"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -1325,9 +1327,9 @@ namespace
 				Out.Pieces.Add(P);
 			}
 		}
-		for (ESVPieceKind Needed : { ESVPieceKind::Bank, ESVPieceKind::Chest, ESVPieceKind::ClaimMarker })
+		for (ESVPieceKind Needed : { ESVPieceKind::Bank, ESVPieceKind::Chest, ESVPieceKind::ClaimMarker, ESVPieceKind::Core })
 		{
-			if (!Out.FirstOfKind(Needed)) { R.Error(TEXT("pieces"), TEXT("needs a bank, a chest and a claim_marker piece")); break; }
+			if (!Out.FirstOfKind(Needed)) { R.Error(TEXT("pieces"), TEXT("needs a bank, a chest, a claim_marker and a core piece")); break; }
 		}
 	}
 

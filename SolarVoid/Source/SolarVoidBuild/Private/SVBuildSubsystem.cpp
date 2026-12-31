@@ -25,7 +25,7 @@ namespace
 	/** Pieces Echoes cannot walk through (GAME_SPEC 9.2: navigation follows structures). Floors, foundations, stairs and doorways can be crossed. */
 	bool BlocksNav(const FSVPieceDef& Def)
 	{
-		return Def.Kind == ESVPieceKind::Wall || Def.Kind == ESVPieceKind::Chest || Def.Kind == ESVPieceKind::Bank;
+		return Def.Kind == ESVPieceKind::Wall || Def.Kind == ESVPieceKind::Chest || Def.Kind == ESVPieceKind::Bank || Def.Kind == ESVPieceKind::Core;
 	}
 
 	/** Pieces that keep a plot from counting as empty: everything but the Claim Marker. */
@@ -202,6 +202,11 @@ void USVBuildSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 			P.OwnerName = O->GetStringField(TEXT("owner_name"));
 			LexFromString(P.ClaimedTicks, *O->GetStringField(TEXT("claimed")));
 			LexFromString(P.EmptySinceTicks, *O->GetStringField(TEXT("empty_since")));
+			FString CoreLost;
+			if (O->TryGetStringField(TEXT("core_lost"), CoreLost))
+			{
+				LexFromString(P.CoreLostTicks, *CoreLost);
+			}
 			Z.Plots.Add(int32(O->GetNumberField(TEXT("index"))), P);
 		}
 		// Pieces. Ground support is worked out again from the world.
@@ -437,7 +442,7 @@ bool USVBuildSubsystem::IsGrounded(const FZoneCoord& Coord, const FBox& Bounds) 
 	return Bounds.Min.Z <= Highest + Data.Building.GroundToleranceCm;
 }
 
-bool USVBuildSubsystem::Overlaps(const FSVPieceDef& Def, const FTransform& T) const
+bool USVBuildSubsystem::Overlaps(const FSVPieceDef& Def, const FTransform& T, int32 IgnoreId) const
 {
 	const FSVGameData& Data = FSVGameData::Get();
 	// Touching is fine (that is how pieces connect); only real overlap counts.
@@ -461,11 +466,17 @@ bool USVBuildSubsystem::Overlaps(const FSVPieceDef& Def, const FTransform& T) co
 			{
 				continue;
 			}
+			// A piece being moved does not block its own new spot.
+			const ASVStructureActor* SA = Cast<ASVStructureActor>(Hit.GetActor());
+			if (IgnoreId != INDEX_NONE && SA && SA->PieceAt(Comp, Hit.ItemIndex) == IgnoreId)
+			{
+				continue;
+			}
 			// Two player pieces (all turned in quarter turns, so their boxes are axis-aligned) may share a thin column:
 			// walls meeting at a corner overlap by half their thickness both ways.
 			const UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(Comp);
 			FTransform Other;
-			if (Ism && Cast<ASVStructureActor>(Hit.GetActor()) && Ism->GetInstanceTransform(Hit.ItemIndex, Other, true))
+			if (Ism && SA && Ism->GetInstanceTransform(Hit.ItemIndex, Other, true))
 			{
 				const FBox Theirs = FBox(FVector(-50.0), FVector(50.0)).TransformBy(Other);
 				const FVector Size = Mine.Overlap(Theirs).GetSize();
@@ -506,7 +517,32 @@ bool USVBuildSubsystem::PlotOwnerOf(const FZoneBuild& Z, const FSVPlacedPiece& P
 	return true;
 }
 
-bool USVBuildSubsystem::CanPlace(const FString& Builder, FName PieceId, const FVector& AimCm, double YawDeg, const FVector& BuilderCm, FString& OutWhy, FTransform& OutTransform, bool bAdmin) const
+int32 USVBuildSubsystem::CoreIn(const FZoneBuild& Z, int32 Plot, int32 Except)
+{
+	if (Plot == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	for (const TPair<int32, FSVPlacedPiece>& P : Z.Pieces)
+	{
+		const FSVPieceDef* Def = P.Key != Except && P.Value.Plot == Plot ? Data.Building.FindPiece(P.Value.Piece) : nullptr;
+		if (Def && Def->Kind == ESVPieceKind::Core)
+		{
+			return P.Key;
+		}
+	}
+	return INDEX_NONE;
+}
+
+int32 USVBuildSubsystem::CoreOf(const FZoneCoord& Zone, int32 Plot) const
+{
+	const FZoneBuild* Z = ZoneFor(Zone);
+	return Z ? CoreIn(*Z, Plot) : INDEX_NONE;
+}
+
+bool USVBuildSubsystem::CanPlace(const FString& Builder, FName PieceId, const FVector& AimCm, double YawDeg, const FVector& BuilderCm, FString& OutWhy, FTransform& OutTransform, bool bAdmin,
+	int32 MovingId) const
 {
 	const FSVGameData& Data = FSVGameData::Get();
 	const FSVPieceDef* Def = Data.Building.FindPiece(PieceId);
@@ -573,13 +609,29 @@ bool USVBuildSubsystem::CanPlace(const FString& Builder, FName PieceId, const FV
 			OutWhy = bOwned ? FString::Printf(TEXT("This plot belongs to %s"), *State2->OwnerName) : TEXT("Claim this plot first (Claim Marker)");
 			return false;
 		}
+		// Owner ruling: one Core per plot, built before anything else; a Core being moved stays on its own plot.
+		const FSVPlacedPiece* Moving = MovingId != INDEX_NONE ? Z->Pieces.Find(MovingId) : nullptr;
+		if (Moving && Moving->Plot != Plot)
+		{
+			OutWhy = TEXT("The Core must stay on its plot");
+			return false;
+		}
+		if (!Moving && !SolarVoid::BuildRules::CoreAllows(Def->Kind, CoreIn(*Z, Plot) != INDEX_NONE, OutWhy))
+		{
+			return false;
+		}
 	}
 	else if (Def->Kind == ESVPieceKind::ClaimMarker && !Z->bAnchor)
 	{
 		OutWhy = TEXT("Plots can only be claimed in an Anchor");
 		return false;
 	}
-	if (Overlaps(*Def, OutTransform))
+	if (Def->Kind == ESVPieceKind::Core && !Z->bAnchor)
+	{
+		OutWhy = TEXT("A Core belongs on a claimed plot in an Anchor");
+		return false;
+	}
+	if (Overlaps(*Def, OutTransform, MovingId))
 	{
 		OutWhy = TEXT("Something is in the way");
 		return false;
@@ -592,6 +644,10 @@ bool USVBuildSubsystem::CanPlace(const FString& Builder, FName PieceId, const FV
 	}
 	// Support: the new piece must stand, and must not bring anything else down.
 	FSVStructure Trial = Z->Player;
+	if (MovingId != INDEX_NONE)
+	{
+		Trial.Remove(MovingId); // the moved piece leaves its old spot (nothing may rest on it there)
+	}
 	const bool bGround = IsGrounded(Coord, Bounds);
 	Trial.Add(TNumericLimits<int32>::Max(), SolarVoid::BuildRules::PieceFor(Data.Building, *Def, OutTransform, bGround));
 	const TArray<int32> Failing = Trial.Evaluate().Failing();
@@ -649,6 +705,64 @@ bool USVBuildSubsystem::PlacePiece(const FString& Builder, const FString& Builde
 	return true;
 }
 
+bool USVBuildSubsystem::CanMoveCore(const FString& Who, const FZoneCoord& Coord, int32 Id, const FVector& AimCm, double YawDeg, const FVector& WhoCm, FString& OutWhy,
+	FTransform& OutTransform) const
+{
+	const FZoneBuild* Z = ZoneFor(Coord);
+	const FSVPlacedPiece* P = Z ? Z->Pieces.Find(Id) : nullptr;
+	const FSVPieceDef* Def = P ? FSVGameData::Get().Building.FindPiece(P->Piece) : nullptr;
+	if (!Def || Def->Kind != ESVPieceKind::Core)
+	{
+		OutWhy = TEXT("That is not a Core");
+		return false;
+	}
+	FString PlotOwner;
+	PlotOwnerOf(*Z, *P, PlotOwner);
+	if (PlotOwner != Who)
+	{
+		OutWhy = TEXT("Not your Core");
+		return false;
+	}
+	if (!CanPlace(Who, P->Piece, AimCm, YawDeg, WhoCm, OutWhy, OutTransform, false, Id))
+	{
+		return false;
+	}
+	if (Zones->ZoneAt(OutTransform.GetLocation()) != Coord)
+	{
+		OutWhy = TEXT("The Core must stay on its plot");
+		return false;
+	}
+	return true;
+}
+
+bool USVBuildSubsystem::MoveCore(const FString& Who, const FZoneCoord& Coord, int32 Id, const FVector& AimCm, double YawDeg, const FVector& WhoCm, FString& OutWhy)
+{
+	FTransform T;
+	if (!bRunning || !CanMoveCore(Who, Coord, Id, AimCm, YawDeg, WhoCm, OutWhy, T))
+	{
+		return false;
+	}
+	// The move happens in one step: the Core never leaves its old spot until the new one is accepted.
+	FZoneBuild& Z = *ZoneFor(Coord);
+	FSVPlacedPiece& P = Z.Pieces[Id];
+	const FSVGameData& Data = FSVGameData::Get();
+	const FSVPieceDef& Def = *Data.Building.FindPiece(P.Piece);
+	const FVector From = P.Transform.GetLocation();
+	P.Transform = T;
+	P.bGrounded = IsGrounded(Coord, SolarVoid::BuildRules::PieceBoundsCm(Def, T));
+	FSVStructPiece S = SolarVoid::BuildRules::PieceFor(Data.Building, Def, T, P.bGrounded);
+	S.Health = FMath::Clamp(P.Health, 0.0, S.MaxHealth);
+	Z.Player.Remove(Id);
+	Z.Player.Add(Id, S);
+	EnsureActor(Coord, Z)->ServerSetPiece(Id, P.Piece, T, FMath::Max(0.0, P.Health) / P.MaxHealth);
+	Z.bNavDirty = true;
+	++Stats.CoresMoved;
+	UE_LOG(LogSolarVoidBuild, Log, TEXT("SVCoreMoved: %s moved Core #%d of plot %d in %s from %s to %s"), *Who, Id, P.Plot, *Coord.ToString(), *From.ToCompactString(),
+		*T.GetLocation().ToCompactString());
+	EvaluateAndQueue(Z, INDEX_NONE);
+	return true;
+}
+
 void USVBuildSubsystem::AddPieceInternal(const FZoneCoord& Coord, FZoneBuild& Z, const FSVPlacedPiece& InPiece, bool bRestored)
 {
 	const FSVGameData& Data = FSVGameData::Get();
@@ -674,6 +788,13 @@ void USVBuildSubsystem::AddPieceInternal(const FZoneCoord& Coord, FZoneBuild& Z,
 	if (P.Plot != INDEX_NONE)
 	{
 		Z.bPlotsDirty = true;
+		FSVPlotState* Plot = Z.Plots.Find(P.Plot);
+		if (!bRestored && Def.Kind == ESVPieceKind::Core && Plot && SolarVoid::BuildRules::OnCoreBuilt(*Plot))
+		{
+			++Stats.CoresRestored;
+			UE_LOG(LogSolarVoidBuild, Log, TEXT("SVCore: new Core #%d on plot %d in %s: the base of %s stops falling apart"), P.Id, P.Plot, *Coord.ToString(), *Plot->Owner);
+			OnCoreRestored.Broadcast(Coord, P.Plot, Plot->Owner, 0.0);
+		}
 	}
 	OnPieceAdded.Broadcast(Coord, P, Def, ESVPieceGone::Destroyed);
 }
@@ -704,6 +825,17 @@ void USVBuildSubsystem::RemovePiece(const FZoneCoord& Coord, FZoneBuild& Z, int3
 	if (Def)
 	{
 		OnPieceRemoved.Broadcast(Coord, P, *Def, Why);
+	}
+	// Owner ruling: a broken Core starts the whole base falling apart.
+	FSVPlotState* Plot = P.Plot != INDEX_NONE ? Z.Plots.Find(P.Plot) : nullptr;
+	if (Def && Def->Kind == ESVPieceKind::Core && Why == ESVPieceGone::Destroyed && Plot && Plot->IsOwned() && !Plot->IsFallingApart())
+	{
+		const FSVGameData& GameData = FSVGameData::Get();
+		SolarVoid::BuildRules::OnCoreLost(*Plot, NowTicks());
+		++Stats.CoresLost;
+		const double Left = SolarVoid::BuildRules::CoreFallApartSeconds(GameData);
+		UE_LOG(LogSolarVoidBuild, Log, TEXT("SVCore: Core #%d of plot %d in %s broke: the base of %s falls apart within %.0f s"), Id, P.Plot, *Coord.ToString(), *Plot->Owner, Left);
+		OnCoreLost.Broadcast(Coord, P.Plot, Plot->Owner, Left);
 	}
 }
 
@@ -788,6 +920,19 @@ bool USVBuildSubsystem::SalvagePiece(const FString& Who, const FZoneCoord& Coord
 			if (Other.Key != Id && Other.Value.Plot == P->Plot)
 			{
 				OutWhy = TEXT("Take everything else off the plot first");
+				return false;
+			}
+		}
+	}
+	if (Def->Kind == ESVPieceKind::Core)
+	{
+		// Taking the Core down would bring the base down: only once nothing but the Claim Marker is left. Move it instead.
+		for (const TPair<int32, FSVPlacedPiece>& Other : Z->Pieces)
+		{
+			const FSVPieceDef* OtherDef = Other.Key != Id && Other.Value.Plot == P->Plot ? Data.Building.FindPiece(Other.Value.Piece) : nullptr;
+			if (OtherDef && OtherDef->Kind != ESVPieceKind::ClaimMarker)
+			{
+				OutWhy = TEXT("Take everything else off the plot first (press H to move the Core)");
 				return false;
 			}
 		}
@@ -893,6 +1038,7 @@ int32 USVBuildSubsystem::Explode(const FVector& CenterCm, double RadiusCm, doubl
 	GetWorld()->OverlapMultiByObjectType(Hits, CenterCm, FQuat::Identity, Objects, FCollisionShape::MakeSphere(float(RadiusCm)), Params);
 	TSet<TPair<const UPrimitiveComponent*, int32>> Done;
 	int32 Count = 0;
+	int32 Protected = 0;
 	for (const FOverlapResult& O : Hits)
 	{
 		const UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(O.GetComponent());
@@ -908,11 +1054,20 @@ int32 USVBuildSubsystem::Explode(const FVector& CenterCm, double RadiusCm, doubl
 		}
 		const FBox Box = FBox(FVector(-50.0), FVector(50.0)).TransformBy(T);
 		// Full damage at the centre, half at the edge.
-		const double Falloff = FMath::Lerp(1.0, 0.5, FMath::Clamp(FMath::Sqrt(Box.ComputeSquaredDistanceToPoint(CenterCm)) / RadiusCm, 0.0, 1.0));
+		const double Hit = SolarVoid::BuildRules::ExplosionDamageAt(Damage, RadiusCm, FMath::Min(RadiusCm, FMath::Sqrt(Box.ComputeSquaredDistanceToPoint(CenterCm))));
 		if (const ASVStructureActor* SA = Cast<ASVStructureActor>(O.GetActor()))
 		{
 			const int32 Id = SA->PieceAt(Ism, O.ItemIndex);
-			if (Id != INDEX_NONE && DamagePiece(SA->GetCoord(), Id, Damage * Falloff, TEXT("explosive"), AttackerKey) > 0.0)
+			if (Id == INDEX_NONE)
+			{
+				continue;
+			}
+			// Owner ruling: explosives never damage structures in Anchors.
+			if (!SolarVoid::BuildRules::ExplosiveDamagesStructure(IsAnchor(SA->GetCoord())))
+			{
+				++Protected;
+			}
+			else if (DamagePiece(SA->GetCoord(), Id, Hit, TEXT("explosive"), AttackerKey) > 0.0)
 			{
 				++Count;
 			}
@@ -920,14 +1075,23 @@ int32 USVBuildSubsystem::Explode(const FVector& CenterCm, double RadiusCm, doubl
 		else if (const ASVZoneActor* ZA = Cast<ASVZoneActor>(O.GetActor()))
 		{
 			const int32 Packed = ZA->CellAt(Ism, O.ItemIndex);
-			if (Packed != INDEX_NONE && DamageCell(ZA->GetPublicState().Coord, Packed, Damage * Falloff, TEXT("explosive"), AttackerKey) > 0.0)
+			if (Packed == INDEX_NONE)
+			{
+				continue;
+			}
+			if (!SolarVoid::BuildRules::ExplosiveDamagesStructure(IsAnchor(ZA->GetPublicState().Coord)))
+			{
+				++Protected;
+			}
+			else if (DamageCell(ZA->GetPublicState().Coord, Packed, Hit, TEXT("explosive"), AttackerKey) > 0.0)
 			{
 				++Count;
 			}
 		}
 	}
-	UE_LOG(LogSolarVoidBuild, Log, TEXT("SVExplode: %s at %s radius %.0f m: %d structure part(s) hit"), AttackerKey.IsEmpty() ? TEXT("world") : *AttackerKey,
-		*CenterCm.ToCompactString(), RadiusCm / Cm, Count);
+	Stats.AnchorBlastsBlocked += Protected;
+	UE_LOG(LogSolarVoidBuild, Log, TEXT("SVExplode: %s at %s radius %.0f m: %d structure part(s) hit, %d in an Anchor untouched"), AttackerKey.IsEmpty() ? TEXT("world") : *AttackerKey,
+		*CenterCm.ToCompactString(), RadiusCm / Cm, Count, Protected);
 	return Count;
 }
 
@@ -1166,17 +1330,34 @@ void USVBuildSubsystem::UpdatePlotTimers(const FZoneCoord& Coord, FZoneBuild& Z)
 	const FSVGameData& Data = FSVGameData::Get();
 	const int64 Ticks = NowTicks();
 	TMap<int32, int32> Built;
+	TMap<int32, int32> Standing;
 	for (const TPair<int32, FSVPlacedPiece>& P : Z.Pieces)
 	{
 		const FSVPieceDef* Def = Data.Building.FindPiece(P.Value.Piece);
-		if (Def && CountsAsBuilt(*Def) && P.Value.Plot != INDEX_NONE)
+		if (Def && P.Value.Plot != INDEX_NONE)
 		{
-			Built.FindOrAdd(P.Value.Plot)++;
+			Standing.FindOrAdd(P.Value.Plot)++;
+			if (CountsAsBuilt(*Def))
+			{
+				Built.FindOrAdd(P.Value.Plot)++;
+			}
 		}
 	}
 	TArray<int32> Lost;
+	TSet<int32> FellApart;
 	for (TPair<int32, FSVPlotState>& P : Z.Plots)
 	{
+		// Owner ruling: once a falling base has nothing left standing, the owner loses the plot at once.
+		if (SolarVoid::BuildRules::LostToFallingApart(P.Value, Standing.FindRef(P.Key)))
+		{
+			Lost.Add(P.Key);
+			FellApart.Add(P.Key);
+			continue;
+		}
+		if (P.Value.IsFallingApart())
+		{
+			continue; // the empty-plot timer waits: the base is going anyway unless a Core is rebuilt
+		}
 		const int32 Count = Built.FindRef(P.Key);
 		const int64 WasEmptySince = P.Value.EmptySinceTicks;
 		if (SolarVoid::BuildRules::UpdatePlotTimer(P.Value, Count, Ticks))
@@ -1212,8 +1393,17 @@ void USVBuildSubsystem::UpdatePlotTimers(const FZoneCoord& Coord, FZoneBuild& Z)
 		}
 		++Stats.PlotsLost;
 		Z.bPlotsDirty = true;
-		UE_LOG(LogSolarVoidBuild, Log, TEXT("SVPlot: plot %d in %s expired; %s lost it"), Index, *Coord.ToString(), *Plot.Owner);
-		OnPlotLost.Broadcast(Coord, Index, Plot.Owner, 0.0);
+		if (FellApart.Contains(Index))
+		{
+			++Stats.FellApart;
+			UE_LOG(LogSolarVoidBuild, Log, TEXT("SVPlot: plot %d in %s fell apart after its Core broke; %s lost it"), Index, *Coord.ToString(), *Plot.Owner);
+			OnPlotLost.Broadcast(Coord, Index, Plot.Owner, -1.0); // -1: fell apart (not expired)
+		}
+		else
+		{
+			UE_LOG(LogSolarVoidBuild, Log, TEXT("SVPlot: plot %d in %s expired; %s lost it"), Index, *Coord.ToString(), *Plot.Owner);
+			OnPlotLost.Broadcast(Coord, Index, Plot.Owner, 0.0);
+		}
 	}
 }
 
@@ -1314,6 +1504,40 @@ void USVBuildSubsystem::TickDecay(double Seconds)
 	}
 }
 
+void USVBuildSubsystem::TickFallApart(double Seconds)
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	for (TPair<FZoneCoord, FZoneBuild>& Pair : ZoneBuilds)
+	{
+		FZoneBuild& Z = Pair.Value;
+		bool bChanged = false;
+		for (TPair<int32, FSVPlacedPiece>& P : Z.Pieces)
+		{
+			const FSVPlotState* Plot = P.Value.Plot != INDEX_NONE ? Z.Plots.Find(P.Value.Plot) : nullptr;
+			if (!Plot || !Plot->IsFallingApart())
+			{
+				continue;
+			}
+			// Owner ruling: every piece of a base whose Core broke loses its full health over core_fall_apart_hours.
+			P.Value.Health -= SolarVoid::BuildRules::FallApartPerSecond(Data, P.Value.MaxHealth) * Seconds;
+			Z.Player.SetHealth(P.Key, P.Value.Health);
+			if (Z.Actor.IsValid())
+			{
+				Z.Actor->ServerSetHealth(P.Key, FMath::Max(0.0, P.Value.Health) / P.Value.MaxHealth);
+			}
+			if (P.Value.Health <= 0.0)
+			{
+				Enqueue(Z, INDEX_NONE, P.Key);
+			}
+			bChanged = true;
+		}
+		if (bChanged)
+		{
+			EvaluateAndQueue(Z, INDEX_NONE);
+		}
+	}
+}
+
 void USVBuildSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
@@ -1340,6 +1564,7 @@ void USVBuildSubsystem::Tick(float DeltaTime)
 	PlotAccum += DeltaTime;
 	if (PlotAccum >= 1.0)
 	{
+		TickFallApart(PlotAccum);
 		PlotAccum = 0.0;
 		for (TPair<FZoneCoord, FZoneBuild>& Pair : ZoneBuilds)
 		{
@@ -1425,6 +1650,7 @@ void USVBuildSubsystem::SaveNow() const
 			J->SetStringField(TEXT("owner_name"), P.Value.OwnerName);
 			J->SetStringField(TEXT("claimed"), LexToString(P.Value.ClaimedTicks));
 			J->SetStringField(TEXT("empty_since"), LexToString(P.Value.EmptySinceTicks));
+			J->SetStringField(TEXT("core_lost"), LexToString(P.Value.CoreLostTicks));
 			Plots.Add(MakeShared<FJsonValueObject>(J));
 		}
 		O->SetArrayField(TEXT("plots"), Plots);

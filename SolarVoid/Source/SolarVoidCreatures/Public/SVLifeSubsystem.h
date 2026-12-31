@@ -102,6 +102,11 @@ public:
 	FString DebugInfo() const;
 	FString DebugAudit() const;
 	FString DebugTurnNearest(const FVector& At);
+	/**
+	 * Test: moves the Echo (bEcho) or person nearest a ground point there, skipping Exclude; if bEcho and there is no Echo, the
+	 * nearest person turns first. Returns the record id moved (0 if none).
+	 */
+	uint64 DebugBringNearest(const FVector& At, bool bEcho, const TSet<uint64>& Exclude, FString& OutNote);
 	FString DebugNoise(const FVector& At, double RadiusM);
 
 	double Now() const;

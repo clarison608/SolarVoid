@@ -548,6 +548,8 @@ enum class ESVPieceKind : uint8
 	Chest,
 	Bank,
 	ClaimMarker,
+	/** Owner ruling (M5): the heart of a plot base; if it breaks the base falls apart. */
+	Core,
 };
 
 struct SOLARVOIDCORE_API FSVMaterialDef
@@ -602,6 +604,8 @@ struct SOLARVOIDCORE_API FSVBuildingData
 	double ConnectToleranceCm = 0.0;
 	/** Player pieces may overlap where the overlap is at most this thin in two directions (wall corners). */
 	double CornerOverlapCm = 0.0;
+	/** Real hours a base takes to fall apart once its Core breaks (scaled by time_scale). */
+	double CoreFallApartHours = 0.0;
 	double GroundToleranceCm = 0.0;
 	double GridM = 0.0;
 	/** % of full health lost per real hour outside Anchors (scaled by time_scale). */

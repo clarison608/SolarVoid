@@ -1284,16 +1284,114 @@ void ASVCharacter::ServerBuild_Implementation(FName Piece, float YawDeg, FVector
 		Refuse(FString::Printf(TEXT("asked to build %s in no direction or an unknown piece"), *Piece.ToString().Left(64)));
 		return;
 	}
-	const FVector From = CheckedOrigin(Origin, TEXT("build"));
-	// The piece goes where the view meets the world, never further than build_reach_m (the Build rules check reach again).
-	const FVector To = From + Dir * Data.Building.BuildReachM * CmPerM;
-	FHitResult Hit;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBuildAim), false, this);
-	const FVector Where = GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) ? Hit.ImpactPoint : To;
+	const FVector Where = BuildAimPoint(CheckedOrigin(Origin, TEXT("build")), Dir);
 	if (Services && Services->BuildPiece)
 	{
 		Services->BuildPiece(*this, Piece, Where, YawDeg);
 	}
+}
+
+FVector ASVCharacter::BuildAimPoint(const FVector& From, const FVector& Dir) const
+{
+	// The piece goes where the view meets the world, never further than build_reach_m (the Build rules check reach again).
+	const FVector To = From + Dir * FSVGameData::Get().Building.BuildReachM * CmPerM;
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVBuildAim), false, this);
+	return GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) ? Hit.ImpactPoint : To;
+}
+
+void ASVCharacter::RequestMoveCore(double YawDeg)
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC || !bMovingCore)
+	{
+		return;
+	}
+	FVector Origin;
+	FRotator Rotation;
+	PC->GetPlayerViewPoint(Origin, Rotation);
+	ServerMoveCore(float(YawDeg), Origin, Rotation.Vector());
+}
+
+void ASVCharacter::ServerMoveCore_Implementation(float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction)
+{
+	if (!ConsumeRequest() || bDead)
+	{
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		Refuse(TEXT("asked to move a Core in no direction"));
+		return;
+	}
+	FString Why;
+	if (Services && Services->MoveCore && Services->MoveCore(*this, BuildAimPoint(CheckedOrigin(Origin, TEXT("move core")), Dir), YawDeg, Why))
+	{
+		ClientCoreMove(false, YawDeg);
+		ClientNotice(TEXT("Core moved"));
+	}
+	else
+	{
+		ClientNotice(Why); // still moving: the Core stays where it was
+	}
+}
+
+void ASVCharacter::RequestPlacementCheck(FName Piece, double YawDeg, bool bMoveCore)
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+	FVector Origin;
+	FRotator Rotation;
+	PC->GetPlayerViewPoint(Origin, Rotation);
+	ServerCheckPlacement(Piece, float(YawDeg), Origin, Rotation.Vector(), bMoveCore);
+}
+
+void ASVCharacter::ServerCheckPlacement_Implementation(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction, bool bMoveCore)
+{
+	// A preview, not an action: too-frequent checks are dropped quietly (no request token, never counted as refused).
+	const double Now = ServerNow();
+	if (!bLoaded || bDead || Now - LastPlacementCheckAt < 0.15 || !Services || !Services->CheckPlacement)
+	{
+		return;
+	}
+	LastPlacementCheckAt = Now;
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero() || FVector::Dist(Origin, EyeLocation()) > 300.0)
+	{
+		return;
+	}
+	FString Why;
+	const bool bOk = Services->CheckPlacement(*this, Piece, BuildAimPoint(Origin, Dir), YawDeg, bMoveCore, Why);
+	ClientPlacementResult(bOk, Why);
+}
+
+void ASVCharacter::ClientPlacementResult_Implementation(bool bOk, const FString& Why)
+{
+	bPlacementOk = bOk;
+	PlacementWhy = Why;
+	PlacementAt = GetWorld()->GetTimeSeconds();
+}
+
+bool ASVCharacter::IsPlacementOk(FString& OutWhy) const
+{
+	if (GetWorld()->GetTimeSeconds() - PlacementAt > 1.0)
+	{
+		OutWhy.Reset();
+		return false;
+	}
+	OutWhy = PlacementWhy;
+	return bPlacementOk;
+}
+
+void ASVCharacter::ClientCoreMove_Implementation(bool bMoving, float YawDeg)
+{
+	bMovingCore = bMoving;
+	CoreMoveYaw = YawDeg;
+	PlacementAt = -1000.0;
 }
 
 void ASVCharacter::RequestStructure(ESVStructureOp Op)
@@ -1316,7 +1414,7 @@ void ASVCharacter::ServerStructure_Implementation(ESVStructureOp Op, FVector_Net
 		return;
 	}
 	const FVector Dir = FVector(Direction).GetSafeNormal();
-	if (Dir.IsNearlyZero() || uint8(Op) > uint8(ESVStructureOp::Repair))
+	if (Dir.IsNearlyZero() || uint8(Op) > uint8(ESVStructureOp::MoveCore))
 	{
 		Refuse(TEXT("sent a malformed salvage or repair request"));
 		return;

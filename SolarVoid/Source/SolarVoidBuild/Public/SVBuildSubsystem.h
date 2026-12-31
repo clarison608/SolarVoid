@@ -75,7 +75,17 @@ public:
 		FString& OutWhy, int32& OutId, FZoneCoord& OutZone, bool bAdmin = false);
 	/** Checks a placement without placing it (preview). */
 	/** bAdmin (admin command, tests): no reach or plot rules; the world rules (overlap, support, open sky) still apply. */
-	bool CanPlace(const FString& Builder, FName Piece, const FVector& AimCm, double YawDeg, const FVector& BuilderCm, FString& OutWhy, FTransform& OutTransform, bool bAdmin = false) const;
+	/** MovingId: the piece being moved (a Core): it is left out of the overlap and support checks and must stay on its plot. */
+	bool CanPlace(const FString& Builder, FName Piece, const FVector& AimCm, double YawDeg, const FVector& BuilderCm, FString& OutWhy, FTransform& OutTransform, bool bAdmin = false,
+		int32 MovingId = INDEX_NONE) const;
+	/**
+	 * Owner ruling (M5): the plot owner moves the Core within its plot. Nothing changes unless the new spot passes every
+	 * placement check; then the Core moves at once, keeping its health.
+	 */
+	bool CanMoveCore(const FString& Who, const FZoneCoord& Zone, int32 Id, const FVector& AimCm, double YawDeg, const FVector& WhoCm, FString& OutWhy, FTransform& OutTransform) const;
+	bool MoveCore(const FString& Who, const FZoneCoord& Zone, int32 Id, const FVector& AimCm, double YawDeg, const FVector& WhoCm, FString& OutWhy);
+	/** The standing Core of a plot, or INDEX_NONE. */
+	int32 CoreOf(const FZoneCoord& Zone, int32 Plot) const;
 	/** Takes a piece down for materials (GAME_SPEC 9.1: up to 50%). */
 	bool SalvagePiece(const FString& Who, const FZoneCoord& Zone, int32 Id, const FVector& WhoCm, FString& OutWhy, TArray<FSVItemCost>& OutItems);
 	/** Materials to repair a piece; empty if it needs none or may not be repaired by Who. */
@@ -127,8 +137,12 @@ public:
 	DECLARE_MULTICAST_DELEGATE_FourParams(FOnPlot, const FZoneCoord&, int32, const FString& /*Owner*/, double /*SecondsLeft*/);
 	/** An owned plot became empty: its 3-day timer started (warn the owner). */
 	FOnPlot OnPlotTimerStarted;
-	/** An empty plot expired: the owner lost it. */
+	/** An empty plot expired, or a base fell apart: the owner lost it. */
 	FOnPlot OnPlotLost;
+	/** The Core of an owned plot broke: the base falls apart in SecondsLeft unless a new Core is built. */
+	FOnPlot OnCoreLost;
+	/** A new Core stopped a base falling apart. */
+	FOnPlot OnCoreRestored;
 	/** Navigation must change: zone, blocked footprints and cleared footprints (zone-local metres). */
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnObstacles, const FZoneCoord&, const TArray<FBox2D>&, const TArray<FBox2D>&);
 	FOnObstacles OnObstaclesChanged;
@@ -153,6 +167,11 @@ public:
 		int32 Decayed = 0;
 		int32 Claims = 0;
 		int32 PlotsLost = 0;
+		int32 CoresLost = 0;
+		int32 CoresRestored = 0;
+		int32 CoresMoved = 0;
+		int32 FellApart = 0;
+		int32 AnchorBlastsBlocked = 0;
 		int32 EchoHits = 0;
 		int32 DeniedHits = 0;
 	};
@@ -195,6 +214,7 @@ private:
 	FSVStructure* BuildingStructure(const FZoneCoord& Coord, FZoneBuild& Z, int32 Building);
 	FBox CellBounds(const ASVZoneActor& Actor, int32 Packed, bool* bOutGround = nullptr) const;
 	bool PlotOwnerOf(const FZoneBuild& Z, const FSVPlacedPiece& Piece, FString& OutOwner) const;
+	static int32 CoreIn(const FZoneBuild& Z, int32 Plot, int32 Except = INDEX_NONE);
 
 	void OnZoneBuilt(const FZoneCoord& Coord, bool bRestored);
 	void OnZoneCollapsed(const FZoneCoord& Coord);
@@ -211,8 +231,8 @@ private:
 	void PublishPlots(const FZoneCoord& Coord, FZoneBuild& Z);
 	void PublishObstacles(const FZoneCoord& Coord, FZoneBuild& Z);
 	void TickDecay(double Seconds);
-	void TickPlots();
-	bool Overlaps(const FSVPieceDef& Def, const FTransform& T) const;
+	void TickFallApart(double Seconds);
+	bool Overlaps(const FSVPieceDef& Def, const FTransform& T, int32 IgnoreId = INDEX_NONE) const;
 	bool IsGrounded(const FZoneCoord& Coord, const FBox& Bounds) const;
 	double ServerTime() const;
 	FString SavePath() const;

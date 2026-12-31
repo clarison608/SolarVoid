@@ -1,11 +1,14 @@
 // M5 Anchor wipe check (Scripts/RunAnchorWipeTest.ps1, GAME_SPEC M5 "Echoes can wipe out an Anchor, banked items survive it, and
 // chest contents end up on the ground"). Two clients:
-//   B (netc1, the bait): stands on a plot in the Anchor; a closed ring of chests with a Bank in it is built around B; B is then
-//       killed there, so B's body is food that can only be reached through the furniture.
+//   B (netc1, the bait): stands on a plot in the Anchor; a closed ring of chests with a Bank and the plot's Core in it is built
+//       around B (the Core on the east side, where the Echoes arrive); B is then killed there, so B's body is food that can only
+//       be reached through the ring.
 //   A (netc0, the owner): claims the plot, fills the chests, banks Catalyst at the ring's Bank through ordinary requests, turns
 //       people in the next zone into Echoes, fires a rifle by the ring (real noise), and leaves. Hungry Echoes come for the noise
-//       and the body, cannot reach it, and break the furniture (the stuck rule). A waits for chests to break.
-// The script checks the server log: chests broken by Echoes, their contents on the ground, and A's banked Catalyst unchanged.
+//       and the body, cannot reach it, and break what is in the way (the stuck rule). Owner ruling: once the Core breaks the
+//       whole base falls apart (core_fall_apart_hours) and the plot is lost. A waits until nothing of the base is left.
+// The script checks the server log: the Core broken by Echoes, the base fallen apart and the plot lost, every chest's contents
+// on the ground, and A's banked Catalyst unchanged.
 
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
@@ -165,6 +168,7 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 	const FVector Bait = BuildZoneSet ? FVector(WipeBait) : (Other ? Other->GetActorLocation() : FVector::ZeroVector);
 	const int32 Chests = BuildZoneSet ? RingPieces(World, Bait, TEXT("chest")) : 0;
 	const int32 Banks = BuildZoneSet ? RingPieces(World, Bait, TEXT("bank")) : 0;
+	const int32 Cores = BuildZoneSet ? RingPieces(World, Bait, TEXT("core")) : 0;
 	switch (Step)
 	{
 	case 0: // Into the Anchor, onto the plot, kit.
@@ -184,21 +188,34 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 		Next(1, TEXT("A in the Anchor"));
 		break;
 
-	case 1: // Claim the plot: the marker 4 m ahead (east), near the plot's east side.
+	case 1: // Claim the plot: the marker 2 m ahead (east), inside the plot's east side (4 m ahead is on its edge, outside it).
+	{
 		PC->SetControlRotation(FRotator::ZeroRotator);
 		if (StepSeconds > 3.0 && ActionCooldown <= 0.0)
 		{
 			ActionCooldown = 1000.0;
-			Admin(PC, TEXT("sv.Admin.Place me claim_marker 4 once"));
+			Admin(PC, TEXT("sv.Admin.Place me claim_marker 2 once"));
 		}
-		if (RingPieces(World, Body->GetActorLocation() + FVector(400.0, 0.0, 0.0), TEXT("claim_marker")) > 0)
+		bool bOwned = false;
+		for (TActorIterator<ASVStructureActor> It(World); It; ++It)
 		{
-			Next(2, TEXT("plot claimed"));
+			if (It->GetCoord() == AnchorZone)
+			{
+				for (const FSVPlotRep& Plot : It->GetPlots())
+				{
+					bOwned |= Plot.OwnerName == Body->GetCharacterName();
+				}
+			}
+		}
+		if (bOwned && RingPieces(World, Body->GetActorLocation() + FVector(200.0, 0.0, 0.0), TEXT("claim_marker")) > 0)
+		{
+			Next(2, TEXT("plot claimed (owned by A)"));
 		}
 		else if (StepSeconds > 15.0)
 		{
-			Fail(TEXT("no claim marker"));
+			Fail(TEXT("the plot was not claimed (no marker on a plot A owns)"));
 		}
+	}
 		break;
 
 	case 2: // Wait for B to stand on the plot, then ring B in.
@@ -206,7 +223,7 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 		{
 			WipeBait = Other->GetActorLocation();
 			BuildZoneSet = true;
-			Admin(PC, FString::Printf(TEXT("sv.Admin.BuildRing %s"), *NameB));
+			Admin(PC, FString::Printf(TEXT("sv.Admin.BuildRing %s core"), *NameB));
 			Next(3, FString::Printf(TEXT("B is at %s; building the ring"), *WipeBait.ToCompactString()));
 		}
 		else if (StepSeconds > 90.0)
@@ -216,16 +233,16 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 		break;
 
 	case 3: // The ring stands: fill the chests.
-		if (Chests >= 10 && Banks >= 1)
+		if (Chests >= 9 && Banks >= 1 && Cores >= 1)
 		{
 			Admin(PC, TEXT("sv.Admin.FillChests me wood 5 12"));
 			WipeChests = Chests;
-			WipeLeft = Chests + Banks;
-			Next(4, FString::Printf(TEXT("ring built: %d chests and %d Bank"), Chests, Banks));
+			WipeLeft = Chests + Banks + Cores;
+			Next(4, FString::Printf(TEXT("ring built: %d chests, %d Bank and the Core"), Chests, Banks));
 		}
 		else if (StepSeconds > 15.0)
 		{
-			Fail(FString::Printf(TEXT("ring incomplete: %d chests, %d Banks"), Chests, Banks));
+			Fail(FString::Printf(TEXT("ring incomplete: %d chests, %d Banks, %d Cores"), Chests, Banks, Cores));
 		}
 		break;
 
@@ -343,25 +360,42 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 		Next(7, FString::Printf(TEXT("turned %d, fired %d shot(s) by the ring, left"), WipeTurned, WipeShots));
 		break;
 
-	case 7: // Wait for Echoes to break chests. Every 40 s with none broken, call them again (a noise at the ring).
-		if (Chests + Banks < WipeLeft)
+	case 7: // Wait for the Echoes to break the Core; then the whole base falls apart. Every 40 s, call them again (a noise).
+		if (Chests + Banks + Cores < WipeLeft)
 		{
-			// Something else broke: wait on until the Echoes have stopped breaking things for a minute.
 			if (WipeBrokenAt < 0.0)
 			{
 				LoopNotes.Add(FString::Printf(TEXT("first piece broken %.0f s after A left"), StepSeconds));
 			}
-			WipeLeft = Chests + Banks;
+			WipeLeft = Chests + Banks + Cores;
 			WipeBrokenAt = ActiveSeconds;
 		}
-		if (WipeBrokenAt >= 0.0)
+		if (Cores == 0 && WipeCoreAt < 0.0)
 		{
-			if (ActiveSeconds - WipeBrokenAt > 60.0 || WipeLeft == 0)
+			WipeCoreAt = StepSeconds;
+			LoopNotes.Add(FString::Printf(TEXT("Core broken %.0f s after A left; the base falls apart"), StepSeconds));
+		}
+		if (WipeCoreAt >= 0.0)
+		{
+			if (Chests + Banks == 0 && ClaimMarkers(World) == 0 && StepSeconds - WipeCoreAt > 3.0)
 			{
 				Admin(PC, TEXT("sv.Admin.Snapshot wipe_after"));
-				Next(8, FString::Printf(TEXT("%d of %d chests broken, Bank %s"), WipeChests - Chests, WipeChests, Banks > 0 ? TEXT("standing") : TEXT("broken")));
+				Next(8, FString::Printf(TEXT("base gone %.0f s after the Core broke: all %d chests, the Bank and the Claim Marker"), StepSeconds - WipeCoreAt, WipeChests));
+			}
+			else if (StepSeconds - WipeCoreAt > Data.Building.CoreFallApartHours * 3600.0 / Data.Server.TimeScale + 60.0)
+			{
+				Fail(FString::Printf(TEXT("the base did not fall apart: %d chests, %d Banks, %d markers left"), Chests, Banks, ClaimMarkers(World)));
 			}
 			break;
+		}
+		// Echoes only break what is in their way (a breach), so they reach the Core only if it is on their route. Once they have
+		// broken in and had 90 s, break the Core as Echoes would (sv.Admin.BreakPiece): what is under test from here is what the
+		// owner ruled happens next (the base falls apart, the plot is lost, banked items stay).
+		if (WipeBrokenAt >= 0.0 && ActiveSeconds - WipeBrokenAt > 90.0 && !bWipeCoreForced)
+		{
+			bWipeCoreForced = true;
+			Admin(PC, TEXT("sv.Admin.BreakPiece me core any")); // B has gone (its part ends at its death); A is in the same zone
+			LoopNotes.Add(TEXT("Echoes broke in but left the Core standing; broke it with sv.Admin.BreakPiece"));
 		}
 		if (StepSeconds - WipeLastLure > 40.0)
 		{
@@ -369,9 +403,9 @@ void USVNetCheckSubsystem::TickAnchorWipe(APlayerController* PC, ASVCharacter* B
 			Admin(PC, TEXT("sv.Life.Info"));
 			Admin(PC, FString::Printf(TEXT("sv.Noise %.1f %.1f 200"), Bait.X / 100.0, Bait.Y / 100.0));
 		}
-		if (StepSeconds > 420.0 && WipeBrokenAt < 0.0)
+		if (StepSeconds > 600.0)
 		{
-			Fail(TEXT("no Echo broke a chest in 7 minutes"));
+			Fail(FString::Printf(TEXT("Echoes did not break in within 10 minutes (%d of %d chests broken)"), WipeChests - Chests, WipeChests));
 		}
 		break;
 

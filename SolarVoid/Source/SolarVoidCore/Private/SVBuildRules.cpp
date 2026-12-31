@@ -205,6 +205,83 @@ namespace SolarVoid::BuildRules
 		return Plot.IsOwned() && Plot.EmptySinceTicks != 0 && PlotSecondsLeft(Data, Plot, NowTicks) <= 0.0;
 	}
 
+	double CoreFallApartSeconds(const FSVGameData& Data)
+	{
+		return Data.Building.CoreFallApartHours * SecondsPerHour / Scale(Data);
+	}
+
+	double FallApartPerSecond(const FSVGameData& Data, double MaxHealth)
+	{
+		const double Seconds = CoreFallApartSeconds(Data);
+		return Seconds > 0.0 ? MaxHealth / Seconds : MaxHealth;
+	}
+
+	bool CoreAllows(ESVPieceKind Kind, bool bPlotHasCore, FString& OutWhy)
+	{
+		if (Kind == ESVPieceKind::ClaimMarker)
+		{
+			return true;
+		}
+		if (Kind == ESVPieceKind::Core)
+		{
+			if (bPlotHasCore)
+			{
+				OutWhy = TEXT("This plot already has a Core (aim at it and press H to move it)");
+				return false;
+			}
+			return true;
+		}
+		if (!bPlotHasCore)
+		{
+			OutWhy = TEXT("Build a Core on this plot first");
+			return false;
+		}
+		return true;
+	}
+
+	void OnCoreLost(FSVPlotState& Plot, int64 NowTicks)
+	{
+		if (Plot.IsOwned() && Plot.CoreLostTicks == 0)
+		{
+			Plot.CoreLostTicks = NowTicks;
+		}
+	}
+
+	bool OnCoreBuilt(FSVPlotState& Plot)
+	{
+		const bool bWas = Plot.CoreLostTicks != 0;
+		Plot.CoreLostTicks = 0;
+		return bWas;
+	}
+
+	bool LostToFallingApart(const FSVPlotState& Plot, int32 PiecesLeft)
+	{
+		return Plot.IsOwned() && Plot.IsFallingApart() && PiecesLeft <= 0;
+	}
+
+	double FallApartSecondsLeft(const FSVGameData& Data, const FSVPlotState& Plot, int64 NowTicks)
+	{
+		if (!Plot.IsFallingApart())
+		{
+			return 0.0;
+		}
+		return FMath::Max(0.0, CoreFallApartSeconds(Data) - double(NowTicks - Plot.CoreLostTicks) / ETimespan::TicksPerSecond);
+	}
+
+	bool ExplosiveDamagesStructure(bool bInAnchor)
+	{
+		return !bInAnchor;
+	}
+
+	double ExplosionDamageAt(double Damage, double RadiusCm, double DistanceCm)
+	{
+		if (RadiusCm <= 0.0 || DistanceCm > RadiusCm)
+		{
+			return 0.0;
+		}
+		return Damage * FMath::Lerp(1.0, 0.5, FMath::Clamp(DistanceCm / RadiusCm, 0.0, 1.0));
+	}
+
 	double SunSurvivalSeconds(const FSVGameData& Data, FName Tier, double DurabilityFraction)
 	{
 		const FSVSunDamageData& S = Data.SunDamage;

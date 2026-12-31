@@ -9,6 +9,7 @@
 
 #include "EngineUtils.h"
 #include "Engine/NetConnection.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "SVCharacter.h"
 #include "SVGameData.h"
@@ -22,6 +23,7 @@
 namespace
 {
 	const FString NameA = TEXT("netc0");
+	const FString NameB = TEXT("netc1");
 	const FName ChargeItem = TEXT("explosive_charge");
 	/** Zones A tries for the test, in order; the first with a standing generated building wins. Not the Anchor (2, 2). */
 	const FZoneCoord Candidates[] = { {3, 2}, {2, 3}, {1, 2}, {2, 1}, {3, 3}, {1, 1}, {3, 1}, {1, 3} };
@@ -86,6 +88,30 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 	const FSVZoneGrid Grid = FSVZoneGrid::FromSettings(Data.Server);
 	const FZoneCoord Here = Grid.WorldToZone(Body->GetActorLocation());
 	const bool bA = Body->GetCharacterName() == NameA;
+	// Stability runs out over the minutes this check takes; that is not under test. (Health is not topped up: a body kept alive
+	// under attack gathers a crowd of Echoes, which is not building traffic.)
+	if (Body->IsDead())
+	{
+		bBuildDied = true;
+	}
+	else
+	{
+		BuildKeepAlive -= DeltaTime;
+		if (BuildKeepAlive <= 0.0)
+		{
+			BuildKeepAlive = 10.0;
+			Admin(PC, TEXT("sv.Admin.SetStat me stability 100"));
+		}
+		// From the tower coming down to the blast check (a few seconds), stray Echoes must not kill either player first: the
+		// check needs both alive in the blast. Too short for a crowd to gather.
+		const bool bBlastWindow = bA ? (Step == 6 || Step == 7) : (Step == 3);
+		BuildGuard -= DeltaTime;
+		if (bBlastWindow && BuildGuard <= 0.0)
+		{
+			BuildGuard = 1.0;
+			Admin(PC, TEXT("sv.Admin.SetStat me health 100"));
+		}
+	}
 
 	// Bandwidth: everything this client received from the standing tower to the end (GAME_SPEC 11.5: under 256 kbps per player).
 	if (const UNetConnection* Conn = PC->GetNetConnection())
@@ -183,8 +209,20 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 		{
 			UE_LOG(LogSolarVoidNet, Display, TEXT("SVBuildBudget: client %s avg_kbps=%.1f peak_kbps=%.1f max_debris=%d longest_change_frame_ms=%.1f"), *Body->GetCharacterName(),
 				BuildAvgKbps, BuildPeakKbps, HashWatcher.GetMaxDebris(), HashWatcher.GetLongestChangingFrameMs());
+			Next(5, TEXT("budget logged"));
+		}
+		else if (Step == 5 && bBuildDied)
+		{
+			Next(6, TEXT("B was killed by A's charge"));
+		}
+		else if (Step == 5 && StepSeconds > 120.0)
+		{
+			Fail(TEXT("B was never killed by the blast check's charge"));
+		}
+		else if (Step == 6 && StepSeconds > 8.0)
+		{
 			bPassed = true;
-			Finish(true, FString::Printf(TEXT("B watched the tower come down and a generated building break: %s"), *FString::Join(LoopNotes, TEXT("; "))));
+			Finish(true, FString::Printf(TEXT("B watched the tower come down, died in A's blast and saw a generated building break: %s"), *FString::Join(LoopNotes, TEXT("; "))));
 		}
 		return;
 	}
@@ -253,11 +291,21 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 
 	case 3: // Charges against the ground-floor walls until nothing stands above 4 m.
 	{
+		// After setting a charge: walk away from the tower, then wait for it to go off (owner ruling: blasts hurt players).
+		if (ActiveSeconds < BuildRetreatUntil)
+		{
+			if (ActiveSeconds < BuildRetreatMoveUntil)
+			{
+				Body->AddMovementInput(BuildRetreatDir, 1.0f);
+				PC->SetControlRotation(BuildRetreatDir.Rotation());
+			}
+			break;
+		}
 		if (TopZ - BuildGroundZ < 4.0 * 100.0)
 		{
 			if (StepSeconds > 1.0)
 			{
-				Next(4, FString::Printf(TEXT("tower down with %d charge(s): %d of %d pieces left, highest %.1f m up"), BuildCharges, Pieces, BuildTowerPieces, (TopZ - BuildGroundZ) / 100.0));
+				Next(6, FString::Printf(TEXT("tower down with %d charge(s): %d of %d pieces left, highest %.1f m up; blast check next"), BuildCharges, Pieces, BuildTowerPieces, (TopZ - BuildGroundZ) / 100.0));
 			}
 			break;
 		}
@@ -296,8 +344,30 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 		const FVector Out = (WallAt - Mid).GetSafeNormal2D();
 		const FVector Stand = WallAt + Out * 150.0;
 		const FVector ToStand = (Stand - Body->GetActorLocation()) * FVector(1.0, 1.0, 0.0);
+		if (BuildWalkWall != Wall->Id)
+		{
+			BuildWalkWall = Wall->Id;
+			BuildWalkSince = ActiveSeconds;
+		}
+		if (ToStand.Size() > 70.0 && ActiveSeconds - BuildWalkSince > 6.0)
+		{
+			const UCharacterMovementComponent* Move = Body->GetCharacterMovement();
+			UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: cannot reach wall #%d (%.1f m to go) from %s, speed %.0f, mode %d, input %s, trying another"), Wall->Id, ToStand.Size() / 100.0,
+				*Body->GetActorLocation().ToCompactString(), Body->GetVelocity().Size(), Move ? int32(Move->MovementMode.GetValue()) : -1,
+				PC->IsMoveInputIgnored() ? TEXT("ignored") : TEXT("on"));
+			BuildCharged.Add(Wall->Id, ActiveSeconds);
+			BuildWalkWall = INDEX_NONE;
+			break;
+		}
 		if (ToStand.Size() > 70.0)
 		{
+			// Stuck on something: jump and step sideways now and then.
+			const double Walked = ActiveSeconds - BuildWalkSince;
+			if (Walked > 2.0 && Body->GetVelocity().Size2D() < 20.0)
+			{
+				Body->Jump();
+				Body->AddMovementInput(FVector::CrossProduct(ToStand.GetSafeNormal(), FVector::UpVector), 1.0f);
+			}
 			Body->AddMovementInput(ToStand.GetSafeNormal(), 1.0f);
 			PC->SetControlRotation(ToStand.Rotation());
 			break;
@@ -310,6 +380,9 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 			BuildCharged.Add(Wall->Id, ActiveSeconds);
 			++BuildCharges;
 			ActionCooldown = 1.2;
+			BuildRetreatDir = Out;
+			BuildRetreatMoveUntil = ActiveSeconds + 0.3 + 1.3; // about 5 m: out of the 4 m radius without wandering into rubble
+			BuildRetreatUntil = ActiveSeconds + 0.3 + 6.5;
 			UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: charge %d against wall #%d at %s"), BuildCharges, Wall->Id, *WallAt.ToCompactString());
 		}
 		break;
@@ -338,6 +411,54 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 				BuildAvgKbps, BuildPeakKbps, HashWatcher.GetMaxDebris(), HashWatcher.GetLongestChangingFrameMs());
 			bPassed = true;
 			Finish(true, FString::Join(LoopNotes, TEXT("; ")));
+		}
+		break;
+
+	case 6: // Owner ruling: a blast hurts every living thing in reach, the one who set it included; walls give cover.
+		if (Body->IsDead())
+		{
+			Fail(TEXT("died before the blast check (see the server's SVDeath line)"));
+			break;
+		}
+		if (CountOf(Body->GetInventory(), ChargeItem) < 1)
+		{
+			if (BuildGiveCooldown <= 0.0)
+			{
+				BuildGiveCooldown = 5.0;
+				Admin(PC, FString::Printf(TEXT("sv.Admin.Give me %s 2"), *ChargeItem.ToString()));
+			}
+			BuildGiveCooldown -= DeltaTime;
+			break;
+		}
+		PC->SetControlRotation(FRotator(-60.0, 0.0, 0.0)); // at the ground 1.5 m ahead (east)
+		if (StepSeconds > 2.0 && ActionCooldown <= 0.0)
+		{
+			ActionCooldown = 1000.0;
+			Body->RequestUseItem(ChargeItem);
+			Next(7, TEXT("blast check: charge set at my feet; B, an Echo and a person in the open and an Echo behind a wall around it"));
+		}
+		break;
+
+	case 7: // Line everyone up just before it goes off (fuse 5 s), so nobody has time to wander out of place.
+		if (StepSeconds > 1.0 && ActionCooldown <= 0.0)
+		{
+			ActionCooldown = 1000.0;
+			Admin(PC, FString::Printf(TEXT("sv.Admin.BlastSetup me %s"), *NameB));
+		}
+		if (Body->IsDead() && StepSeconds > 4.0)
+		{
+			Next(8, TEXT("killed when my own charge went off"));
+		}
+		else if (StepSeconds > 15.0)
+		{
+			Fail(TEXT("my own charge did not hurt me"));
+		}
+		break;
+
+	case 8: // Let the cover wall settle, then break a generated building (admin commands work while dead).
+		if (StepSeconds > 6.0)
+		{
+			Next(4, TEXT("blast check done"));
 		}
 		break;
 

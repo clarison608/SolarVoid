@@ -13,8 +13,11 @@ struct SOLARVOIDCORE_API FSVPlotState
 	int64 ClaimedTicks = 0;
 	/** When the plot became empty (nothing built but the Claim Marker); 0 while something stands. */
 	int64 EmptySinceTicks = 0;
+	/** Owner ruling (M5): when the plot's Core broke; 0 while a Core stands (or none was ever built). While set, the base falls apart. */
+	int64 CoreLostTicks = 0;
 
 	bool IsOwned() const { return !Owner.IsEmpty(); }
+	bool IsFallingApart() const { return CoreLostTicks != 0; }
 };
 
 /** How a loose item looks under sun damage (GAME_SPEC 9.4). */
@@ -76,6 +79,33 @@ namespace SolarVoid::BuildRules
 	SOLARVOIDCORE_API bool UpdatePlotTimer(FSVPlotState& Plot, int32 BuiltPieces, int64 NowTicks);
 	/** True when an empty plot's time is up: ownership is lost. */
 	SOLARVOIDCORE_API bool PlotExpired(const FSVGameData& Data, const FSVPlotState& Plot, int64 NowTicks);
+
+	// ---- Core (owner ruling M5) ----
+
+	/** Real seconds a base takes to fall apart once its Core breaks (core_fall_apart_hours, time_scale applied). */
+	SOLARVOIDCORE_API double CoreFallApartSeconds(const FSVGameData& Data);
+	/** Health a piece of a falling base loses per real second: full health over CoreFallApartSeconds, so all of it is gone in time. */
+	SOLARVOIDCORE_API double FallApartPerSecond(const FSVGameData& Data, double MaxHealth);
+	/**
+	 * May a piece of this kind go on an owned plot (Anchors)? A plot holds one Core, built first: nothing but the Core (and the
+	 * Claim Marker that claims the plot) can be built while the plot has no standing Core.
+	 */
+	SOLARVOIDCORE_API bool CoreAllows(ESVPieceKind Kind, bool bPlotHasCore, FString& OutWhy);
+	/** The Core broke on an owned plot: the base starts falling apart. */
+	SOLARVOIDCORE_API void OnCoreLost(FSVPlotState& Plot, int64 NowTicks);
+	/** A Core was built on the plot: falling apart stops. Returns true if the base was falling apart. */
+	SOLARVOIDCORE_API bool OnCoreBuilt(FSVPlotState& Plot);
+	/** A falling base with nothing left on the plot is lost at once. */
+	SOLARVOIDCORE_API bool LostToFallingApart(const FSVPlotState& Plot, int32 PiecesLeft);
+	/** Seconds until a falling base is gone, if nothing is rebuilt (0 when not falling). */
+	SOLARVOIDCORE_API double FallApartSecondsLeft(const FSVGameData& Data, const FSVPlotState& Plot, int64 NowTicks);
+
+	// ---- Explosives (owner ruling M5) ----
+
+	/** Explosives never damage structures in Anchors; elsewhere they do. */
+	SOLARVOIDCORE_API bool ExplosiveDamagesStructure(bool bInAnchor);
+	/** Damage at DistanceCm from the blast: full at the centre, half at the edge of the radius, nothing beyond it. */
+	SOLARVOIDCORE_API double ExplosionDamageAt(double Damage, double RadiusCm, double DistanceCm);
 
 	/** Real seconds a loose item survives in the open (GAME_SPEC 9.4 formula, time_scale applied). Durability fraction 1 = full. */
 	SOLARVOIDCORE_API double SunSurvivalSeconds(const FSVGameData& Data, FName Tier, double DurabilityFraction);

@@ -918,6 +918,63 @@ FString USVLifeSubsystem::DebugTurnNearest(const FVector& At)
 	return FString::Printf(TEXT("Record %llu turned into Echo %llu, %.0f m from the point."), Old, New, FMath::Sqrt(BestD) / CmPerM);
 }
 
+uint64 USVLifeSubsystem::DebugBringNearest(const FVector& At, bool bEcho, const TSet<uint64>& Exclude, FString& OutNote)
+{
+	// Records that already have a body in the world come first: a record without one has nothing for a blast to hit
+	// until its body is spawned.
+	auto Nearest = [&](bool bWantEcho)
+	{
+		int32 Best = INDEX_NONE;
+		double BestD = TNumericLimits<double>::Max();
+		Sim.ForEach([&](int32 Index, const FSVLifeRecord& R)
+		{
+			const bool bBody = R.bHasActor && Actors.Contains(R.Id) && Actors[R.Id].Actor.IsValid();
+			const double D = FVector::DistSquared2D(R.Position, At) + (bBody ? 0.0 : 1.0e14);
+			if (R.IsEcho() == bWantEcho && (bWantEcho || R.Kind == ESVLifeKind::Person) && !Exclude.Contains(R.Id) && D < BestD)
+			{
+				BestD = D;
+				Best = Index;
+			}
+		});
+		return Best;
+	};
+	int32 Index = Nearest(bEcho);
+	if (Index == INDEX_NONE && bEcho)
+	{
+		const int32 Person = Nearest(false);
+		if (Person != INDEX_NONE)
+		{
+			Sim.TurnNow(Person, Now());
+			Index = Nearest(true);
+		}
+	}
+	if (Index == INDEX_NONE)
+	{
+		OutNote = bEcho ? TEXT("no Echo") : TEXT("no person");
+		return 0;
+	}
+	FSVLifeRecord& R = Sim.At(Index);
+	const FVector From = R.Position;
+	bool bMovedBody = false;
+	Sim.MoveTo(Index, At, -1.0);
+	if (FActorEntry* Entry = R.bHasActor ? Actors.Find(R.Id) : nullptr)
+	{
+		if (ASVLifeCharacter* Actor = Entry->Actor.Get())
+		{
+			const FVector FeetToRoot = Actor->GetActorLocation() - Actor->GetFeet();
+			Actor->SetActorLocation(At + FeetToRoot, false, nullptr, ETeleportType::TeleportPhysics);
+			Actor->GetCharacterMovement()->StopMovementImmediately();
+			bMovedBody = true;
+		}
+		Entry->AuditFrom = At;
+		Entry->AuditSince = Now();
+		Entry->LastDry = At;
+	}
+	OutNote = FString::Printf(TEXT("%s %llu (stage %d) from %.0f m away%s"), R.IsEcho() ? TEXT("Echo") : TEXT("person"), R.Id, R.Stage, FVector::Dist2D(From, At) / CmPerM,
+		bMovedBody ? TEXT("") : TEXT(" (no body yet)"));
+	return R.Id;
+}
+
 FString USVLifeSubsystem::DebugNoise(const FVector& At, double RadiusM)
 {
 	FVector Ground = At;

@@ -27,6 +27,7 @@ namespace
 		case ESVPieceKind::Chest: return TEXT("chest");
 		case ESVPieceKind::Bank: return TEXT("bank");
 		case ESVPieceKind::ClaimMarker: return TEXT("claim_marker");
+		case ESVPieceKind::Core: return TEXT("core");
 		default: return FName(*FString::Printf(TEXT("building_%s"), *Def.Material.ToString()));
 		}
 	}

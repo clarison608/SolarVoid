@@ -1,11 +1,14 @@
-# M5 plot and sun test (GAME_SPEC M5): loose items last 24-48 real hours by quality and durability, and longer under a roof;
-# an empty plot is lost after 3 days, and building on it resets the timer.
+# M5 plot, Core and sun test (GAME_SPEC M5): loose items last 24-48 real hours by quality and durability, and longer under a
+# roof; an empty plot is lost after 3 days, and building on it resets the timer. Also the owner's M5 rulings: a plot's Core comes
+# first and can be moved (only to a spot that fits; until then it stays put); explosives leave Anchor structures whole; a broken
+# Core makes the base fall apart unless a new Core is built in time.
 #   One client (SVNetCheckPlotSun.cpp) on a copy of Data/ with short times; the formulas and code paths are the shipped ones
 #   (their exact numbers are covered by SolarVoid.Core.M5.PlotsDamageDecaySun):
 #     server.json plot_expiry_days 0.05     -> an empty plot is lost after 60 s at time_scale 72
 #     sun_damage.json hours 0.2 / 0.2 / 0.2 -> wood (scrap, full durability) lasts 0.4 h = 20 s in the open at time_scale 72
-# Passes when: the client passes; the plot is lost one full timer after the wall on it was salvaged (not after the claim, so
-# building reset the timer); the open pile crumbles at its survival time; the pile under the roof never crumbles in the run.
+# Passes when: the client passes; a wall before the Core is refused; the Core move into the wall is refused and the move to a
+# clear spot happens; the charge in the Anchor damages nothing; the broken Core starts the fall and the new Core stops it; the
+# plot is lost one full timer after the last piece on it (the Core) was salvaged (not after the claim, so building reset the timer); the open pile crumbles at its survival time; the pile under the roof never crumbles in the run.
 #   Scripts\RunPlotSunTest.ps1
 param([switch]$KeepLogs)
 . "$PSScriptRoot\Common.ps1"
@@ -73,7 +76,7 @@ try {
 
     # ---- Plot: lost one full timer after the salvage, not after the claim ----
     $Claim = Select-String -Path $ServerLog -Pattern 'SVPlot: \S+ claimed plot (\d+) in \(2, 2\)' | Select-Object -First 1
-    $Salvage = Select-String -Path $ServerLog -Pattern 'SVBuildSalvage: \S+ took #\d+ wood_wall in \(2, 2\)' | Select-Object -First 1
+    $Salvage = Select-String -Path $ServerLog -Pattern 'SVBuildSalvage: \S+ took #\d+ core in \(2, 2\)' | Select-Object -Last 1
     $Lost = Select-String -Path $ServerLog -Pattern 'SVPlot: plot (\d+) in \(2, 2\) expired' | Select-Object -First 1
     if (-not ($Claim -and $Salvage -and $Lost)) { $Failures += "plot lines missing (claim $([bool]$Claim), salvage $([bool]$Salvage), lost $([bool]$Lost))" }
     else {
@@ -83,6 +86,23 @@ try {
         if ($SinceSalvage -lt $Expiry - 2 -or $SinceSalvage -gt $Expiry + 5) { $Failures += "plot lost $SinceSalvage s after the salvage (expected $Expiry)" }
         if ($SinceClaim -lt $Expiry + 10) { $Failures += "plot lost only $SinceClaim s after the claim: building did not reset the timer" }
     }
+
+    # ---- Core and explosives in the Anchor (owner rulings M5) ----
+    $Checks = [ordered]@{
+        'a wall before the Core is refused'           = 'SVBuildRefused: \S+ wood_wall: Build a Core on this plot first'
+        'the Core is built by request'                = 'SVBuildPlace: \S+ placed core #\d+ in \(2, 2\)'
+        'the move into the wall is refused'           = 'SVCoreMoveRefused: \S+: .*the Core stays where it was'
+        'the move to a clear spot happens'            = 'SVCoreMoved: \S+ moved Core #\d+'
+        'the charge in the Anchor hurts no structure' = 'SVExplode: \S+ at .*: 0 structure part\(s\) hit, [1-9]\d* in an Anchor untouched'
+        'the broken Core starts the fall'             = 'SVCore: Core #\d+ of plot \d+ in \(2, 2\) broke: the base of \S+ falls apart'
+        'a new Core stops the fall'                   = 'SVCore: new Core #\d+ on plot \d+ in \(2, 2\): the base of \S+ stops falling apart'
+    }
+    foreach ($K in $Checks.Keys) {
+        $Hit = Select-String -Path $ServerLog -Pattern $Checks[$K] | Select-Object -First 1
+        Write-Host ("Core: {0}: {1}" -f $K, $(if ($Hit) { 'yes' } else { 'NO' }))
+        if (-not $Hit) { $Failures += $K }
+    }
+    if (Select-String -Path $ServerLog -Pattern 'fell apart after its Core broke' -Quiet) { $Failures += 'the plot fell apart although a new Core was built' }
 
     # ---- Sun: the open pile crumbles at its survival time; the roofed pile never does ----
     $Piles = Select-String -Path $ServerLog -Pattern 'SVSunPiles: roofed (V\(.*?\)) open (V\(.*?\))' | Select-Object -Last 1
