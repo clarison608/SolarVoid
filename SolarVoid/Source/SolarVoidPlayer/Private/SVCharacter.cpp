@@ -1096,7 +1096,46 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 	}
 	if (ASVLootContainer* Container = Cast<ASVLootContainer>(Target))
 	{
+		// M6 (GAME_SPEC 6.3): a spare life is used the moment it is taken; it never goes into the inventory.
+		TArray<FSVItemStack>& Stacks = Container->GetContents().Stacks;
+		for (int32 I = Stacks.Num() - 1; I >= 0; --I)
+		{
+			const FSVItemDef* Def = Data.Items.Find(Stacks[I].Item);
+			if (!Def || Def->Kind != ESVItemKind::Life)
+			{
+				continue;
+			}
+			while (Stacks.IsValidIndex(I) && Stacks[I].Count > 0)
+			{
+				FString Why;
+				if (!Services || !Services->GainLife || !Services->GainLife(*this, Why))
+				{
+					ClientNotice(Why.IsEmpty() ? FString(TEXT("You cannot take a life now")) : Why);
+					UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVLifeTaken: %s left a spare life (%s)"), *PlayerKey, *Why);
+					break;
+				}
+				Stacks[I].Count -= 1;
+				UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVLifeTaken: %s took a spare life"), *PlayerKey);
+				ClientNotice(TEXT("You gained a life"));
+			}
+			if (Stacks.IsValidIndex(I) && Stacks[I].Count <= 0)
+			{
+				Stacks.RemoveAt(I);
+			}
+		}
+		// A life that was refused stays in the drop: set it aside while the rest is moved.
+		TArray<FSVItemStack> KeptLives;
+		for (int32 I = Stacks.Num() - 1; I >= 0; --I)
+		{
+			const FSVItemDef* Def = Data.Items.Find(Stacks[I].Item);
+			if (Def && Def->Kind == ESVItemKind::Life)
+			{
+				KeptLives.Add(Stacks[I]);
+				Stacks.RemoveAt(I);
+			}
+		}
 		const int32 Moved = FSVInventory::MoveAll(Data, Container->GetContents(), Inventory, Data.Player.Slots, SolarVoid::PlayerRules::CarryKg(Data, Attributes));
+		Container->GetContents().Stacks.Append(KeptLives);
 		UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVLootTaken: %s took %d item(s) from a %s; %d stack(s) left"), *PlayerKey, Moved,
 			*Container->GetObjectKind().ToString(), Container->GetContents().Stacks.Num());
 		ClientNotice(Moved > 0 ? FString::Printf(TEXT("Took %d item(s)"), Moved) : Container->GetContents().IsEmpty() ? FString(TEXT("Empty")) : FString(TEXT("Nothing more fits")));

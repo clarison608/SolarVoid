@@ -38,6 +38,10 @@ struct SOLARVOIDNET_API FSVPlayerStats
 	int32 FinalDeaths = 0;
 	int32 EchoKills = 0;
 	int32 CatalystDropped = 0;
+	// M6
+	int32 LivesDropped = 0;
+	int32 LivesGained = 0;
+	int32 LivesRefused = 0;
 	// M4
 	int32 PvpHitsDamage = 0;
 	int32 PvpHitsFlagged = 0;
@@ -181,6 +185,8 @@ private:
 	void HandleStructureOp(ASVCharacter& Body, ESVStructureOp Op, const FVector& Eye, const FVector& Dir);
 	bool HandlePlaceExplosive(ASVCharacter& Body, const FSVItemDef& Item, const FVector& Eye, const FVector& Dir);
 	bool CanOpenChest(ASVCharacter& Body, AActor& Chest) const;
+	/** M6: a spare life taken from a drop (GAME_SPEC 6.3). */
+	bool HandleGainLife(ASVCharacter& Body, FString& OutWhy);
 	void HandlePieceAdded(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
 	void HandlePieceRemoved(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
 	void HandlePlotTimer(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double SecondsLeft);

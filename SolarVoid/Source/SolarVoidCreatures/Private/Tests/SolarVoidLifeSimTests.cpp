@@ -6,6 +6,7 @@
 #include "SVLifeCharacter.h"
 #include "SVLifeRules.h"
 #include "SVLifeSim.h"
+#include "SVEchoStages.h"
 #include "SVRegionNav.h"
 #include "SVSeed.h"
 #include "SVZoneGenerator.h"
@@ -42,6 +43,9 @@ namespace
 		FVector CoreAt = FVector::ZeroVector;
 		int32 StructureBlows = 0;
 		double StructureDamage = 0.0;
+		/** M6 hook: the nearest building (when bStructureHere). */
+		bool bStructureHere = false;
+		FVector StructureAt = FVector::ZeroVector;
 
 		bool Load(FAutomationTestBase& Test)
 		{
@@ -103,6 +107,11 @@ namespace
 				return SolarVoid::DayClock::IsDay(SolarVoid::DayClock::Phase(Base + FTimespan::FromSeconds(Time), Cycle), Data.Server.DayMinutes / Data.Server.DayCycleMinutes);
 			};
 			World.AnchorCore = [this](const FVector&, FVector& Out) { Out = CoreAt; return bCoreHere; };
+			World.NearestStructure = [this](const FVector& At, double RadiusCm, FVector& Out)
+			{
+				Out = StructureAt;
+				return bStructureHere && FVector::Dist2D(At, StructureAt) <= RadiusCm;
+			};
 			World.AttackStructure = [this](const FVector& Feet, const FVector&, double ReachCm, double Damage)
 			{
 				// Something to hit only next to the walls around the Core (6 m square).
@@ -555,6 +564,172 @@ bool FSVLifeCoreTest::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("Echo from %.1f m to %.1f m off the Core; %d blow(s) on the walls, %.0f damage"), StartD / 100.0, EndD / 100.0, R.StructureBlows, R.StructureDamage));
 	TestTrue(TEXT("with no route the Echo still closes in on the walled-in Core"), EndD < StartD - 500.0);
 	TestTrue(TEXT("and, with no actor and no player about, hits the walls in its way"), R.StructureBlows > 0 && R.StructureDamage > 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeHighStagesTest, "SolarVoid.Creatures.Life.EchoStages4To6", LifeTestFlags)
+bool FSVLifeHighStagesTest::RunTest(const FString& Parameters)
+{
+	// M6.1 (GAME_SPEC 5.1, 5.3, 6.3): stages 4-6, the per-zone Warden and Apex limits, Wardens commanding, Brutes through
+	// walls, the Apex going for buildings, and the heavy rifle against the big stages.
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	R.FixedDay = false;
+	const FZoneCoord Zone(1, 2);
+	R.Build(Zone, 1, 1, 1, 991);
+	// A home zone in its last seconds is Critical: the home limit allows every stage (echoes.json home_stage_limits).
+	{
+		FSVZoneRuntimeState& Z = R.Zones[Zone];
+		const FSVZoneTiming Timing = FSVZoneTiming::For(R.Data, Z.ProfileType);
+		Z.bPermanent = false;
+		Z.CollapseUtc = R.Base + FTimespan::FromSeconds(10.0);
+		Z.CreatedUtc = Z.CollapseUtc - FTimespan::FromSeconds(Timing.LifetimeSeconds);
+		Z.RebuildUtc = Z.CollapseUtc + FTimespan::FromSeconds(Timing.VoidSeconds);
+	}
+	TestEqual(TEXT("the home zone is Critical"), int32(R.StateOf(Zone)), int32(EZoneState::Critical));
+	R.Populate(77);
+	TArray<int32> People;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (Rec.Kind == ESVLifeKind::Person) { People.Add(Index); } });
+	if (!TestTrue(TEXT("the zone has at least 9 people"), People.Num() >= 9))
+	{
+		return false;
+	}
+	const FSVEchoData& E = R.Data.Echoes;
+	TestEqual(TEXT("all six stages are enabled"), E.MaxStageEnabled, 6);
+	TArray<uint64> Echoes;
+	for (int32 I = 0; I < 7; ++I)
+	{
+		Echoes.Add(R.Sim.TurnNow(People[I], 0.0));
+	}
+	// Five fed to Apex size at home, then one more that has escaped.
+	TMap<int32, int32> ByStage;
+	for (int32 I = 0; I < 6; ++I)
+	{
+		FSVLifeRecord& Rec = *R.Sim.Find(Echoes[I]);
+		Rec.Home = Zone;
+		Rec.bEscapedHome = I == 5;
+		Rec.Biomass = float(E.Stages.Last().Biomass + 10.0);
+		R.Sim.UpdateStage(Rec);
+		ByStage.FindOrAdd(Rec.Stage) += Rec.bEscapedHome ? 0 : 1;
+		if (Rec.bEscapedHome)
+		{
+			TestEqual(TEXT("an escaped Echo is not held by its home zone's limits"), int32(Rec.Stage), 6);
+		}
+	}
+	TestEqual(TEXT("one Apex of its own (max_apex_per_zone)"), ByStage.FindRef(6), E.MaxApexPerZone);
+	TestEqual(TEXT("three Wardens of its own (max_wardens_per_zone)"), ByStage.FindRef(5), E.MaxWardensPerZone);
+	TestEqual(TEXT("the fifth waits as a Brute, Biomass kept"), ByStage.FindRef(4), 1);
+	TestTrue(TEXT("held promotions are counted"), R.Sim.GetStats().BossCapsHeld >= 2);
+
+	// Everyone else well away so only what is set up here matters.
+	TArray<int32> Others;
+	TSet<uint64> Mine(Echoes);
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord& Rec) { if (!Mine.Contains(Rec.Id) && Rec.Id != R.Sim.At(People[8]).Id) { Others.Add(Index); } });
+	const FVector Here = R.Sim.Find(Echoes[0])->Position;
+	for (const int32 Index : Others)
+	{
+		R.Sim.MoveTo(Index, Here + FVector(40000.0, 40000.0, 0.0), -1.0);
+	}
+	auto Place = [&](uint64 Id, const FVector& At, int32 Stage)
+	{
+		FSVLifeRecord& Rec = *R.Sim.Find(Id);
+		R.Sim.MoveTo(R.Sim.IndexOf(Id), At, -1.0);
+		Rec.bEscapedHome = true;
+		Rec.Biomass = float(E.StageDef(Stage).Biomass + 1.0);
+		R.Sim.UpdateStage(Rec);
+		Rec.Hunger = float(E.Sim.HungerMax);
+		Rec.Mind = ESVMind::Idle;
+		Rec.TargetId = 0;
+		Rec.TargetPlayer = INDEX_NONE;
+		Rec.BusyUntil = 0.0;
+		return R.Sim.IndexOf(Id);
+	};
+	auto Think = [&](uint64 Id, double Now)
+	{
+		R.Sim.Think(R.Sim.IndexOf(Id), Now, [](const FVector&, const FVector&) { return false; });
+		return *R.Sim.Find(Id);
+	};
+	for (int32 I = 2; I < 6; ++I)
+	{
+		Place(Echoes[I], Here + FVector(30000.0, -30000.0 + I * 3000.0, 0.0), 1);
+	}
+
+	// Wardens command (GAME_SPEC 5.1): a small Echo near a hunting Warden takes up its hunt; near a hunting Brute it does not.
+	const uint64 Prey = R.Sim.At(People[8]).Id;
+	R.Sim.MoveTo(R.Sim.IndexOf(Prey), Here + FVector(3000.0, 0.0, 0.0), -1.0);
+	const int32 Lead = Place(Echoes[0], Here, 5);
+	R.Sim.At(Lead).Mind = ESVMind::Hunt;
+	R.Sim.At(Lead).TargetId = Prey;
+	Place(Echoes[1], Here + FVector(0.0, 1500.0, 0.0), 1);
+	FSVLifeRecord Small = Think(Echoes[1], 10.0);
+	TestTrue(TEXT("a small Echo near a hunting Warden joins its hunt"), Small.bCommanded && Small.Mind == ESVMind::Hunt && Small.TargetId == Prey);
+	Place(Echoes[0], Here, 4);
+	R.Sim.At(R.Sim.IndexOf(Echoes[0])).Mind = ESVMind::Hunt;
+	R.Sim.At(R.Sim.IndexOf(Echoes[0])).TargetId = Prey;
+	Place(Echoes[1], Here + FVector(0.0, 1500.0, 0.0), 1);
+	Small = Think(Echoes[1], 20.0);
+	TestFalse(TEXT("a Brute does not command"), Small.bCommanded);
+
+	// The Apex, with nothing to hunt, goes for the nearest building; a Warden does not.
+	R.Sim.MoveTo(R.Sim.IndexOf(Prey), Here + FVector(-35000.0, 35000.0, 0.0), -1.0);
+	Place(Echoes[1], Here + FVector(30000.0, 30000.0, 0.0), 1);
+	R.bStructureHere = true;
+	R.StructureAt = Here + FVector(2000.0, 0.0, 0.0);
+	Place(Echoes[0], Here, 5);
+	TestFalse(TEXT("a Warden does not go for buildings"), Think(Echoes[0], 30.0).bRazeTarget);
+	Place(Echoes[0], Here, 6);
+	const FSVLifeRecord Apex = Think(Echoes[0], 40.0);
+	TestTrue(TEXT("an idle Apex goes for the nearest building"), Apex.bRazeTarget && Apex.Mind == ESVMind::Investigate && FVector::Dist2D(Apex.Goal, R.StructureAt) < 1.0);
+	R.bStructureHere = false;
+
+	// Brutes come through walls for a player in sight (GAME_SPEC 5.1); a stage 3 gives up a player it cannot reach.
+	const FVector Local = (Here - R.Nav.GetGrid().ZoneOrigin(Zone)) / 100.0 + FVector(15.0, 0.0, 0.0);
+	R.Nav.SetZoneObstacles(Zone, { FBox2D(FVector2D(Local.X - 3.0, Local.Y - 3.0), FVector2D(Local.X + 3.0, Local.Y + 3.0)) }, {});
+	const FVector Shut = R.Nav.GetGrid().ZoneOrigin(Zone) + FVector(Local.X, Local.Y, 0.0) * 100.0;
+	R.Sim.SetPlayers({ FSVLifePlayer{ Shut, TEXT("player") } });
+	for (const int32 Stage : { 3, 4 })
+	{
+		const int32 Index = Place(Echoes[0], Here, Stage);
+		FSVLifeRecord& Rec = R.Sim.At(Index);
+		Rec.Mind = ESVMind::Hunt;
+		Rec.TargetPlayer = 0;
+		Rec.Goal = Shut;
+		Rec.Route.Reset();
+		Rec.bWalledIn = false;
+		R.Sim.EnsureRoute(Index);
+		const FSVLifeRecord& After = R.Sim.At(Index);
+		AddInfo(FString::Printf(TEXT("stage %d: walled=%d mind=%d route=%d points, %.1f m to the player, passable there=%d"), Stage, After.bWalledIn ? 1 : 0, int32(After.Mind),
+			After.Route.Num(), FVector::Dist2D(After.Position, Shut) / 100.0, R.Nav.IsPassable(Shut) ? 1 : 0));
+		if (Stage == 3)
+		{
+			TestTrue(TEXT("a stage 3 takes the route to the wall and does not go through"), !After.bWalledIn && After.Route.Num() > 0);
+		}
+		else
+		{
+			TestTrue(TEXT("a Brute goes straight through the walls for a shut-in player"), After.bWalledIn && After.Mind == ESVMind::Hunt && After.Route.Num() == 0);
+		}
+	}
+	R.Sim.SetPlayers({});
+	TestTrue(TEXT("walls take more from bigger stages"), E.StageDef(6).StructureMultiplier > E.StageDef(4).StructureMultiplier && E.StageDef(4).StructureMultiplier > E.StageDef(3).StructureMultiplier);
+	TestTrue(TEXT("only the Apex can drop a life"), E.StageDef(6).LifeDropChance > 0.0 && E.StageDef(5).LifeDropChance == 0.0);
+
+	// The heavy rifle (GAME_SPEC 8.1: for Stage 4 and above): seconds to kill on body hits, rifle against heavy rifle.
+	const FSVWeaponDef* Rifle = R.Data.Weapons.Find(TEXT("rifle"));
+	const FSVWeaponDef* Heavy = R.Data.Weapons.Find(TEXT("heavy_rifle"));
+	if (TestNotNull(TEXT("rifle"), Rifle) && TestNotNull(TEXT("heavy rifle"), Heavy))
+	{
+		for (const int32 Stage : { 4, 5, 6 })
+		{
+			auto Rounds = [&](const FSVWeaponDef& W) { return FMath::CeilToDouble(E.StageDef(Stage).HP / SolarVoid::Echo::DamageTaken(E, Stage, W.Damage, false)); };
+			auto Seconds = [&](const FSVWeaponDef& W) { return (Rounds(W) - 1.0) / W.RatePerS; };
+			AddInfo(FString::Printf(TEXT("stage %d %s: rifle %.0f rounds %.1f s, heavy rifle %.0f rounds %.1f s"), Stage, *E.StageDef(Stage).Name,
+				Rounds(*Rifle), Seconds(*Rifle), Rounds(*Heavy), Seconds(*Heavy)));
+			TestTrue(*FString::Printf(TEXT("the heavy rifle needs fewer rounds than the rifle against stage %d"), Stage), Rounds(*Heavy) < Rounds(*Rifle));
+		}
+	}
 	return true;
 }
 

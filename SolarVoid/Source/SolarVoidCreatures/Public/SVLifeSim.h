@@ -78,6 +78,10 @@ struct SOLARVOIDCREATURES_API FSVLifeRecord
 	bool bCoreTarget = false;
 	/** M5: the goal is walled in (no route); the Echo goes straight at it and breaks what is in the way (not saved). */
 	bool bWalledIn = false;
+	/** M6: an Apex heading for a building to break (not saved: chosen again at every think). */
+	bool bRazeTarget = false;
+	/** M6: following a commanding Echo's hunt (not saved). */
+	bool bCommanded = false;
 	/** A hurt person keeps running from the attacker until then (not saved). */
 	double ScaredUntil = 0.0;
 	TArray<FVector> Route;
@@ -105,6 +109,8 @@ struct SOLARVOIDCREATURES_API FSVLifeWorld
 	TFunction<bool(const FVector& At, FVector& OutCore)> AnchorCore;
 	/** M5: an Echo hits the structure part nearest in front of it (feet, way it faces, reach, damage). True if one was hit. */
 	TFunction<bool(const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)> AttackStructure;
+	/** M6: the nearest standing structure (a generated building or a built piece) within RadiusCm of At. */
+	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutPoint)> NearestStructure;
 };
 
 /** A player as the simulation sees one: position and whether this Echo can see them (actor level only). */
@@ -133,6 +139,11 @@ struct SOLARVOIDCREATURES_API FSVLifeStats
 	/** M5: Echo decisions to go for a base Core, and structure hits by Echoes without an actor (travel logic). */
 	int32 CoreTargets = 0;
 	int32 SimStructureHits = 0;
+	/** M6: stage rises held back by the per-zone Warden and Apex limits; Echoes that took up a commanding Echo's hunt;
+	 *  Apex decisions to go for a building. */
+	int32 BossCapsHeld = 0;
+	int32 Commanded = 0;
+	int32 RazeTargets = 0;
 	double LongestTickMs = 0.0;
 	double MaxSpeedRatio = 0.0;
 };
@@ -188,7 +199,9 @@ public:
 	/** Every Echo traces back to a person or animal that existed in its home zone and generation (M2 acceptance). */
 	bool AuditOrigins(FString& OutProblem) const;
 	int32 CountKind(ESVLifeKind Kind) const;
-	const FSVLifeStats& GetStats() const { return Stats; }
+	/** Recompute the Echo's stage from its Biomass (and the per-zone limits); rescales Health on a change. */
+	void UpdateStage(FSVLifeRecord& R) const;
+	const FSVLifeStats& GetStats() const { Stats.BossCapsHeld = BossCapsHeldCount; return Stats; }
 	FSVLifeStats& MutableStats() { return Stats; }
 
 	/**
@@ -246,7 +259,6 @@ private:
 	void Remove(int32 Index);
 	void Rebucket(int32 Index, const FVector& From, const FVector& To);
 	static FIntPoint BucketOf(const FVector& At);
-	void UpdateStage(FSVLifeRecord& R) const;
 	void TravelUpdate(int32 Index, double Now);
 	/** M5: a walled-in goal (or a Core): walk straight at it as far as the ground is open, then hit the structure in the way. */
 	void PushThrough(int32 Index, double Now, double BudgetCm, double ElapsedS);
@@ -269,6 +281,17 @@ private:
 	FSVRegionNav* Nav = nullptr;
 	FSVLifeWorld World;
 	TSparseArray<FSVLifeRecord> Records;
+	/** M6: home-bound Echoes at each stage that has a per-zone limit, by home zone and generation (GAME_SPEC 5.3: 3
+	 *  Wardens and 1 Apex of its own). Counted afresh every second and raised at once on each promotion. */
+	mutable TMap<FIntVector, TArray<int32>> HomeBossCounts;
+	mutable double HomeBossCountedAt = -1.0;
+	mutable int32 BossCapsHeldCount = 0;
+	/** M6: hunting Echoes whose stage commands lower ones, gathered once a second (most of the time there are none, and
+	 *  every Echo asks at every think). */
+	mutable TArray<int32> Commanders;
+	void RecountHomeBosses(double Now) const;
+	/** The highest stage the per-zone limits allow this home-bound Echo to grow into (Stage itself if none applies). */
+	int32 CapForHome(const FSVLifeRecord& R, int32 Stage) const;
 	TMap<uint64, int32> IdToIndex;
 	TMap<FIntPoint, TArray<int32>> Buckets;
 	/** Every person and animal that has existed and may still be the origin of an Echo. */
@@ -279,5 +302,5 @@ private:
 	TArray<FSVLifePlayer> Players;
 	uint64 NextId = 1;
 	int32 Cursor = 0;
-	FSVLifeStats Stats;
+	mutable FSVLifeStats Stats;
 };

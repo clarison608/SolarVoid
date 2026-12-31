@@ -935,6 +935,9 @@ void ASVGameMode::HandleZoneCollapsed(const FZoneCoord& Coord)
 	}
 }
 
+static TAutoConsoleVariable<float> CVarLifeChance(TEXT("sv.Echo.LifeDropChance"), -1.0f,
+	TEXT("Test: the spare-life drop chance for every Echo killed outside its home zone (-1: echoes.json)."));
+
 void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
 {
 	const FSVGameData& Data = FSVGameData::Get();
@@ -986,9 +989,21 @@ void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
 	FSVItemStack Drop;
 	Drop.Item = Data.Items.CatalystItem;
 	Drop.Count = Catalyst;
+	TArray<FSVItemStack> Drops = { Drop };
+	// GAME_SPEC 6.3: the only way to gain a life is a 1% drop from an Apex killed outside its home zone.
+	const double LifeChance = CVarLifeChance.GetValueOnGameThread() >= 0.0f ? double(CVarLifeChance.GetValueOnGameThread()) : Stage ? Stage->LifeDropChance : 0.0;
+	if (Kill.bEscapedHome && LifeChance > 0.0 && FMath::FRand() < LifeChance)
+	{
+		FSVItemStack Life;
+		Life.Item = Data.Items.LifeItem;
+		Life.Count = 1;
+		Drops.Add(Life);
+		++Stats.LivesDropped;
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLifeDrop: stage %d Echo killed outside its home zone dropped a spare life at %s"), Kill.Stage, *Kill.Location.ToCompactString());
+	}
 	if (USVLootSubsystem* Loot = GetWorld()->GetSubsystem<USVLootSubsystem>())
 	{
-		Loot->SpawnContainer(CatalystDrop, Feet, { Drop }, true);
+		Loot->SpawnContainer(CatalystDrop, Feet, Drops, true);
 		Stats.CatalystDropped += Catalyst;
 		UE_LOG(LogSolarVoidNet, Log, TEXT("SVCatalystDrop: stage %d Echo dropped %d Catalyst at %s"), Kill.Stage, Catalyst, *Feet.ToCompactString());
 	}

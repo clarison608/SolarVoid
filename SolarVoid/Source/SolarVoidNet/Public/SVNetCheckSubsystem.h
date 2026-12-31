@@ -91,6 +91,14 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
+	/** M6.1 stages check (Scripts/RunStagesTest.ps1). */
+	bool bStages = false;
+	void TickStages(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	int32 LivesBefore = 0;
+	FVector KillSpot = FVector::ZeroVector;
+	TSet<uint8> StagesSeen;
+	bool bRespawnedInStages = false;
+	bool bHadStagesTarget = false;
 	double WipeCoreAt = -1.0;
 	double FightLogSeconds = 0.0;
 	double PlotClaimedAt = 0.0;

@@ -84,6 +84,11 @@ void ASVGameMode::BindBuild()
 		{
 			return WeakBuild.IsValid() && WeakBuild->IsRunning() && WeakBuild->NearestAnchorCore(At, OutCore);
 		};
+		// M6: an Apex goes for buildings (generated ones and built pieces alike).
+		Life->FindNearestStructure = [WeakBuild](const FVector& At, double RadiusCm, FVector& OutPoint)
+		{
+			return WeakBuild.IsValid() && WeakBuild->IsRunning() && WeakBuild->FindStructureNear(At + FVector(0.0, 0.0, 100.0), RadiusCm, OutPoint);
+		};
 	}
 	TWeakObjectPtr<ASVGameMode> WeakThis(this);
 	Services->BuildPiece = [WeakThis](ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw)
@@ -114,6 +119,35 @@ void ASVGameMode::BindBuild()
 		const ASVGameMode* Self = WeakThis.Get();
 		return Self && Self->CanOpenChest(Body, Chest);
 	};
+	Services->GainLife = [WeakThis](ASVCharacter& Body, FString& OutWhy)
+	{
+		ASVGameMode* Self = WeakThis.Get();
+		return Self && Self->HandleGainLife(Body, OutWhy);
+	};
+}
+
+bool ASVGameMode::HandleGainLife(ASVCharacter& Body, FString& OutWhy)
+{
+	FSVCharacterRecord* Record = FindRecord(Body.GetPlayerKey());
+	if (!Record)
+	{
+		OutWhy = TEXT("No record");
+		return false;
+	}
+	const int32 Max = FSVGameData::Get().Progression.LivesMaxRemaining;
+	if (Record->LivesRemaining >= Max)
+	{
+		// GAME_SPEC 6.3: never above the maximum; the life stays in the drop for someone else.
+		OutWhy = FString::Printf(TEXT("You already have the most lives anyone can (%d)"), Max);
+		++Stats.LivesRefused;
+		return false;
+	}
+	Record->LivesRemaining += 1;
+	++Stats.LivesGained;
+	UpdatePlayerState(Cast<APlayerController>(Body.GetController()));
+	SaveAccount(Body.GetPlayerKey().Left(Body.GetPlayerKey().Find(TEXT("/"))));
+	UE_LOG(LogSolarVoidNet, Log, TEXT("SVLifeGained: %s now has %d remaining"), *Record->Name, Record->LivesRemaining);
+	return true;
 }
 
 void ASVGameMode::HandleBuildPiece(ASVCharacter& Body, FName Piece, const FVector& Aim, double Yaw)
@@ -1112,6 +1146,21 @@ FString ASVGameMode::AdminBlastSetup(const FString& Target, const FString& Other
 	// Everyone else is put in place just before it goes off (0.15 s): people flee and Echoes chase, so placed earlier they
 	// would no longer be where the check expects them.
 	const float Delay = FMath::Max(0.01f, Charge->GetFuseLeft() - 0.15f);
+	// Bring a person and two Echoes to wait 20 m off now, outside the blast: one fetched from far away has no body yet, and
+	// a blast only reaches bodies. In the seconds before the placement they get one (the placement takes bodies first).
+	{
+		TSet<uint64> Staged;
+		for (const bool bEcho : { false, true, true })
+		{
+			FString Note;
+			const uint64 Id = Life->DebugBringNearest(Ground(C - F * 2000.0 + R * (Staged.Num() * 300.0)), bEcho, Staged, Note);
+			if (Id != 0)
+			{
+				Staged.Add(Id);
+			}
+		}
+		Notes.Add(FString::Printf(TEXT("%d waiting 20 m off"), Staged.Num()));
+	}
 	TWeakObjectPtr<ASVCharacter> WeakOther = Other;
 	auto Arrange = [this, WeakOther, Life, C, F, R, Ground, Notes]() mutable
 	{

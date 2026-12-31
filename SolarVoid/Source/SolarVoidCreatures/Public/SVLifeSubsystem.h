@@ -21,6 +21,8 @@ struct SOLARVOIDCREATURES_API FSVEchoKill
 	TArray<FSVDamageShare> Shares;
 	/** The controller that landed the killing hit. */
 	TWeakObjectPtr<UObject> Killer;
+	/** M6: it had left its home zone (GAME_SPEC 6.3: only then can an Apex drop a life). */
+	bool bEscapedHome = false;
 };
 
 /** A player killed a citizen (M4). */
@@ -78,6 +80,8 @@ public:
 	int32 GetStructureHits() const { return StructureHits; }
 	/** M5 (owner ruling): true if At is in an Anchor with a standing base Core; OutCore is the nearest. Set by the game mode. */
 	TFunction<bool(const FVector& At, FVector& OutCore)> FindAnchorCore;
+	/** M6: the game mode supplies the nearest standing structure (for an Apex razing buildings). */
+	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutPoint)> FindNearestStructure;
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
 	/** Server: write the life save now (admin save, clean shutdown). */
@@ -110,10 +114,14 @@ public:
 	 */
 	uint64 DebugBringNearest(const FVector& At, bool bEcho, const TSet<uint64>& Exclude, FString& OutNote);
 	FString DebugNoise(const FVector& At, double RadiusM);
+	/** M6 test: the nearest Echo not already made is brought to At and fed up to Stage (limits apply unless escaped). */
+	FString DebugMakeEcho(const FVector& At, int32 Stage, bool bEscaped);
 
 	double Now() const;
 
 private:
+	/** M6 test: Echoes already made by sv.Life.MakeEcho (the next one takes another). */
+	TSet<uint64> MadeEchoes;
 	void OnZoneBuilt(const FZoneCoord& Coord, bool bRestored);
 	void OnZoneCollapsed(const FZoneCoord& Coord);
 	void OnZoneFade(const FZoneCoord& Coord);

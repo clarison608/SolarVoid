@@ -420,6 +420,16 @@ namespace
 		if (Out.WeakPointTopFraction <= 0.0 || Out.WeakPointTopFraction >= 1.0) { R.Error(TEXT("weak_point_top_fraction"), TEXT("must be between 0 and 1")); }
 		Out.MaxWardensPerZone = R.Int(Root, TEXT("max_wardens_per_zone"), FString());
 		Out.MaxApexPerZone = R.Int(Root, TEXT("max_apex_per_zone"), FString());
+		if (const FJsonObj B = R.Object(Root, TEXT("stage_behaviour"), FString()))
+		{
+			Out.CommandRadiusM = R.Number(B, TEXT("command_radius_m"), TEXT("stage_behaviour"));
+			Out.DetourFactor = R.Number(B, TEXT("detour_factor"), TEXT("stage_behaviour"));
+			Out.RazeSearchM = R.Number(B, TEXT("raze_search_m"), TEXT("stage_behaviour"));
+			if (Out.CommandRadiusM <= 0.0 || Out.DetourFactor < 1.0 || Out.RazeSearchM <= 0.0)
+			{
+				R.Error(TEXT("stage_behaviour"), TEXT("command_radius_m and raze_search_m must be above 0, detour_factor at least 1"));
+			}
+		}
 
 		if (const FJsonArr* Stages = R.Array(Root, TEXT("stages"), FString()))
 		{
@@ -440,6 +450,13 @@ namespace
 				Def.CapsuleRadiusCm = R.Number(Obj, TEXT("capsule_radius_cm"), Ctx);
 				Def.CapsuleHalfHeightCm = R.Number(Obj, TEXT("capsule_half_height_cm"), Ctx);
 				if (Def.CapsuleRadiusCm <= 0.0 || Def.CapsuleHalfHeightCm < Def.CapsuleRadiusCm) { R.Error(Ctx + TEXT(".capsule_half_height_cm"), TEXT("capsule must have radius > 0 and half height >= radius")); }
+				Def.StructureMultiplier = R.Number(Obj, TEXT("structure_multiplier"), Ctx);
+				Def.bBreaksWalls = FReader::OptionalBool(Obj, TEXT("breaks_walls"), false);
+				Def.bCommands = FReader::OptionalBool(Obj, TEXT("commands"), false);
+				Def.bRazes = FReader::OptionalBool(Obj, TEXT("razes"), false);
+				Def.LifeDropChance = R.OptionalNumber(Obj, TEXT("life_drop_chance"), Ctx, 0.0);
+				if (Def.StructureMultiplier < 0.0) { R.Error(Ctx + TEXT(".structure_multiplier"), TEXT("must not be negative")); }
+				if (Def.LifeDropChance < 0.0 || Def.LifeDropChance > 1.0) { R.Error(Ctx + TEXT(".life_drop_chance"), TEXT("must be a chance from 0 to 1")); }
 
 				if (Def.Stage != I + 1) { R.Error(Ctx, FString::Printf(TEXT("stages must be numbered 1, 2, 3... in order; expected %d, got %d"), I + 1, Def.Stage)); }
 				if (Def.Armour >= 1.0) { R.Error(Ctx + TEXT(".armour"), TEXT("must be a fraction below 1")); }
@@ -915,9 +932,10 @@ namespace
 	{
 		const FReader R(TEXT("items"), Errors);
 		Out.CatalystItem = FName(*R.String(Root, TEXT("catalyst_item"), FString()));
+		Out.LifeItem = FName(*R.String(Root, TEXT("life_item"), FString()));
 		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
 			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing },
-			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive } };
+			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive }, { TEXT("life"), ESVItemKind::Life } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("items"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -1489,6 +1507,11 @@ namespace
 		{
 			Errors.Add(FString::Printf(TEXT("items.json: catalyst_item '%s': missing reference: no item of kind catalyst"), *Data.Items.CatalystItem.ToString()));
 		}
+		const FSVItemDef* Life = Data.Items.Find(Data.Items.LifeItem);
+		if (!Life || Life->Kind != ESVItemKind::Life)
+		{
+			Errors.Add(FString::Printf(TEXT("items.json: life_item '%s': missing reference: no item of kind life"), *Data.Items.LifeItem.ToString()));
+		}
 		for (const FSVItemDef& Item : Data.Items.Items)
 		{
 			if (Item.Kind == ESVItemKind::Weapon && !Data.Weapons.Find(Item.Weapon))
@@ -1538,6 +1561,11 @@ namespace
 				{
 					// Owner ruling (M3): only Echoes drop Catalyst.
 					Errors.Add(FString::Printf(TEXT("loot_tables.json: table '%s' contains Catalyst '%s': only Echoes may drop Catalyst"), *Table.Id.ToString(), *Entry.Item.ToString()));
+				}
+				else if (Item->Kind == ESVItemKind::Life)
+				{
+					// GAME_SPEC 6.3: the only source of a life is an Apex killed outside its home zone.
+					Errors.Add(FString::Printf(TEXT("loot_tables.json: table '%s' contains the spare life '%s': only an Apex may drop it"), *Table.Id.ToString(), *Entry.Item.ToString()));
 				}
 			}
 		}

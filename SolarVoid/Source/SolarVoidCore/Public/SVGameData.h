@@ -178,6 +178,16 @@ struct SOLARVOIDCORE_API FSVEchoStageDef
 	FName VisualId;
 	double CapsuleRadiusCm = 0.0;
 	double CapsuleHalfHeightCm = 0.0;
+	/** M6: structures take this stage's damage times this (Brutes and up break walls, an Apex razes buildings). */
+	double StructureMultiplier = 1.0;
+	/** M6 (Brute and up): goes straight at a goal in sight through walls instead of a long way round. */
+	bool bBreaksWalls = false;
+	/** M6 (Warden and up): lower stages near it take up its hunt. */
+	bool bCommands = false;
+	/** M6 (Apex): with nothing else to do, goes for the nearest building in sight and breaks it. */
+	bool bRazes = false;
+	/** M6: chance that killing it outside its home zone drops a spare life (GAME_SPEC 6.3: 1% from an Apex). */
+	double LifeDropChance = 0.0;
 };
 
 /** People and animals before they turn (GAME_SPEC 3.5, 5.6). */
@@ -265,12 +275,19 @@ struct SOLARVOIDCORE_API FSVEchoData
 	TMap<FName, int32> HomeStageLimits;
 	int32 MaxWardensPerZone = 0;
 	int32 MaxApexPerZone = 0;
+	/** M6 stage behaviour: how far a commanding Echo's hunt reaches lower stages; how much longer than the straight line
+	 *  a route may be before a wall-breaker goes straight; how far an Apex looks for a building to raze. */
+	double CommandRadiusM = 0.0;
+	double DetourFactor = 0.0;
+	double RazeSearchM = 0.0;
 	/** Stages above this do not exist yet (M2 builds stages 1-3); Biomass still accumulates. */
 	int32 MaxStageEnabled = 0;
 	FSVEchoSimData Sim;
 	FSVPeopleData People;
 
 	const FSVEchoStageDef& StageDef(int32 Stage) const { return Stages[FMath::Clamp(Stage, 1, Stages.Num()) - 1]; }
+	/** GAME_SPEC 5.3: how many home-bound Echoes of this stage a zone may have of its own (Warden = stage 5, Apex = stage 6); -1 = no limit. */
+	int32 HomeLimitForStage(int32 Stage) const { return Stage == 5 ? MaxWardensPerZone : Stage == 6 ? MaxApexPerZone : -1; }
 };
 
 struct SOLARVOIDCORE_API FSVBiomassData
@@ -458,6 +475,8 @@ enum class ESVItemKind : uint8
 	Material,
 	/** Placed and set off (M5). */
 	Explosive,
+	/** M6: a spare life (GAME_SPEC 6.3). Used the moment it is taken; never carried, banked or traded. */
+	Life,
 };
 
 struct SOLARVOIDCORE_API FSVItemDef
@@ -484,6 +503,8 @@ struct SOLARVOIDCORE_API FSVWorldObjectDef
 struct SOLARVOIDCORE_API FSVItemData
 {
 	FName CatalystItem;
+	/** M6: the spare life an Apex may drop (kind life). */
+	FName LifeItem;
 	TArray<FSVItemDef> Items;
 	TMap<FName, FSVWorldObjectDef> WorldObjects;
 

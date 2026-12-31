@@ -1,16 +1,16 @@
 {
   "version": 2,
-  "notes": "Echoes and the people they turn from (GAME_SPEC 5, 3.5). Armour is a fraction 0-1. home_stage_limits apply only inside the home zone. Durations ending in _scaled are divided by server.json time_scale (owner ruling: every duration scales in development); speeds, attack cadence, AI ticks and the travel interval are real time.",
+  "notes": "Echoes and the people they turn from (GAME_SPEC 5, 3.5). Armour is a fraction 0-1. max_stage_enabled 6: all six stages (M6). home_stage_limits apply only inside the home zone. Durations ending in _scaled are divided by server.json time_scale (owner ruling: every duration scales in development); speeds, attack cadence, AI ticks and the travel interval are real time.",
   "weak_point_multiplier": 2.0,
   "weak_point_top_fraction": 0.2,
-  "max_stage_enabled": 3,
+  "max_stage_enabled": 6,
   "stages": [
-    { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1", "capsule_radius_cm": 34, "capsule_half_height_cm": 90 },
-    { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2", "capsule_radius_cm": 38, "capsule_half_height_cm": 100 },
-    { "stage": 3, "name": "Stalker", "biomass": 40,   "hp": 240,  "armour": 0.10, "damage": 24,  "speed_mps": 7.0, "catalyst": 8,   "visual_id": "echo_stage_3", "capsule_radius_cm": 42, "capsule_half_height_cm": 115 },
-    { "stage": 4, "name": "Brute",   "biomass": 150,  "hp": 650,  "armour": 0.25, "damage": 45,  "speed_mps": 6.0, "catalyst": 25,  "visual_id": "echo_stage_4", "capsule_radius_cm": 70, "capsule_half_height_cm": 150 },
-    { "stage": 5, "name": "Warden",  "biomass": 600,  "hp": 2200, "armour": 0.40, "damage": 70,  "speed_mps": 7.5, "catalyst": 90,  "visual_id": "echo_stage_5", "capsule_radius_cm": 80, "capsule_half_height_cm": 170 },
-    { "stage": 6, "name": "Apex",    "biomass": 2500, "hp": 9000, "armour": 0.50, "damage": 120, "speed_mps": 9.0, "catalyst": 400, "visual_id": "echo_stage_6", "capsule_radius_cm": 120, "capsule_half_height_cm": 250 }
+    { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1", "capsule_radius_cm": 34, "capsule_half_height_cm": 90, "structure_multiplier": 1.0 },
+    { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2", "capsule_radius_cm": 38, "capsule_half_height_cm": 100, "structure_multiplier": 1.0 },
+    { "stage": 3, "name": "Stalker", "biomass": 40,   "hp": 240,  "armour": 0.10, "damage": 24,  "speed_mps": 7.0, "catalyst": 8,   "visual_id": "echo_stage_3", "capsule_radius_cm": 42, "capsule_half_height_cm": 115, "structure_multiplier": 1.0 },
+    { "stage": 4, "name": "Brute",   "biomass": 150,  "hp": 650,  "armour": 0.25, "damage": 45,  "speed_mps": 6.0, "catalyst": 25,  "visual_id": "echo_stage_4", "capsule_radius_cm": 70, "capsule_half_height_cm": 150, "structure_multiplier": 4.0, "breaks_walls": true },
+    { "stage": 5, "name": "Warden",  "biomass": 600,  "hp": 2200, "armour": 0.40, "damage": 70,  "speed_mps": 7.5, "catalyst": 90,  "visual_id": "echo_stage_5", "capsule_radius_cm": 80, "capsule_half_height_cm": 170, "structure_multiplier": 4.0, "breaks_walls": true, "commands": true },
+    { "stage": 6, "name": "Apex",    "biomass": 2500, "hp": 9000, "armour": 0.50, "damage": 120, "speed_mps": 9.0, "catalyst": 400, "visual_id": "echo_stage_6", "capsule_radius_cm": 120, "capsule_half_height_cm": 250, "structure_multiplier": 10.0, "breaks_walls": true, "commands": true, "razes": true, "life_drop_chance": 0.01 }
   ],
   "home_stage_limits": {
     "fresh": 2,
@@ -20,6 +20,12 @@
   },
   "max_wardens_per_zone": 3,
   "max_apex_per_zone": 1,
+  "stage_behaviour": {
+    "notes": "M6 (GAME_SPEC 5.1 behaviour column). Per stage: structure_multiplier scales its damage against structures; breaks_walls (Brute and up) goes straight at a goal in sight through walls when there is no route or the route is longer than detour_factor x the straight line; commands (Warden and up) makes lower stages within command_radius_m take up its hunt; razes (Apex) sends it, with nothing else to do, at the nearest building within raze_search_m; life_drop_chance is the chance a kill outside its home zone drops a spare life (spec 6.3). Multipliers, radii and the detour factor are [ASSUMPTION]s.",
+    "command_radius_m": 40.0,
+    "detour_factor": 2.0,
+    "raze_search_m": 60.0
+  },
 
   "hunger": {
     "notes": "Like a player's Stability: drains over time, refilled by feeding. At 0 an Echo is starving: more aggressive, and only then attacks other Echoes, and only with no other food in reach. It never dies of hunger.",

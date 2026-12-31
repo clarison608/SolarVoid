@@ -3,6 +3,53 @@
 Choices made while building Solar Void that `GAME_SPEC.md` leaves open, with the reason for each.
 Newest milestone first. "Owner" means the project owner decided it.
 
+## Milestone 6: Content and full systems (started 2026-12-31)
+
+### Plan (owner approved)
+Split into parts, each with its own tests, report and commit: M6.1 Echo Stages 4-6; M6.2 all zone types; M6.3 weapons,
+items, abilities and skills; M6.4 crafting; M6.5 vehicles and the drone; M6.6 survivor NPCs; M6.7 1,000 m zones;
+M6.8 art and audio hookups (final art and sound come from the artist; placeholders and `visuals.json` IDs only).
+
+### Owner rulings
+- **Survivors** (the 5% who resist the sun, spec 5.6) are NPCs immune like players.
+  - Nothing tells them apart from people who will turn, except that they never turn.
+  - They need no Catalyst unless recruited. They try to survive: they gather items like a player and kill Echoes.
+  - They never level up or gain powers from damage or accuracy: every stat counts as 1.
+  - A player can recruit one. Catalyst can then be put into them to raise their stats, and the player controls
+    which weapons they carry and what they do in the base.
+  - Later: run shops, farm, defend or repair the base.
+  - **Recruiting** (owner, 2026-12-31): a player can talk to any unturned person and ask them to join the base. Asking
+    someone who will turn is a risk: when that person turns into an Echo, it simply attacks.
+  - **Inventory and trade:** every NPC finds items and has an inventory like a player. Trading is bartering, except
+    with your own recruits inside the Anchor.
+- **Vehicles:** one car and one motorbike for now.
+- **Crafting:** start with common recipes, including building items for use in an Anchor.
+
+### M6.1 Echo Stages 4-6: my choices ([ASSUMPTION] where marked)
+- `echoes.json` `max_stage_enabled` is 6. Each stage now says how it behaves (`structure_multiplier`, `breaks_walls`,
+  `commands`, `razes`, `life_drop_chance`), and `stage_behaviour` holds the shared numbers.
+- **Per-zone limits (spec 5.3):** at most `max_wardens_per_zone` (3) Wardens and `max_apex_per_zone` (1) Apex
+  whose home is a zone (the same zone and generation) and that have not escaped it. An Echo that would grow past a
+  full limit waits at the highest stage still open and keeps its Biomass; it grows on when a place frees up. Escaped
+  Echoes are not counted and not held.
+- **Brutes and up break walls:** for a Core, a building target, or prey, a noise or a player within sight, they go
+  straight through when there is no route, when the route stops short of the goal, or when it is longer than
+  `detour_factor` (2) x the straight line. Unlike stages 1-3 this includes players.
+- **Structure damage:** stage damage x `structure_multiplier`: 1 for stages 1-3, 4 for Brute and Warden, 10 for the
+  Apex. [ASSUMPTION]
+- **Wardens command (and the Apex):** a lower-stage Echo within `command_radius_m` (40 m) of one that is hunting takes
+  up the same prey or player, and so does not shy away from it. [ASSUMPTION: radius]
+- **The Apex razes:** with nothing else to do (no prey, noise, food or Fade to leave), it goes for the nearest
+  building within `raze_search_m` (60 m), generated or built, and breaks it. [ASSUMPTION: radius]
+- **Spare life (spec 6.3):** an Apex killed outside its home zone drops a spare life with 1% chance, in the Catalyst
+  drop. Taking it adds a life on the spot, up to `progression.json` `lives_max_remaining` (99). At the maximum it is
+  refused and stays in the drop for someone else. It never goes into an inventory, bank or trade. The loot tables
+  are checked so it can never appear in them, as with Catalyst.
+- **Heavy rifle (spec 8.1):** damage 120, 1 shot/s, 250 m noise. Magazine 5, reload 4 s, range 400 m and its own
+  rounds are [ASSUMPTION]s. Only in the `very_high` (rare) and `extreme` loot tables. Note: by the spec's numbers the
+  rifle (35 x 8/s) does more damage per second than the heavy rifle (120 x 1/s). The heavy rifle needs about a third
+  of the rounds (Brute 8 against 25, Apex 150 against 515) but takes longer. The numbers are as specified.
+
 ## Milestone 5: Building and destruction (started 2026-12-30)
 
 ### Owner rulings

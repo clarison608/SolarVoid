@@ -182,4 +182,6 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<bool(ASVCharacter& Body, AActor& Chest)> CanOpenChest;
 	/** M5: a chest's contents changed (for its save). */
 	TFunction<void(AActor& Chest)> ChestChanged;
+	/** M6: the player took a spare life (GAME_SPEC 6.3). True: a life was added. False (and why): it stays where it was. */
+	TFunction<bool(ASVCharacter& Body, FString& OutWhy)> GainLife;
 };

@@ -257,7 +257,31 @@ void FSVLifeSim::UpdateStage(FSVLifeRecord& R) const
 		return;
 	}
 	const EZoneState HomeState = World.ZoneState ? World.ZoneState(R.Home) : EZoneState::Fresh;
-	const int32 Stage = SolarVoid::Echo::EffectiveStage(Data->Echoes, R.Biomass, SolarVoid::Life::HomeLimitKey(HomeState), R.bEscapedHome);
+	int32 Stage = SolarVoid::Echo::EffectiveStage(Data->Echoes, R.Biomass, SolarVoid::Life::HomeLimitKey(HomeState), R.bEscapedHome);
+	if (Stage > R.Stage && !R.bEscapedHome)
+	{
+		// GAME_SPEC 5.3: a zone has at most 3 Wardens and 1 Apex of its own; the rest wait at the stage below with their Biomass.
+		const int32 Allowed = CapForHome(R, Stage);
+		if (Allowed < Stage)
+		{
+			++BossCapsHeldCount;
+			Stage = FMath::Max(Allowed, int32(R.Stage));
+		}
+		if (Stage > R.Stage && Data->Echoes.HomeLimitForStage(Stage) >= 0)
+		{
+			TArray<int32>& Counts = HomeBossCounts.FindOrAdd(FIntVector(R.Home.X, R.Home.Y, R.HomeGeneration));
+			Counts.SetNumZeroed(FMath::Max(Counts.Num(), Data->Echoes.Stages.Num() + 1));
+			Counts[Stage] += 1;
+		}
+	}
+	if (Stage > R.Stage && Data->Echoes.StageDef(Stage).bCommands)
+	{
+		const int32 Index = IndexOf(R.Id);
+		if (Index != INDEX_NONE)
+		{
+			Commanders.AddUnique(Index);
+		}
+	}
 	if (Stage != R.Stage)
 	{
 		const double OldMax = Data->Echoes.StageDef(R.Stage).HP;
@@ -265,6 +289,52 @@ void FSVLifeSim::UpdateStage(FSVLifeRecord& R) const
 		R.Health = float(OldMax > 0.0 ? R.Health / OldMax * NewMax : NewMax);
 		R.Stage = uint8(Stage);
 	}
+}
+
+void FSVLifeSim::RecountHomeBosses(double Now) const
+{
+	if (HomeBossCountedAt >= 0.0 && Now - HomeBossCountedAt < 1.0)
+	{
+		return;
+	}
+	HomeBossCountedAt = Now;
+	HomeBossCounts.Reset();
+	Commanders.Reset();
+	const int32 Size = Data->Echoes.Stages.Num() + 1;
+	for (auto It = Records.CreateConstIterator(); It; ++It)
+	{
+		const FSVLifeRecord& O = *It;
+		if (O.IsEcho() && Data->Echoes.StageDef(O.Stage).bCommands)
+		{
+			Commanders.Add(It.GetIndex());
+		}
+		if (O.IsEcho() && !O.bEscapedHome && Data->Echoes.HomeLimitForStage(O.Stage) >= 0)
+		{
+			TArray<int32>& Counts = HomeBossCounts.FindOrAdd(FIntVector(O.Home.X, O.Home.Y, O.HomeGeneration));
+			Counts.SetNumZeroed(Size);
+			Counts[O.Stage] += 1;
+		}
+	}
+}
+
+int32 FSVLifeSim::CapForHome(const FSVLifeRecord& R, int32 Stage) const
+{
+	if (R.bEscapedHome || Stage <= R.Stage)
+	{
+		return Stage;
+	}
+	RecountHomeBosses(FPlatformTime::Seconds());
+	const TArray<int32>* Counts = HomeBossCounts.Find(FIntVector(R.Home.X, R.Home.Y, R.HomeGeneration));
+	for (int32 S = Stage; S > R.Stage; --S)
+	{
+		const int32 Limit = Data->Echoes.HomeLimitForStage(S);
+		const int32 Have = Counts && Counts->IsValidIndex(S) ? (*Counts)[S] : 0;
+		if (Limit < 0 || Have < Limit)
+		{
+			return S;
+		}
+	}
+	return R.Stage;
 }
 
 double FSVLifeSim::SpeedMps(const FSVLifeRecord& R) const
@@ -541,6 +611,8 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 		R.Goal = Records[Target].Position;
 	};
 
+	const bool bWasRazing = R.bRazeTarget;
+	R.bRazeTarget = false;
 	// Owner ruling (M5): once inside an Anchor (drawn there by noise, food or a Fade), every Echo is drawn to the base Core,
 	// unless a player or a living person is near: they keep it off the Core. Animals do not.
 	R.bCoreTarget = false;
@@ -623,6 +695,60 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 		}
 	}
 	R.TargetPlayer = INDEX_NONE;
+
+	// M6 (GAME_SPEC 5.1 "commands lower stages"): a lower stage near a hunting Warden or Apex takes up its hunt, and so does
+	// not shy away from it.
+	{
+		const bool bWasCommanded = R.bCommanded;
+		R.bCommanded = false;
+		const FSVEchoData& E = Data->Echoes;
+		RecountHomeBosses(FPlatformTime::Seconds());
+		if (E.CommandRadiusM > 0.0 && !Commanders.IsEmpty())
+		{
+			const double Reach = E.CommandRadiusM * CmPerM;
+			int32 Leader = INDEX_NONE;
+			double BestD = Reach * Reach;
+			for (const int32 C : Commanders)
+			{
+				if (C == Index || !Records.IsValidIndex(C))
+				{
+					continue;
+				}
+				const FSVLifeRecord& O = Records[C];
+				const double D = FVector::DistSquared2D(O.Position, R.Position);
+				if (O.IsEcho() && O.Stage > R.Stage && E.StageDef(O.Stage).bCommands && O.Mind == ESVMind::Hunt && (O.TargetPlayer != INDEX_NONE || O.TargetId != 0) && D <= BestD)
+				{
+					BestD = D;
+					Leader = C;
+				}
+			}
+			if (Leader != INDEX_NONE)
+			{
+				const FSVLifeRecord& L = Records[Leader];
+				const int32 Prey = L.TargetId != 0 ? IndexOf(L.TargetId) : INDEX_NONE;
+				bool bTook = false;
+				if (L.TargetPlayer != INDEX_NONE && Players.IsValidIndex(L.TargetPlayer))
+				{
+					R.Mind = ESVMind::Hunt;
+					R.TargetId = 0;
+					R.TargetPlayer = L.TargetPlayer;
+					R.Goal = Players[L.TargetPlayer].Position;
+					bTook = true;
+				}
+				else if (Prey != INDEX_NONE && Prey != Index)
+				{
+					SetHunt(Prey);
+					bTook = true;
+				}
+				if (bTook)
+				{
+					R.bCommanded = true;
+					Stats.Commanded += bWasCommanded ? 0 : 1;
+					return;
+				}
+			}
+		}
+	}
 
 	// Smaller Echoes are wary of larger ones (owner ruling), unless starving.
 	if (!bStarving)
@@ -750,6 +876,21 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 				R.Mind = ESVMind::Follow;
 				return;
 			}
+		}
+	}
+	// M6 (GAME_SPEC 5.1 "zone boss, destroys buildings"): with nothing else to do, an Apex goes for the nearest building.
+	if (Data->Echoes.StageDef(R.Stage).bRazes && World.NearestStructure)
+	{
+		FVector Point;
+		if (World.NearestStructure(R.Position, Data->Echoes.RazeSearchM * CmPerM, Point))
+		{
+			Stats.RazeTargets += (bWasRazing && FVector::Dist2D(R.Goal, Point) < 300.0) ? 0 : 1;
+			R.Mind = ESVMind::Investigate;
+			R.Goal = Point;
+			R.TargetId = 0;
+			R.TargetPlayer = INDEX_NONE;
+			R.bRazeTarget = true;
+			return;
 		}
 	}
 	// Otherwise keep wandering roughly along the current heading.
@@ -995,6 +1136,12 @@ bool FSVLifeSim::EnsureRoute(int32 Index)
 	{
 		return false;
 	}
+	// A walled-in goal is searched for again only when the walkable area changes or the goal moves: the search is the
+	// expensive part, and an Echo pressing a wall would otherwise run it every frame.
+	if (R.bWalledIn && PressesThroughWalls(R) && R.RouteVersion == Nav->GetVersion() && FVector::Dist2D(R.RouteGoal, R.Goal) <= 400.0)
+	{
+		return false;
+	}
 	const bool bReplan = R.RouteVersion != Nav->GetVersion() || R.RouteIndex >= R.Route.Num() || FVector::Dist2D(R.RouteGoal, R.Goal) > 400.0;
 	if (bReplan)
 	{
@@ -1015,6 +1162,25 @@ bool FSVLifeSim::EnsureRoute(int32 Index)
 			return false;
 		}
 		R.bWalledIn = false;
+		// M6: a wall-breaker does not go the long way round to a goal it is pressing for; it goes through.
+		if (Data->Echoes.StageDef(R.Stage).bBreaksWalls && PressesThroughWalls(R))
+		{
+			double Length = 0.0;
+			FVector From = R.Position;
+			for (const FVector& P : R.Route)
+			{
+				Length += FVector::Dist2D(From, P);
+				From = P;
+			}
+			// The search ends at the nearest open cell when the goal itself is walled in: a route that stops short is a wall too.
+			const bool bStopsShort = !R.Route.IsEmpty() && FVector::Dist2D(R.Route.Last(), R.Goal) > 200.0;
+			if (bStopsShort || Length > Data->Echoes.DetourFactor * FMath::Max(FVector::Dist2D(R.Position, R.Goal), 100.0))
+			{
+				R.Route.Reset();
+				R.bWalledIn = true;
+				return false;
+			}
+		}
 	}
 	return R.RouteIndex < R.Route.Num();
 }
@@ -1080,7 +1246,7 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 		// Walled in: no route at all, or the route ends at the nearest open ground short of the goal and the Echo is there.
 		const FSVLifeRecord& M = Records[Index];
 		const bool bShortRoute = M.Route.Num() > 0 && M.RouteIndex >= M.Route.Num() && FVector::Dist2D(M.Route.Last(), M.Goal) > 150.0;
-		if (PressesThroughWalls(M) && ((!bRouted && (M.bWalledIn || M.bCoreTarget)) || bShortRoute))
+		if (PressesThroughWalls(M) && ((!bRouted && (M.bWalledIn || M.bCoreTarget || M.bRazeTarget)) || bShortRoute))
 		{
 			PushThrough(Index, Now, Budget, Elapsed);
 		}
@@ -1101,11 +1267,13 @@ bool FSVLifeSim::PressesThroughWalls(const FSVLifeRecord& R) const
 		return false;
 	}
 	// A player with no route to them is given up as before (M2-M4 balance): pressing through made Echoes swarm players.
-	if (R.TargetPlayer != INDEX_NONE)
+	// M6: a wall-breaker (Brute and up, GAME_SPEC 5.1) comes through the walls for a player too.
+	const bool bBreaker = Data->Echoes.StageDef(R.Stage).bBreaksWalls;
+	if (R.TargetPlayer != INDEX_NONE && !bBreaker)
 	{
 		return false;
 	}
-	return R.bCoreTarget || FVector::Dist2D(R.Position, R.Goal) <= Data->Echoes.Sim.SightRangeM * CmPerM;
+	return R.bCoreTarget || R.bRazeTarget || FVector::Dist2D(R.Position, R.Goal) <= Data->Echoes.Sim.SightRangeM * CmPerM;
 }
 
 void FSVLifeSim::PushThrough(int32 Index, double Now, double BudgetCm, double ElapsedS)
@@ -1148,7 +1316,8 @@ void FSVLifeSim::PushThrough(int32 Index, double Now, double BudgetCm, double El
 		return;
 	}
 	const int32 Blows = FMath::Max(1, FMath::FloorToInt(ElapsedS / S.AttackIntervalS));
-	if (World.AttackStructure(M.Position, Toward, S.AttackRangeM * CmPerM + 80.0, Data->Echoes.StageDef(M.Stage).Damage * Blows))
+	const FSVEchoStageDef& Def = Data->Echoes.StageDef(M.Stage);
+	if (World.AttackStructure(M.Position, Toward, S.AttackRangeM * CmPerM + 80.0 + Def.CapsuleRadiusCm, Def.Damage * Def.StructureMultiplier * Blows))
 	{
 		Stats.SimStructureHits += Blows;
 	}
