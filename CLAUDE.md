@@ -4,7 +4,7 @@ Multiplayer survival RPG, Unreal Engine 5.8 C++. **`GAME_SPEC.md` (this folder) 
 
 - Repo root: `D:\SolarVoid` (GitHub: clarison608/SolarVoid). Unreal project: `SolarVoid/SolarVoid.uproject`.
 - Engine: UE 5.8.4 launcher build at `D:\Epic Games\UE_5.8` (override with env `UE_ROOT`). Check engine APIs against its source in `Engine/Source`, not memory.
-- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** done 2026-12-30: people, animals and Echoes, stages 1-3 only. **M3 (Survival and progression)** built 2026-12-30. **M4 (Full multiplayer)** built 2026-12-30. **M5 (Building and destruction)** built 2026-12-30. Next: M6. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it.
+- Milestone status: **M0 (project setup) done** 2026-12-29. **M1 (world prototype)** done 2026-12-29. **M2 (Echoes)** done 2026-12-30: people, animals and Echoes, stages 1-3 only. **M3 (Survival and progression)** built 2026-12-30. **M4 (Full multiplayer)** built 2026-12-30. **M5 (Building and destruction)** built 2026-12-30. Next: M6. Design choices the spec leaves open are recorded in `docs/DECISIONS.md`; add to it. Open problems (worked around or intermittent) are in `docs/KNOWN_ISSUES.md`.
 
 ## Commands (PowerShell, from `SolarVoid/`)
 
