@@ -88,6 +88,16 @@ namespace
 	}
 }
 
+TArray<TSharedPtr<FJsonValue>> USVLootSubsystem::StacksToJson(const TArray<FSVItemStack>& Stacks)
+{
+	return StacksJson(Stacks);
+}
+
+TArray<FSVItemStack> USVLootSubsystem::StacksFromJson(const TArray<TSharedPtr<FJsonValue>>& Items)
+{
+	return ParseStacks(Items);
+}
+
 bool USVLootSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	const UWorld* World = Cast<UWorld>(Outer);
@@ -416,6 +426,12 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 	for (int32 Index = 0; Index < Layout->LootContainers.Num(); ++Index)
 	{
 		TArray<FSVItemStack> Contents;
+		// M6.5: the boxes at a gas station roll from their own table.
+		const FSVLootTable* BoxTable = Table;
+		if (Layout->LootContainers[Index].Kind == TEXT("fuel_station"))
+		{
+			if (const FSVLootTable* Station = Data.FindLootTable(TEXT("fuel_station"))) { BoxTable = Station; }
+		}
 		if (bUseSave)
 		{
 			const FSavedBox* Box = SavedZone->Boxes.FindByPredicate([Index](const FSavedBox& B) { return B.Index == Index; });
@@ -428,7 +444,7 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 		}
 		else
 		{
-			Contents = SolarVoid::Loot::Roll(Data, *Table, SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x10071ull));
+			Contents = SolarVoid::Loot::Roll(Data, *BoxTable, SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x10071ull));
 			++Stats.BoxesRolled;
 		}
 		if (Contents.ContainsByPredicate([&Data](const FSVItemStack& S) { return S.Item == Data.Items.CatalystItem; }))
@@ -443,7 +459,7 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 			Container->SaveZoneKey = Coord.ToString();
 			if (!bUseSave)
 			{
-				Container->ExtraRollTable = Table->Id;
+				Container->ExtraRollTable = BoxTable->Id;
 				Container->ExtraRollSeed = SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x5ca7ull);
 			}
 			++Spawned;

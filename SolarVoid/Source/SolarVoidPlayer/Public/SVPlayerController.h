@@ -28,11 +28,19 @@ struct FInputActionValue;
  *   bank:   1 deposit everything, 2 withdraw everything, 3 deposit all Catalyst, 4 withdraw all Catalyst.
  * Crafting (M6.4): C opens the crafting panel: the mouse wheel picks a recipe, repair or upgrade and left mouse starts it.
  * Moving, attacking or being hurt stops a craft (nothing is lost).
+ * Vehicles (M6.5): E on a car or motorbike gets in (driver's seat first), E again gets out (below 4 m/s). Driving: W/S
+ * speed and reverse, A/D steer, Space brake; the driver cannot fight, passengers can. Beside a vehicle or at a gas station
+ * the C panel also lists refuelling, pumping, filling cans, plates, repairs and searching the vehicle.
+ * Drone (M6.5): Z launches the drone carried (or lands the one flying). Flying: move keys, Space up, Ctrl down.
  * When dead: Space or E asks to respawn.
  */
-/** M6.4: one line of the crafting panel. Kind 1 craft a recipe, 2 repair the weapon in Slot, 3 use Upgrade on it. */
+/**
+ * M6.4: one line of the crafting panel. Kind 1 craft a recipe, 2 repair the weapon in Slot, 3 use Upgrade on it;
+ * M6.5: 4-10 a vehicle job (ESVVehicleJob) on Vehicle, with the fuel can in Slot where it needs one.
+ */
 struct SOLARVOIDPLAYER_API FSVCraftEntry
 {
+	TWeakObjectPtr<class ASVVehicle> Vehicle;
 	uint8 Kind = 1;
 	FName Recipe;
 	FName Upgrade;
@@ -49,6 +57,8 @@ class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController
 	GENERATED_BODY()
 
 public:
+	/** M6.5 (net checks): hold movement keys, Space and Ctrl as a player would; bOn false lets go. */
+	void SetTestInput(bool bOn, const FVector2D& Move = FVector2D::ZeroVector, bool bSpace = false, bool bCtrl = false) { bTestInput = bOn; TestMove = Move; bTestSpace = bSpace; bTestCtrl = bCtrl; }
 	ASVPlayerController();
 
 	/** Console: "SVAdmin sv.Zone.Collapse 1 2" runs a debug command on the server. Development builds only (GAME_SPEC 11.4). */
@@ -150,6 +160,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RepairAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveCoreAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> CraftAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DroneAction;
 	/** Outline colours: fits (green) and does not fit or not checked yet (red). */
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewOk;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewBad;
@@ -169,4 +180,16 @@ private:
 	int32 CraftIndex = 0;
 	double LastFireAt = -1000.0;
 	double LogoutConfirmUntil = 0.0;
+	/** M6.5: movement keys this frame (driving and the drone take them instead of the body), Space and Ctrl held. */
+	FVector2D PendingMove = FVector2D::ZeroVector;
+	bool bSpaceHeld = false;
+	bool bCtrlHeld = false;
+	/** M6.5 (net checks): held keys standing in for the player's (driving and the drone). */
+	bool bTestInput = false;
+	FVector2D TestMove = FVector2D::ZeroVector;
+	bool bTestSpace = false;
+	bool bTestCtrl = false;
+	/** M6.5: the view turns with the vehicle the player sits in. */
+	TWeakObjectPtr<AActor> LastSeatVehicle;
+	double LastSeatYaw = 0.0;
 };

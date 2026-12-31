@@ -96,7 +96,7 @@ struct SOLARVOIDWORLD_API FSVRubblePiece
 struct SOLARVOIDWORLD_API FSVMarker
 {
 	FVector Location = FVector::ZeroVector;
-	/** loot_container, person, animal. */
+	/** loot_container, fuel_station (M6.5: a gas station box), person, animal. */
 	FName Kind;
 };
 
@@ -127,6 +127,10 @@ struct SOLARVOIDWORLD_API FSVZoneLayout
 	TArray<FSVBuilding> Buildings;
 	TArray<FSVRubblePiece> Rubble;
 	TArray<FSVBox> Props;
+	/** M6.5: where the server puts a car or motorbike (on roads; a car's size). */
+	TArray<FSVBox> VehicleSpots;
+	/** M6.5: gas stations (centre on the ground; X along the road, Y away from it). Their pumps are props. */
+	TArray<FSVBox> FuelStations;
 	/** Server only: built from the secret seed and never sent to clients (GAME_SPEC 10). */
 	TArray<FSVMarker> LootContainers;
 	TArray<FSVMarker> SpawnPoints;

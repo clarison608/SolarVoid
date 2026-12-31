@@ -100,6 +100,15 @@ public:
 	FString AdminSetWear(const FString& Target, FName Item, int32 Wear);
 	FString AdminHurt(const FString& Target, double Damage);
 	FString AdminGoToLoot(const FString& Target);
+	/** M6.5 (tests): vehicles, fuel and the drone. */
+	FString AdminSpawnVehicle(const FString& Target, FName Type, double Fuel, double HealthFraction);
+	FString AdminVehicle(const FString& Target, const FString& What, double Value);
+	FString AdminHitVehicle(const FString& Target, double Damage, int32 Stage);
+	FString AdminSetLoaded(const FString& Target, FName Item, int32 Value);
+	FString AdminHitDrone(const FString& Target, double Damage);
+	FString AdminGoToFuelStation(const FString& Target);
+	FString VehicleInfo() const;
+	FString VehicleReload();
 	FString AdminInfo(const FString& Target);
 	FString AdminResetZoneOf(const FString& Target);
 	FString AdminList() const;

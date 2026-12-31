@@ -17,6 +17,8 @@
 #include "SVNoiseSubsystem.h"
 #include "SVPlayerController.h"
 #include "SVPlayerTypes.h"
+#include "SVVehicle.h"
+#include "SVVehicleSubsystem.h"
 #include "SVZoneActor.h"
 #include "SVZoneLayout.h"
 #include "SVZoneManagerSubsystem.h"
@@ -183,6 +185,40 @@ void ASVGameMode::BindBuild()
 		const ASVGameMode* Self = WeakThis.Get();
 		const USVBuildSubsystem* Build = Self ? Self->GetWorld()->GetSubsystem<USVBuildSubsystem>() : nullptr;
 		return Build && Build->IsRunning() ? Build->StationNear(Body.GetPlayerKey(), Body.GetActorLocation(), FSVGameData::Get().Recipes.StationReachM * 100.0) : ESVStation::Hand;
+	};
+	// M6.5: gas stations, items dropped by the drone, vehicle noise and running people over.
+	Services->FuelStationLitres = [WeakThis](const FVector& At)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		const USVVehicleSubsystem* Vehicles = Self ? Self->GetWorld()->GetSubsystem<USVVehicleSubsystem>() : nullptr;
+		return Vehicles ? Vehicles->StationLitres(At) : -1.0;
+	};
+	Services->DrawStationFuel = [WeakThis](const FVector& At, double Litres)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		USVVehicleSubsystem* Vehicles = Self ? Self->GetWorld()->GetSubsystem<USVVehicleSubsystem>() : nullptr;
+		return Vehicles ? Vehicles->DrawStationFuel(At, Litres) : 0.0;
+	};
+	Services->DropItems = [WeakThis](const FVector& Feet, const TArray<FSVItemStack>& Items)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		if (USVLootSubsystem* Loot = Self ? Self->GetWorld()->GetSubsystem<USVLootSubsystem>() : nullptr)
+		{
+			Loot->DropLooseItems(Feet, Items);
+		}
+	};
+	ASVVehicle::OnNoise = [WeakThis](const FVector& Location, double RadiusCm, AActor* Source)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		if (USVNoiseSubsystem* Noise = Self ? Self->GetWorld()->GetSubsystem<USVNoiseSubsystem>() : nullptr)
+		{
+			Noise->ReportNoise(Location, float(RadiusCm), Source, TEXT("vehicle"));
+		}
+	};
+	ASVVehicle::CanRunOver = [WeakThis](ASVCharacter& Driver, ASVCharacter& Victim)
+	{
+		ASVGameMode* Self = WeakThis.Get();
+		return Self && Self->HandlePlayerHit(Driver, Victim, false);
 	};
 }
 

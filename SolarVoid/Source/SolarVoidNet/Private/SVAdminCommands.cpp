@@ -526,6 +526,22 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetWear(A[0], FName(*A[1]), FCString::Atoi(*A[2])); });
 			Add(TEXT("sv.Admin.Hurt"), TEXT("sv.Admin.Hurt <me|player> <damage>: a hit of this much damage (test)."), 2,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminHurt(A[0], FCString::Atod(*A[1])); });
+			Add(TEXT("sv.Admin.SpawnVehicle"), TEXT("sv.Admin.SpawnVehicle <me|player> <car|sturdy_car|motorbike> [fuel L] [health fraction]: a vehicle 5 m in front (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSpawnVehicle(A[0], FName(*A[1]), A.Num() > 2 ? FCString::Atod(*A[2]) : 20.0, A.Num() > 3 ? FCString::Atod(*A[3]) : 1.0); });
+			Add(TEXT("sv.Admin.Vehicle"), TEXT("sv.Admin.Vehicle <me|player> <fuel|health|plates> <value>: change the vehicle the player sits in or stands by (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminVehicle(A[0], A[1], FCString::Atod(*A[2])); });
+			Add(TEXT("sv.Admin.HitVehicle"), TEXT("sv.Admin.HitVehicle <me|player> <damage> <echo stage>: an Echo strikes the player in a vehicle, or the vehicle beside them (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminHitVehicle(A[0], FCString::Atod(*A[1]), FCString::Atoi(*A[2])); });
+			Add(TEXT("sv.Admin.SetLoaded"), TEXT("sv.Admin.SetLoaded <me|player> <item> <value>: fuel in a carried can or battery seconds in a drone (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetLoaded(A[0], FName(*A[1]), FCString::Atoi(*A[2])); });
+			Add(TEXT("sv.Admin.HitDrone"), TEXT("sv.Admin.HitDrone <me|player> <damage>: shoot the player's flying drone (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminHitDrone(A[0], FCString::Atod(*A[1])); });
+			Add(TEXT("sv.Admin.GoToFuelStation"), TEXT("sv.Admin.GoToFuelStation <me|player>: stand at the nearest gas station (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToFuelStation(A[0]); });
+			Add(TEXT("sv.Vehicle.Info"), TEXT("sv.Vehicle.Info: vehicles and gas stations in the world."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.VehicleInfo(); });
+			Add(TEXT("sv.Vehicle.ReloadFromSave"), TEXT("sv.Vehicle.ReloadFromSave: save, remove and restore every vehicle (what a restart does; test)."), 0,
+				[](ASVGameMode& M, const TArray<FString>&) { return M.VehicleReload(); });
 			Add(TEXT("sv.Admin.GoToLoot"), TEXT("sv.Admin.GoToLoot <me|player>: stand next to the nearest unsearched loot box (test)."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToLoot(A[0]); });
 			Add(TEXT("sv.Admin.Info"), TEXT("sv.Admin.Info <me|player>: stats, attributes, carried items and bank."), 1,

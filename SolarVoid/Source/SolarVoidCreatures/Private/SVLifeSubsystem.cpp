@@ -778,6 +778,8 @@ void USVLifeSubsystem::OnPlayerHit(int32 PlayerIndex, uint64 EchoId, int32 Stage
 	Hit.Location = Pawn->GetActorLocation();
 	Hit.Instigator = FindActor(EchoId);
 	Hit.Cause = FString::Printf(TEXT("Echo, stage %d (%s)"), Stage, *FSVGameData::Get().Echoes.StageDef(Stage).Name);
+	Hit.StructureSource = TEXT("echo");
+	Hit.EchoStage = Stage;
 	Target->SVApplyHit(Hit);
 }
 

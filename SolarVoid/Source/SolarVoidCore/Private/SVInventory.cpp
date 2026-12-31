@@ -2,6 +2,7 @@
 
 #include "SVGameData.h"
 #include "SVSeed.h"
+#include "SVVehicleRules.h"
 
 namespace
 {
@@ -151,7 +152,7 @@ int32 FSVInventory::AddStack(const FSVGameData& Data, const FSVItemStack& Source
 	while (ToAdd > 0)
 	{
 		const int32 Put = FMath::Min(ToAdd, Def->Stack);
-		FSVItemStack& New = Stacks.Add_GetRef({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0 });
+		FSVItemStack& New = Stacks.Add_GetRef({ Item, Put, (Def->Kind == ESVItemKind::Weapon || Def->Capacity > 0) ? Loaded : 0 }); // M6.5: a fuel can's litres, a drone's battery
 		if (bFirst && Def->Stack == 1)
 		{
 			New.CopyCondition(Source); // only one item carries the condition (a single weapon); stackable items have none
@@ -269,7 +270,17 @@ namespace SolarVoid::Loot
 				{
 					const int32 Count = Rng.RangeInt(Entry.Count.Min, Entry.Count.Max);
 					const FSVItemDef* Def = Data.Items.Find(Entry.Item);
-					// A weapon comes unloaded.
+					// A weapon comes unloaded. M6.5: a fuel can or drone keeps its own fill, so each is a stack of its own.
+					if (Def && Def->Capacity > 0)
+					{
+						for (int32 N = 0; N < Count; ++N)
+						{
+							FSVItemStack& One = Result.Add_GetRef({ Entry.Item, 1, 0 });
+							const double Fill = Def->Tool == TEXT("fuel_can") ? SolarVoid::Vehicles::CanFill(Data.Vehicles, Table.Id, Rng.NextUnit()) : Rng.NextUnit();
+							One.Loaded = FMath::Clamp(FMath::RoundToInt32(Def->Capacity * Fill), 0, Def->Capacity);
+						}
+						break;
+					}
 					FSVItemStack* Existing = (Def && Def->Kind != ESVItemKind::Weapon) ? Result.FindByPredicate([&Entry](const FSVItemStack& S) { return S.Item == Entry.Item; }) : nullptr;
 					if (Existing)
 					{

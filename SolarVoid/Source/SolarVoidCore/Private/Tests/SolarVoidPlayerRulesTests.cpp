@@ -303,7 +303,8 @@ bool FSVM3InventoryTest::RunTest(const FString& Parameters)
 				TestTrue(TEXT("every rolled item exists"), Data.Items.Find(Stack.Item) != nullptr);
 			}
 		}
-		if (Table.Id != TEXT("extreme"))
+		// Gas station boxes (M6.5) hold neither.
+		if (Table.Id != TEXT("extreme") && Table.Id != TEXT("fuel_station"))
 		{
 			TestTrue(*FString::Printf(TEXT("%s: rifles are rarer than knives"), *Table.Id.ToString()), Rifles < Knives);
 		}

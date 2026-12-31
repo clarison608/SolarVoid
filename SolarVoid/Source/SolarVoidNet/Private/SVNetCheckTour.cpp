@@ -104,7 +104,7 @@ void USVNetCheckSubsystem::TickTour(APlayerController* PC, ASVCharacter* Body, f
 			Floors = FMath::Max(Floors, B.Floors);
 		}
 		const FString Note = FString::Printf(TEXT("%s is %s (built %.1f s after asking): %d buildings, %d cells, up to %d floors, %d vehicles, %d fields, %d tanks, %d fence pieces%s"),
-			*Stop.Coord.ToString(), *Type.ToString(), StepSeconds, Layout->Buildings.Num(), Cells, Floors, Props.FindRef(TEXT("prop_vehicle")), Props.FindRef(TEXT("prop_field")),
+			*Stop.Coord.ToString(), *Type.ToString(), StepSeconds, Layout->Buildings.Num(), Cells, Floors, Layout->VehicleSpots.Num(), Props.FindRef(TEXT("prop_field")),
 			Props.FindRef(TEXT("prop_tank")), Props.FindRef(TEXT("prop_fence")), Layout->DeadZone != EDeadZone::None ? TEXT(" (DEAD ZONE)") : TEXT(""));
 		UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck tour: %s"), *Note);
 		LoopNotes.Add(Note);

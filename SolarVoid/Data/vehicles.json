@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "notes": "Vehicles and the drone (GAME_SPEC 8; owner rulings M6.5 in docs/DECISIONS.md). Our own arcade driving model. Sizes are [width, length, height] metres; seats are [forward, right, up] metres from the vehicle's centre. Every number is an [ASSUMPTION] unless the spec gives it: vehicle noise 80 m (GAME_SPEC 5.4), drone range 150 m and 3 minutes (GAME_SPEC 8; the battery is the drone item's capacity in items.json). Damage to a vehicle = hit damage x damage_multipliers x (1 - armour); armour = the type's armour + plates x plate.armour, at most max_armour. A hit on someone in a vehicle that shields_riders lands on the vehicle while it stands. Fuel cans hold litres; a can's fill when found is rolled from can_fill by loot table (fractions of capacity with weights).",
+  "enter_reach_m": 3.0,
+  "action_reach_m": 4.0,
+  "exit_max_speed_mps": 4.0,
+  "send_hz": 30,
+  "speed_tolerance": 1.2,
+  "noise_interval_s": 1.0,
+  "crash_speed_mps": 6.0,
+  "crash_damage_per_mps": 12.0,
+  "ram_speed_mps": 3.0,
+  "ram_damage_per_mps": 5.0,
+  "ram_self_fraction": 0.2,
+  "ram_repeat_s": 1.0,
+  "destroyed_eject_damage": 15.0,
+  "damage_multipliers": { "echo_by_stage": [0.4, 4.0, 6.0, 8.0, 12.0, 20.0], "firearm": 0.5, "melee": 0.3, "explosive": 2.0, "other": 1.0 },
+  "max_armour": 0.8,
+  "plate": { "item": "vehicle_plate", "armour": 0.12, "speed_loss": 0.07, "fit_time_s": 6.0, "remove_time_s": 4.0 },
+  "fuel": { "can_item": "fuel_can", "pump_item": "hand_pump", "refuel_time_s": 4.0, "pump_time_s": 6.0, "fill_can_time_s": 4.0, "station_fuel_l": [150, 600], "station_reach_m": 6.0 },
+  "can_fill": {
+    "fuel_station": [ [0.0, 80], [0.25, 15], [0.5, 5] ],
+    "default":      [ [0.0, 55], [0.5, 30], [1.0, 15] ]
+  },
+  "repair": { "cost": [ { "item": "steel", "count": 4 }, { "item": "military_parts", "count": 1 } ], "fraction": 0.4, "time_s": 8.0 },
+  "spawn": { "fuel_fraction": [0.0, 0.35], "health_fraction": [0.35, 1.0], "trunk_can_chance": 0.15 },
+  "type_weights": {
+    "default":  { "car": 70, "motorbike": 25, "sturdy_car": 5 },
+    "military": { "car": 45, "motorbike": 20, "sturdy_car": 35 }
+  },
+  "types": [
+    { "id": "car", "name": "Car", "visual": "vehicle_car", "size_m": [1.9, 4.4, 1.5],
+      "seats": [ [0.1, -0.45, 0.1], [0.1, 0.45, 0.1], [-0.9, -0.45, 0.1], [-0.9, 0.45, 0.1] ],
+      "max_speed_mps": 22.0, "reverse_mps": 5.0, "accel_mps2": 5.5, "brake_mps2": 11.0, "coast_mps2": 1.5, "turn_deg_s": 70.0,
+      "health": 300.0, "armour": 0.0, "tank_l": 45.0, "fuel_per_km": 0.12, "idle_fuel_per_min": 0.05, "noise_m": 80.0, "max_plates": 4, "shields_riders": true },
+    { "id": "sturdy_car", "name": "Sturdy car", "visual": "vehicle_sturdy_car", "size_m": [2.1, 4.9, 1.8],
+      "seats": [ [0.3, -0.5, 0.15], [0.3, 0.5, 0.15], [-0.9, -0.5, 0.15], [-0.9, 0.5, 0.15] ],
+      "max_speed_mps": 19.0, "reverse_mps": 4.5, "accel_mps2": 4.0, "brake_mps2": 10.0, "coast_mps2": 1.5, "turn_deg_s": 60.0,
+      "health": 900.0, "armour": 0.35, "tank_l": 70.0, "fuel_per_km": 0.2, "idle_fuel_per_min": 0.08, "noise_m": 90.0, "max_plates": 6, "shields_riders": true },
+    { "id": "motorbike", "name": "Motorbike", "visual": "vehicle_motorbike", "size_m": [0.8, 2.1, 1.2],
+      "seats": [ [0.0, 0.0, 0.35], [-0.6, 0.0, 0.45] ],
+      "max_speed_mps": 26.0, "reverse_mps": 2.0, "accel_mps2": 7.0, "brake_mps2": 12.0, "coast_mps2": 1.5, "turn_deg_s": 95.0,
+      "health": 150.0, "armour": 0.0, "tank_l": 12.0, "fuel_per_km": 0.05, "idle_fuel_per_min": 0.02, "noise_m": 70.0, "max_plates": 0, "shields_riders": false }
+  ],
+  "drone": { "item": "drone", "range_m": 150.0, "recharge_s": 900.0, "speed_mps": 12.0, "vertical_mps": 5.0, "health": 30.0,
+             "noise_m": 20.0, "pickup_reach_m": 3.0, "launch_height_m": 2.0, "max_height_m": 60.0, "send_hz": 20 }
+}

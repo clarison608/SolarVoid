@@ -68,6 +68,8 @@ struct SOLARVOIDCORE_API FSVZoneGenParams
 	FSVIntRange Tanks;
 	/** Military: a fence round the base, open at roads and gates. */
 	bool bPerimeterFence = false;
+	/** M6.5: gas stations beside a road (pumps and their loot boxes). */
+	FSVIntRange FuelStations;
 };
 
 struct SOLARVOIDCORE_API FSVZoneTypeDef
@@ -539,6 +541,8 @@ enum class ESVItemKind : uint8
 	Placeable,
 	/** M6.4: a rare Echo drop used on a weapon at a Workbench. */
 	Upgrade,
+	/** M6.5: fuel can, hand pump, vehicle plate, drone (FSVItemDef::Tool). */
+	Tool,
 };
 
 /** M6.4: what an upgrade item does to a weapon. */
@@ -568,6 +572,10 @@ struct SOLARVOIDCORE_API FSVItemDef
 	ESVUpgradeEffect UpgradeEffect = ESVUpgradeEffect::Damage;
 	double UpgradeStep = 0.0;
 	int32 UpgradeMax = 0;
+	/** M6.5, Kind == Tool: fuel_can, hand_pump, vehicle_plate or drone. */
+	FName Tool;
+	/** M6.5: a fuel can's litres, a drone's battery seconds (kept in the stack's Loaded). */
+	int32 Capacity = 0;
 };
 
 /** A placeholder object in the world: its gameplay size and look. */
@@ -801,6 +809,98 @@ struct SOLARVOIDCORE_API FSVRecipeData
 	const FSVRecipeDef* Find(FName Id) const { return Recipes.FindByPredicate([Id](const FSVRecipeDef& R) { return R.Id == Id; }); }
 };
 
+/** M6.5: one vehicle type (vehicles.json types). */
+struct SOLARVOIDCORE_API FSVVehicleTypeDef
+{
+	FName Id;
+	FString Name;
+	FName Visual;
+	/** Width, length, height in metres. */
+	FVector SizeM = FVector::ZeroVector;
+	/** Forward, right, up in metres from the centre; seat 0 drives. */
+	TArray<FVector> Seats;
+	double MaxSpeedMps = 0.0;
+	double ReverseMps = 0.0;
+	double AccelMps2 = 0.0;
+	double BrakeMps2 = 0.0;
+	double CoastMps2 = 0.0;
+	double TurnDegS = 0.0;
+	double Health = 0.0;
+	double Armour = 0.0;
+	double TankL = 0.0;
+	double FuelPerKm = 0.0;
+	double IdleFuelPerMin = 0.0;
+	double NoiseM = 0.0;
+	int32 MaxPlates = 0;
+	/** Hits on the riders land on the vehicle while it stands (cars, not motorbikes). */
+	bool bShieldsRiders = false;
+};
+
+struct SOLARVOIDCORE_API FSVDroneData
+{
+	FName Item;
+	double RangeM = 0.0;
+	double RechargeS = 0.0;
+	double SpeedMps = 0.0;
+	double VerticalMps = 0.0;
+	double Health = 0.0;
+	double NoiseM = 0.0;
+	double PickupReachM = 0.0;
+	double LaunchHeightM = 0.0;
+	double MaxHeightM = 0.0;
+	double SendHz = 0.0;
+};
+
+/** M6.5 vehicles and the drone (vehicles.json). */
+struct SOLARVOIDCORE_API FSVVehicleData
+{
+	double EnterReachM = 0.0;
+	double ActionReachM = 0.0;
+	double ExitMaxSpeedMps = 0.0;
+	double SendHz = 0.0;
+	double SpeedTolerance = 0.0;
+	double NoiseIntervalS = 0.0;
+	double CrashSpeedMps = 0.0;
+	double CrashDamagePerMps = 0.0;
+	double RamSpeedMps = 0.0;
+	double RamDamagePerMps = 0.0;
+	double RamSelfFraction = 0.0;
+	double RamRepeatS = 0.0;
+	double DestroyedEjectDamage = 0.0;
+	TArray<double> EchoDamageByStage;
+	double FirearmDamage = 1.0;
+	double MeleeDamage = 1.0;
+	double ExplosiveDamage = 1.0;
+	double OtherDamage = 1.0;
+	double MaxArmour = 0.0;
+	FName PlateItem;
+	double PlateArmour = 0.0;
+	double PlateSpeedLoss = 0.0;
+	double PlateFitS = 0.0;
+	double PlateRemoveS = 0.0;
+	FName CanItem;
+	FName PumpItem;
+	double RefuelS = 0.0;
+	double PumpS = 0.0;
+	double FillCanS = 0.0;
+	FSVIntRange StationFuelL;
+	double StationReachM = 0.0;
+	/** By loot table id (or "default"): fraction of a can's capacity and its weight. */
+	TMap<FName, TArray<FVector2D>> CanFill;
+	TArray<FSVItemCost> RepairCost;
+	double RepairFraction = 0.0;
+	double RepairS = 0.0;
+	FVector2D SpawnFuel = FVector2D::ZeroVector;
+	FVector2D SpawnHealth = FVector2D::ZeroVector;
+	double TrunkCanChance = 0.0;
+	/** By zone type (or "default"): type id and weight. */
+	TMap<FName, TArray<TPair<FName, double>>> TypeWeights;
+	TArray<FSVVehicleTypeDef> Types;
+	FSVDroneData Drone;
+
+	const FSVVehicleTypeDef* Find(FName Id) const { return Types.FindByPredicate([Id](const FSVVehicleTypeDef& T) { return T.Id == Id; }); }
+};
+
 struct SOLARVOIDCORE_API FSVSunDamageData
 {
 	double BaseHours = 0.0;
@@ -874,6 +974,7 @@ public:
 	FSVBuildingData Building;
 	FSVRecipeData Recipes;
 	FSVSunDamageData SunDamage;
+	FSVVehicleData Vehicles;
 
 	/** Files that must exist (without the .json extension). */
 	static const TArray<FString>& RequiredFiles();

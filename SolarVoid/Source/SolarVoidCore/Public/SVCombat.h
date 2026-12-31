@@ -32,6 +32,8 @@ struct SOLARVOIDCORE_API FSVHit
 	int32 Item = INDEX_NONE;
 	/** Structures (M5): melee, firearm, explosive or echo; picks building.json damage_multipliers. */
 	FName StructureSource;
+	/** M6.5: the stage (1-6) of the Echo that struck, 0 if not an Echo (vehicles take damage by stage). */
+	int32 EchoStage = 0;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))

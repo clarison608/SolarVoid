@@ -414,6 +414,7 @@ namespace
 						P.VehicleShare = R.OptionalNumber(F, TEXT("vehicle_share"), FCtx, 0.4);
 						if (F.IsValid() && F->HasField(TEXT("fields"))) { P.Fields = R.Range(F, TEXT("fields"), FCtx); }
 						if (F.IsValid() && F->HasField(TEXT("tanks"))) { P.Tanks = R.Range(F, TEXT("tanks"), FCtx); }
+						if (F.IsValid() && F->HasField(TEXT("fuel_stations"))) { P.FuelStations = R.Range(F, TEXT("fuel_stations"), FCtx); }
 						P.bPerimeterFence = FReader::OptionalBool(F, TEXT("perimeter_fence"), false);
 						if (P.VehicleShare < 0.0 || P.VehicleShare > 1.0) { R.Error(FCtx + TEXT(".vehicle_share"), TEXT("must be 0-1")); }
 					}
@@ -1051,7 +1052,7 @@ namespace
 		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
 			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing },
 			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive }, { TEXT("life"), ESVItemKind::Life },
-			{ TEXT("placeable"), ESVItemKind::Placeable }, { TEXT("upgrade"), ESVItemKind::Upgrade } };
+			{ TEXT("placeable"), ESVItemKind::Placeable }, { TEXT("upgrade"), ESVItemKind::Upgrade }, { TEXT("tool"), ESVItemKind::Tool } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("items"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -1072,6 +1073,19 @@ namespace
 				if (Def.Kind == ESVItemKind::Explosive) { Def.Explosive = FName(*R.String(Obj, TEXT("explosive"), Ctx)); }
 				if (Def.Kind == ESVItemKind::Food || Def.Kind == ESVItemKind::Drink) { Def.Restores = R.Number(Obj, TEXT("restores"), Ctx); }
 				if (Def.Kind == ESVItemKind::Placeable) { Def.Piece = FName(*R.String(Obj, TEXT("piece"), Ctx)); }
+				if (Def.Kind == ESVItemKind::Tool)
+				{
+					static const TSet<FString> Tools = { TEXT("fuel_can"), TEXT("hand_pump"), TEXT("vehicle_plate"), TEXT("drone") };
+					const FString Tool = R.String(Obj, TEXT("tool"), Ctx);
+					Def.Tool = FName(*Tool);
+					if (!Tools.Contains(Tool)) { R.Error(Ctx + TEXT(".tool"), FString::Printf(TEXT("unknown tool '%s' (fuel_can, hand_pump, vehicle_plate or drone)"), *Tool)); }
+					if (Tool == TEXT("fuel_can") || Tool == TEXT("drone"))
+					{
+						Def.Capacity = R.Int(Obj, TEXT("capacity"), Ctx);
+						if (Def.Capacity < 1) { R.Error(Ctx + TEXT(".capacity"), TEXT("must be at least 1")); }
+						if (Def.Stack != 1) { R.Error(Ctx + TEXT(".stack"), TEXT("a tool with a capacity must stack 1 (its fill is kept per item)")); }
+					}
+				}
 				if (Def.Kind == ESVItemKind::Upgrade)
 				{
 					const FString UC = Ctx + TEXT(".upgrade");
@@ -1558,6 +1572,187 @@ namespace
 		}
 	}
 
+	void ParseVehicles(const FJsonObj& Root, FSVVehicleData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("vehicles"), Errors);
+		auto Positive = [&R](const FJsonObj& Obj, const TCHAR* Key, const FString& Ctx)
+		{
+			const double V = R.Number(Obj, Key, Ctx);
+			if (V <= 0.0) { R.Error(Ctx.IsEmpty() ? FString(Key) : Ctx + TEXT(".") + Key, TEXT("must be above 0")); }
+			return V;
+		};
+		auto Numbers = [&R](const TSharedPtr<FJsonValue>& Value, int32 Count, const FString& Ctx, TArray<double>& Out) -> bool
+		{
+			const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+			Out.Reset();
+			if (!Value.IsValid() || !Value->TryGetArray(List) || (Count > 0 && List->Num() != Count))
+			{
+				R.Error(Ctx, Count > 0 ? FString::Printf(TEXT("must be a list of %d numbers"), Count) : FString(TEXT("must be a list of numbers")));
+				return false;
+			}
+			for (const TSharedPtr<FJsonValue>& V : *List)
+			{
+				double N = 0.0;
+				if (!V.IsValid() || !V->TryGetNumber(N)) { R.Error(Ctx, TEXT("must hold only numbers")); return false; }
+				Out.Add(N);
+			}
+			return true;
+		};
+		Out.EnterReachM = Positive(Root, TEXT("enter_reach_m"), FString());
+		Out.ActionReachM = Positive(Root, TEXT("action_reach_m"), FString());
+		Out.ExitMaxSpeedMps = Positive(Root, TEXT("exit_max_speed_mps"), FString());
+		Out.SendHz = Positive(Root, TEXT("send_hz"), FString());
+		Out.SpeedTolerance = Positive(Root, TEXT("speed_tolerance"), FString());
+		Out.NoiseIntervalS = Positive(Root, TEXT("noise_interval_s"), FString());
+		Out.CrashSpeedMps = Positive(Root, TEXT("crash_speed_mps"), FString());
+		Out.CrashDamagePerMps = R.Number(Root, TEXT("crash_damage_per_mps"), FString());
+		Out.RamSpeedMps = Positive(Root, TEXT("ram_speed_mps"), FString());
+		Out.RamDamagePerMps = R.Number(Root, TEXT("ram_damage_per_mps"), FString());
+		Out.RamSelfFraction = R.Number(Root, TEXT("ram_self_fraction"), FString());
+		Out.RamRepeatS = Positive(Root, TEXT("ram_repeat_s"), FString());
+		Out.DestroyedEjectDamage = R.Number(Root, TEXT("destroyed_eject_damage"), FString());
+		Out.MaxArmour = R.Number(Root, TEXT("max_armour"), FString());
+		if (Out.SpeedTolerance < 1.0) { R.Error(TEXT("speed_tolerance"), TEXT("must be at least 1")); }
+		if (Out.MaxArmour < 0.0 || Out.MaxArmour >= 1.0) { R.Error(TEXT("max_armour"), TEXT("must be 0 or more and below 1")); }
+		if (const FJsonObj M = R.Object(Root, TEXT("damage_multipliers"), FString()))
+		{
+			Numbers(M->TryGetField(TEXT("echo_by_stage")), 0, TEXT("damage_multipliers.echo_by_stage"), Out.EchoDamageByStage);
+			Out.FirearmDamage = R.Number(M, TEXT("firearm"), TEXT("damage_multipliers"));
+			Out.MeleeDamage = R.Number(M, TEXT("melee"), TEXT("damage_multipliers"));
+			Out.ExplosiveDamage = R.Number(M, TEXT("explosive"), TEXT("damage_multipliers"));
+			Out.OtherDamage = R.Number(M, TEXT("other"), TEXT("damage_multipliers"));
+		}
+		if (const FJsonObj P = R.Object(Root, TEXT("plate"), FString()))
+		{
+			Out.PlateItem = FName(*R.String(P, TEXT("item"), TEXT("plate")));
+			Out.PlateArmour = Positive(P, TEXT("armour"), TEXT("plate"));
+			Out.PlateSpeedLoss = R.Number(P, TEXT("speed_loss"), TEXT("plate"));
+			Out.PlateFitS = Positive(P, TEXT("fit_time_s"), TEXT("plate"));
+			Out.PlateRemoveS = Positive(P, TEXT("remove_time_s"), TEXT("plate"));
+			if (Out.PlateSpeedLoss < 0.0 || Out.PlateSpeedLoss >= 0.2) { R.Error(TEXT("plate.speed_loss"), TEXT("must be 0 or more and below 0.2")); }
+		}
+		if (const FJsonObj F = R.Object(Root, TEXT("fuel"), FString()))
+		{
+			Out.CanItem = FName(*R.String(F, TEXT("can_item"), TEXT("fuel")));
+			Out.PumpItem = FName(*R.String(F, TEXT("pump_item"), TEXT("fuel")));
+			Out.RefuelS = Positive(F, TEXT("refuel_time_s"), TEXT("fuel"));
+			Out.PumpS = Positive(F, TEXT("pump_time_s"), TEXT("fuel"));
+			Out.FillCanS = Positive(F, TEXT("fill_can_time_s"), TEXT("fuel"));
+			Out.StationFuelL = R.Range(F, TEXT("station_fuel_l"), TEXT("fuel"));
+			Out.StationReachM = Positive(F, TEXT("station_reach_m"), TEXT("fuel"));
+		}
+		if (const FJsonObj Fill = R.Object(Root, TEXT("can_fill"), FString()))
+		{
+			for (const auto& Pair : Fill->Values)
+			{
+				const FString Key = KeyToString(Pair.Key);
+				const FString Ctx = TEXT("can_fill.") + Key;
+				const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+				TArray<FVector2D>& Entries = Out.CanFill.Add(FName(*Key));
+				if (!Pair.Value.IsValid() || !Pair.Value->TryGetArray(List) || List->IsEmpty()) { R.Error(Ctx, TEXT("must be a list of [fraction, weight]")); continue; }
+				for (const TSharedPtr<FJsonValue>& V : *List)
+				{
+					TArray<double> N;
+					if (Numbers(V, 2, Ctx, N))
+					{
+						if (N[0] < 0.0 || N[0] > 1.0 || N[1] <= 0.0) { R.Error(Ctx, TEXT("fractions must be 0-1 and weights above 0")); }
+						Entries.Add(FVector2D(N[0], N[1]));
+					}
+				}
+			}
+			if (!Out.CanFill.Contains(TEXT("default"))) { R.Error(TEXT("can_fill"), TEXT("needs a default")); }
+		}
+		if (const FJsonObj Rep = R.Object(Root, TEXT("repair"), FString()))
+		{
+			Out.RepairCost = Costs(R, Rep, TEXT("cost"), TEXT("repair"));
+			Out.RepairFraction = Positive(Rep, TEXT("fraction"), TEXT("repair"));
+			Out.RepairS = Positive(Rep, TEXT("time_s"), TEXT("repair"));
+			if (Out.RepairCost.IsEmpty()) { R.Error(TEXT("repair.cost"), TEXT("needs at least one item")); }
+		}
+		if (const FJsonObj S = R.Object(Root, TEXT("spawn"), FString()))
+		{
+			TArray<double> N;
+			if (Numbers(S->TryGetField(TEXT("fuel_fraction")), 2, TEXT("spawn.fuel_fraction"), N)) { Out.SpawnFuel = FVector2D(N[0], N[1]); }
+			if (Numbers(S->TryGetField(TEXT("health_fraction")), 2, TEXT("spawn.health_fraction"), N)) { Out.SpawnHealth = FVector2D(N[0], N[1]); }
+			Out.TrunkCanChance = R.Number(S, TEXT("trunk_can_chance"), TEXT("spawn"));
+			if (Out.SpawnFuel.X < 0.0 || Out.SpawnFuel.X > Out.SpawnFuel.Y || Out.SpawnFuel.Y > 1.0) { R.Error(TEXT("spawn.fuel_fraction"), TEXT("must be [min, max] within 0-1")); }
+			if (Out.SpawnHealth.X <= 0.0 || Out.SpawnHealth.X > Out.SpawnHealth.Y || Out.SpawnHealth.Y > 1.0) { R.Error(TEXT("spawn.health_fraction"), TEXT("must be [min, max] above 0 and at most 1")); }
+		}
+		if (const FJsonObj W = R.Object(Root, TEXT("type_weights"), FString()))
+		{
+			for (const auto& Pair : W->Values)
+			{
+				const FString Zone = KeyToString(Pair.Key);
+				const TSharedPtr<FJsonObject>* Obj = nullptr;
+				TArray<TPair<FName, double>>& List = Out.TypeWeights.Add(FName(*Zone));
+				if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Obj) || !Obj) { R.Error(TEXT("type_weights.") + Zone, TEXT("must be an object of type weights")); continue; }
+				for (const auto& T : (*Obj)->Values)
+				{
+					double Weight = 0.0;
+					if (!T.Value.IsValid() || !T.Value->TryGetNumber(Weight) || Weight < 0.0) { R.Error(TEXT("type_weights.") + Zone, TEXT("weights must be numbers 0 or more")); }
+					List.Add(TPair<FName, double>(FName(*KeyToString(T.Key)), Weight));
+				}
+			}
+			if (!Out.TypeWeights.Contains(TEXT("default"))) { R.Error(TEXT("type_weights"), TEXT("needs a default")); }
+		}
+		if (const FJsonArr* List = R.Array(Root, TEXT("types"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("types"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVVehicleTypeDef T;
+				T.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				T.Name = R.String(Obj, TEXT("name"), Ctx);
+				T.Visual = FName(*R.String(Obj, TEXT("visual"), Ctx));
+				TArray<double> N;
+				if (Obj.IsValid() && Numbers(Obj->TryGetField(TEXT("size_m")), 3, Ctx + TEXT(".size_m"), N)) { T.SizeM = FVector(N[0], N[1], N[2]); }
+				if (T.SizeM.GetMin() <= 0.0) { R.Error(Ctx + TEXT(".size_m"), TEXT("must be [width, length, height], all above 0")); }
+				const FJsonArr* Seats = R.Array(Obj, TEXT("seats"), Ctx);
+				for (int32 S = 0; Seats && S < Seats->Num(); ++S)
+				{
+					if (Numbers((*Seats)[S], 3, Ctx + TEXT(".seats"), N)) { T.Seats.Add(FVector(N[0], N[1], N[2])); }
+				}
+				if (T.Seats.IsEmpty() || T.Seats.Num() > 8) { R.Error(Ctx + TEXT(".seats"), TEXT("needs 1-8 seats")); }
+				T.MaxSpeedMps = Positive(Obj, TEXT("max_speed_mps"), Ctx);
+				T.ReverseMps = Positive(Obj, TEXT("reverse_mps"), Ctx);
+				T.AccelMps2 = Positive(Obj, TEXT("accel_mps2"), Ctx);
+				T.BrakeMps2 = Positive(Obj, TEXT("brake_mps2"), Ctx);
+				T.CoastMps2 = Positive(Obj, TEXT("coast_mps2"), Ctx);
+				T.TurnDegS = Positive(Obj, TEXT("turn_deg_s"), Ctx);
+				T.Health = Positive(Obj, TEXT("health"), Ctx);
+				T.Armour = R.Number(Obj, TEXT("armour"), Ctx);
+				T.TankL = Positive(Obj, TEXT("tank_l"), Ctx);
+				T.FuelPerKm = Positive(Obj, TEXT("fuel_per_km"), Ctx);
+				T.IdleFuelPerMin = R.Number(Obj, TEXT("idle_fuel_per_min"), Ctx);
+				T.NoiseM = Positive(Obj, TEXT("noise_m"), Ctx);
+				T.MaxPlates = R.Int(Obj, TEXT("max_plates"), Ctx);
+				T.bShieldsRiders = FReader::OptionalBool(Obj, TEXT("shields_riders"), false);
+				if (T.Armour < 0.0 || T.Armour >= 1.0) { R.Error(Ctx + TEXT(".armour"), TEXT("must be 0 or more and below 1")); }
+				if (T.MaxPlates < 0 || T.MaxPlates > 12) { R.Error(Ctx + TEXT(".max_plates"), TEXT("must be 0-12")); }
+				if (T.ReverseMps > T.MaxSpeedMps) { R.Error(Ctx + TEXT(".reverse_mps"), TEXT("must not be above max_speed_mps")); }
+				if (Out.Find(T.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate vehicle type")); }
+				Out.Types.Add(T);
+			}
+			if (Out.Types.IsEmpty()) { R.Error(TEXT("types"), TEXT("needs at least one vehicle type")); }
+		}
+		if (const FJsonObj D = R.Object(Root, TEXT("drone"), FString()))
+		{
+			FSVDroneData& Dr = Out.Drone;
+			Dr.Item = FName(*R.String(D, TEXT("item"), TEXT("drone")));
+			Dr.RangeM = Positive(D, TEXT("range_m"), TEXT("drone"));
+			Dr.RechargeS = Positive(D, TEXT("recharge_s"), TEXT("drone"));
+			Dr.SpeedMps = Positive(D, TEXT("speed_mps"), TEXT("drone"));
+			Dr.VerticalMps = Positive(D, TEXT("vertical_mps"), TEXT("drone"));
+			Dr.Health = Positive(D, TEXT("health"), TEXT("drone"));
+			Dr.NoiseM = Positive(D, TEXT("noise_m"), TEXT("drone"));
+			Dr.PickupReachM = Positive(D, TEXT("pickup_reach_m"), TEXT("drone"));
+			Dr.LaunchHeightM = Positive(D, TEXT("launch_height_m"), TEXT("drone"));
+			Dr.MaxHeightM = Positive(D, TEXT("max_height_m"), TEXT("drone"));
+			Dr.SendHz = Positive(D, TEXT("send_hz"), TEXT("drone"));
+		}
+	}
+
 	void ParseSunDamage(const FJsonObj& Root, FSVSunDamageData& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("sun_damage"), Errors);
@@ -1679,6 +1874,63 @@ namespace
 			if (!Item || Item->Kind != ESVItemKind::Upgrade)
 			{
 				Errors.Add(FString::Printf(TEXT("echoes.json: rare_drops item '%s': missing reference: not an upgrade item in items.json"), *W.Item.ToString()));
+			}
+		}
+		// M6.5: vehicles.json names tools, items, loot tables, zone types and looks that exist.
+		{
+			const FSVVehicleData& V = Data.Vehicles;
+			auto Tool = [&](FName Item, const TCHAR* Want, const TCHAR* Where)
+			{
+				const FSVItemDef* Def = Data.Items.Find(Item);
+				if (!Def || Def->Kind != ESVItemKind::Tool || Def->Tool != FName(Want))
+				{
+					Errors.Add(FString::Printf(TEXT("vehicles.json: %s '%s': missing reference: not a %s tool in items.json"), Where, *Item.ToString(), Want));
+				}
+			};
+			Tool(V.PlateItem, TEXT("vehicle_plate"), TEXT("plate.item"));
+			Tool(V.CanItem, TEXT("fuel_can"), TEXT("fuel.can_item"));
+			Tool(V.PumpItem, TEXT("hand_pump"), TEXT("fuel.pump_item"));
+			Tool(V.Drone.Item, TEXT("drone"), TEXT("drone.item"));
+			for (const FSVItemCost& C : V.RepairCost)
+			{
+				if (!Data.Items.Find(C.Item)) { Errors.Add(FString::Printf(TEXT("vehicles.json: repair.cost: missing reference: no item '%s'"), *C.Item.ToString())); }
+			}
+			for (const auto& Fill : V.CanFill)
+			{
+				if (Fill.Key != TEXT("default") && !Data.FindLootTable(Fill.Key))
+				{
+					Errors.Add(FString::Printf(TEXT("vehicles.json: can_fill.%s: missing reference: no loot table of that id"), *Fill.Key.ToString()));
+				}
+			}
+			for (const auto& Weights : V.TypeWeights)
+			{
+				if (Weights.Key != TEXT("default") && !Data.Zones.FindType(Weights.Key))
+				{
+					Errors.Add(FString::Printf(TEXT("vehicles.json: type_weights.%s: missing reference: no zone type of that id"), *Weights.Key.ToString()));
+				}
+				double Sum = 0.0;
+				for (const TPair<FName, double>& W : Weights.Value)
+				{
+					Sum += W.Value;
+					if (!V.Find(W.Key)) { Errors.Add(FString::Printf(TEXT("vehicles.json: type_weights.%s: missing reference: no vehicle type '%s'"), *Weights.Key.ToString(), *W.Key.ToString())); }
+				}
+				if (Sum <= 0.0) { Errors.Add(FString::Printf(TEXT("vehicles.json: type_weights.%s: weights must add up to more than 0"), *Weights.Key.ToString())); }
+			}
+			for (const FSVVehicleTypeDef& T : V.Types)
+			{
+				if (!Data.FindVisual(T.Visual)) { Errors.Add(FString::Printf(TEXT("vehicles.json: type '%s': missing reference: no visual '%s'"), *T.Id.ToString(), *T.Visual.ToString())); }
+			}
+			for (const TCHAR* Look : { TEXT("vehicle_wreck"), TEXT("prop_fuel_pump"), TEXT("drone") })
+			{
+				if (!Data.FindVisual(FName(Look))) { Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: no visual '%s' (M6.5)"), Look)); }
+			}
+			if (V.EchoDamageByStage.Num() != Data.Echoes.Stages.Num())
+			{
+				Errors.Add(TEXT("vehicles.json: damage_multipliers.echo_by_stage needs one multiplier per Echo stage"));
+			}
+			if (!Data.FindLootTable(TEXT("fuel_station")))
+			{
+				Errors.Add(TEXT("loot_tables.json: missing reference: no fuel_station table (the boxes at gas stations, M6.5)"));
 			}
 		}
 		// M6.3: a skill-reduced cost must never be paid back with more than was paid by salvage.
@@ -1949,7 +2201,7 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
 		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
-		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage"), TEXT("recipes")
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage"), TEXT("recipes"), TEXT("vehicles")
 	};
 	return Files;
 }
@@ -2034,6 +2286,7 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("building"))) { ParseBuilding(J, Building, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("sun_damage"))) { ParseSunDamage(J, SunDamage, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("recipes"))) { ParseRecipes(J, Recipes, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("vehicles"))) { ParseVehicles(J, Vehicles, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;

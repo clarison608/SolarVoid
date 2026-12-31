@@ -215,4 +215,10 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<bool(class ASVLootContainer& Box)> ExtraLootRoll;
 	/** M6.4: the best crafting station within recipes.json station_reach_m on a plot this player owns. */
 	TFunction<ESVStation(const ASVCharacter& Body)> StationNear;
+	/** M6.5: litres left at the gas station within vehicles.json station_reach_m of At; negative when there is none. */
+	TFunction<double(const FVector& At)> FuelStationLitres;
+	/** M6.5: draws up to Litres from that gas station; returns what it gave. */
+	TFunction<double(const FVector& At, double Litres)> DrawStationFuel;
+	/** M6.5: items left lying on the ground at Feet (a landed drone, a full inventory). */
+	TFunction<void(const FVector& Feet, const TArray<FSVItemStack>& Items)> DropItems;
 };

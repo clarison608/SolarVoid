@@ -8,6 +8,8 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "SVCharacter.h"
+#include "SVDrone.h"
+#include "SVVehicle.h"
 #include "SVGameData.h"
 #include "SVHudText.h"
 #include "SVPlayerController.h"
@@ -487,6 +489,45 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		DrawBar((Canvas->ClipX - 360.0f) * 0.5f, Canvas->ClipY * 0.74f, 360.0f, FString::Printf(TEXT("Crafting %s  %.1f s  (moving stops it)"), *Job.What, Left),
 			FMath::Max(0.0, double(Job.Seconds) - Left), FMath::Max(0.1, double(Job.Seconds)), FLinearColor(0.9f, 0.7f, 0.3f));
 	}
+	// M6.5: the vehicle the player sits in, and the drone they fly.
+	if (const ASVVehicle* Vehicle = Body.GetVehicle(); Vehicle && Vehicle->GetType())
+	{
+		const FSVVehicleTypeDef& Type = *Vehicle->GetType();
+		const float W = 420.0f;
+		const float X = (Canvas->ClipX - W) * 0.5f;
+		const float VY = Canvas->ClipY * 0.86f;
+		DrawText(FString::Printf(TEXT("%s  %s   %.0f km/h   plates %d/%d%s"), Body.IsDriving() ? TEXT("Driving") : TEXT("Riding in"), *Type.Name, FMath::Abs(Vehicle->GetSpeed()) * 3.6,
+			Vehicle->GetPlates(), Type.MaxPlates, Body.IsDriving() ? TEXT("   W/S A/D, Space brake, E out") : TEXT("   E out")), FLinearColor::White, X, VY - 22.0f, GEngine->GetMediumFont());
+		DrawBar(X, VY, W, FString::Printf(TEXT("Fuel %.1f / %.0f L"), Vehicle->GetFuel(), Type.TankL), Vehicle->GetFuel(), Type.TankL, FLinearColor(0.9f, 0.75f, 0.2f));
+		DrawBar(X, VY + 20.0f, W, FString::Printf(TEXT("%s %.0f / %.0f"), *Type.Name.Left(12), Vehicle->GetHealth(), Type.Health), Vehicle->GetHealth(), Type.Health,
+			Vehicle->GetHealth() < Type.Health * 0.3 ? Alarm : FLinearColor(0.4f, 0.8f, 0.4f));
+	}
+	if (const ASVDrone* Drone = Body.GetDrone(); Drone && FSVGameData::IsGlobalValid())
+	{
+		const FSVDroneData& D = FSVGameData::Get().Vehicles.Drone;
+		const float W = 420.0f;
+		const float X = (Canvas->ClipX - W) * 0.5f;
+		const float VY = Canvas->ClipY * 0.86f;
+		const double Range = Drone->GetRangeM();
+		const FSVItemDef* DroneItem = FSVGameData::Get().Items.Find(D.Item);
+		const double BatteryMax = DroneItem ? FMath::Max(1, DroneItem->Capacity) : 180.0;
+		DrawText(FString::Printf(TEXT("DRONE   %.0f / %.0f m from your body   move keys, Space up, Ctrl down, Z land"), Range, D.RangeM), Range > D.RangeM * 0.85 ? Alarm : FLinearColor::White,
+			X, VY - 22.0f, GEngine->GetMediumFont());
+		DrawBar(X, VY, W, FString::Printf(TEXT("Battery %d:%02d"), int32(Drone->GetBattery()) / 60, int32(Drone->GetBattery()) % 60), Drone->GetBattery(), BatteryMax, FLinearColor(0.3f, 0.7f, 1.0f));
+		DrawBar(X, VY + 20.0f, W, FString::Printf(TEXT("Drone %.0f / %.0f"), Drone->GetHealth(), D.Health), Drone->GetHealth(), D.Health, FLinearColor(0.4f, 0.8f, 0.4f));
+		if (Body.GetVitals().Health < LastBodyHealth - 0.01f)
+		{
+			BodyHurtUntil = GetWorld()->GetTimeSeconds() + 2.0;
+		}
+		if (GetWorld()->GetTimeSeconds() < BodyHurtUntil)
+		{
+			const FString Warn = TEXT("YOUR BODY IS BEING HURT - press Z to land");
+			float WW = 0.0f, WH = 0.0f;
+			GetTextSize(Warn, WW, WH, GEngine->GetLargeFont());
+			DrawText(Warn, Alarm, (Canvas->ClipX - WW) * 0.5f, Canvas->ClipY * 0.2f, GEngine->GetLargeFont());
+		}
+	}
+	LastBodyHealth = Body.GetVitals().Health;
 	if (PC && PC->IsCraftOpen() && FSVGameData::IsGlobalValid())
 	{
 		const TArray<FSVCraftEntry> Entries = PC->GetCraftEntries();

@@ -6,7 +6,7 @@ class FSVGameData;
 struct FSVLootTable;
 
 /**
- * Some of one item. A firearm carries the rounds in its magazine in Loaded. Wear counts the uses an item with durability
+ * Some of one item. A firearm carries the rounds in its magazine in Loaded (M6.5: a fuel can its litres, a drone its battery seconds). Wear counts the uses an item with durability
  * (weapons, GAME_SPEC 8) has had; it is broken at FSVGameData::MaxUses. Only single-item stacks ever wear.
  */
 struct SOLARVOIDCORE_API FSVItemStack

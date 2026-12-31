@@ -48,6 +48,7 @@ void USVNetCheckSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bTour = FParse::Param(Cmd, TEXT("SVNetCheckTour"));
 	bArsenal = FParse::Param(Cmd, TEXT("SVNetCheckArsenal"));
 	bCraft = FParse::Param(Cmd, TEXT("SVNetCheckCraft"));
+	bVehicle = FParse::Param(Cmd, TEXT("SVNetCheckVehicle"));
 	FParse::Value(Cmd, TEXT("SVNetCheckAnchorWipe="), WipeRole);
 	bHashLog = FParse::Param(Cmd, TEXT("SVBlockHashLog"));
 }
@@ -74,7 +75,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	// Only a real network client counts: the point is to prove replication through a dedicated server.
 	APlayerController* PC = World->GetFirstPlayerController();
 	APawn* LocalPawn = PC ? PC->GetPawn() : nullptr;
-	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop || BotIndex >= 0 || WipeRole == TEXT("A") || bStages || bTour || bArsenal || bCraft) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
+	if (World->GetNetMode() == NM_Client && PC && !LocalPawn && (bExpectRespawn || bLoop || BotIndex >= 0 || WipeRole == TEXT("A") || bStages || bTour || bArsenal || bCraft || bVehicle) && WallSeconds >= NextRespawnAsk && (FirstPawn.IsValid() || ActiveSeconds > 0.0))
 	{
 		// After a collapse death the player chooses when to respawn (M3): ask, as Space would.
 		NextRespawnAsk = WallSeconds + 2.0;
@@ -100,7 +101,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 	{
 		FirstPawn = LocalPawn;
 	}
-	if (bLoop || bLogoutReset || bExpectLoginDeath || !PvpRole.IsEmpty() || bCheat || !RestartRole.IsEmpty() || BotIndex >= 0 || bBuild || !WipeRole.IsEmpty() || bPlotSun || bStages || bTour || bArsenal || bCraft)
+	if (bLoop || bLogoutReset || bExpectLoginDeath || !PvpRole.IsEmpty() || bCheat || !RestartRole.IsEmpty() || BotIndex >= 0 || bBuild || !WipeRole.IsEmpty() || bPlotSun || bStages || bTour || bArsenal || bCraft || bVehicle)
 	{
 		ActiveSeconds += DeltaTime;
 		if (ActiveSeconds > TimeoutSeconds)
@@ -118,6 +119,7 @@ void USVNetCheckSubsystem::Tick(float DeltaTime)
 			else if (bTour) { TickTour(PC, Body, DeltaTime); }
 			else if (bArsenal) { TickArsenal(PC, Body, DeltaTime); }
 			else if (bCraft) { TickCraft(PC, Body, DeltaTime); }
+			else if (bVehicle) { TickVehicle(PC, Body, DeltaTime); }
 			else if (!WipeRole.IsEmpty()) { TickAnchorWipe(PC, Body, DeltaTime); }
 			else if (!RestartRole.IsEmpty()) { TickRestart(PC, Body, DeltaTime); }
 			else if (bCheat) { TickCheat(PC, Body, DeltaTime); }

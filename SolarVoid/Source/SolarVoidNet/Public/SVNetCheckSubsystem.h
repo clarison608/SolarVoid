@@ -94,6 +94,9 @@ private:
 	/** M6.4 crafting, stations, repair and upgrades (Scripts/RunCraftTest.ps1, SVNetCheckCraft.cpp). */
 	bool bCraft = false;
 	void TickCraft(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	/** M6.5 vehicles, fuel and the drone (Scripts/RunVehicleTest.ps1, SVNetCheckVehicle.cpp). */
+	bool bVehicle = false;
+	void TickVehicle(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.3 weapons, durability, abilities and skills (Scripts/RunArsenalTest.ps1, SVNetCheckArsenal.cpp). */
 	bool bArsenal = false;
 	void TickArsenal(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);

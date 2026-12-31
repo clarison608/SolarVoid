@@ -866,7 +866,8 @@ namespace
 					continue;
 				}
 				Box.Center.Z = L.HeightAt(X, Y) + Box.HalfExtent.Z;
-				L.Props.Add(Box);
+				// M6.5: vehicles are real (the server spawns a car or motorbike on each spot), so a spot is not a prop.
+				(bVehicle ? L.VehicleSpots : L.Props).Add(Box);
 				break;
 			}
 		}
@@ -987,6 +988,49 @@ namespace
 				Flush(Hi);
 			}
 		}
+
+		// M6.5 gas stations: a pump island beside a road (pumps block; the boxes near them come with the server content).
+		// Own stream, so the layouts above stay as they were.
+		FSVRandom FuelRng(PropSeed ^ 0xF0E1u);
+		const int32 Stations = (P.FuelStations.Max > 0 && !Roads.IsEmpty()) ? FuelRng.RangeInt(P.FuelStations.Min, P.FuelStations.Max) : 0;
+		for (int32 K = 0; K < Stations; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				const FSegment& Road = Roads[FuelRng.RangeInt(0, Roads.Num() - 1)];
+				const FVector2D Dir = (Road.B - Road.A).GetSafeNormal();
+				const FVector2D Away = FVector2D(-Dir.Y, Dir.X) * (FuelRng.NextUnit() < 0.5 ? -1.0 : 1.0);
+				const FVector2D At = FMath::Lerp(Road.A, Road.B, RandRange(FuelRng, 0.2, 0.8)) + Away * (G.RoadWidthM * 0.5 + 5.0);
+				if (!Clear(At.X, At.Y, 4.0, 4.0, 1.0)
+					|| L.FuelStations.ContainsByPredicate([&At](const FSVBox& S) { return FVector2D::Distance(FVector2D(S.Center), At) < 30.0; }))
+				{
+					continue;
+				}
+				// X along the road, Y away from it.
+				const FRotator Facing(0.0, FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X)), 0.0);
+				FSVBox& Station = L.FuelStations.AddDefaulted_GetRef();
+				Station.Center = FVector(At.X, At.Y, L.HeightAt(At.X, At.Y));
+				Station.HalfExtent = FVector(4.0, 4.0, 1.0);
+				Station.Rotation = Facing;
+				Station.Visual = TEXT("fuel_station");
+				// Rotation's Y axis must point away from the road.
+				const FVector2D YAxis(FRotationMatrix(Facing).GetUnitAxis(EAxis::Y));
+				if (FVector2D::DotProduct(YAxis, Away) < 0.0)
+				{
+					Station.Rotation.Yaw += 180.0;
+				}
+				for (const double Along : { -2.5, 2.5 })
+				{
+					const FVector2D PumpAt = At + Dir * Along;
+					FSVBox& Pump = L.Props.AddDefaulted_GetRef();
+					Pump.HalfExtent = FVector(0.35, 0.25, 0.85);
+					Pump.Rotation = Facing;
+					Pump.Center = FVector(PumpAt.X, PumpAt.Y, L.HeightAt(PumpAt.X, PumpAt.Y) + Pump.HalfExtent.Z);
+					Pump.Visual = TEXT("prop_fuel_pump");
+				}
+				break;
+			}
+		}
 	}
 
 	bool NearReachable(const FGenContext& C, const FSVZoneLayout& L, const FVector& At)
@@ -1038,6 +1082,16 @@ namespace
 			At.X = FMath::Clamp(At.X, 1.0, C.Size - 1.0);
 			At.Y = FMath::Clamp(At.Y, 1.0, C.Size - 1.0);
 			L.LootContainers.Add({ FVector(At.X, At.Y, L.HeightAt(At.X, At.Y)), TEXT("loot_container") });
+		}
+		// M6.5: two boxes behind each gas station's pumps (their own loot table: fuel cans and hand pumps).
+		for (const FSVBox& Station : L.FuelStations)
+		{
+			const FRotationMatrix M(Station.Rotation);
+			for (const double Along : { -1.5, 1.5 })
+			{
+				const FVector At = Station.Center + M.GetUnitAxis(EAxis::Y) * 2.5 + M.GetUnitAxis(EAxis::X) * Along;
+				L.LootContainers.Add({ FVector(At.X, At.Y, L.HeightAt(At.X, At.Y)), TEXT("fuel_station") });
+			}
 		}
 
 		FSVRandom Spawns(Seed::StreamSeed(Secret, EStream::Spawns));
@@ -1137,6 +1191,8 @@ namespace
 		L.Buildings.Reset();
 		L.Rubble.Reset();
 		L.Props.Reset();
+		L.VehicleSpots.Reset();
+		L.FuelStations.Reset();
 		L.LootContainers.Reset();
 		L.SpawnPoints.Reset();
 		const uint64 DeadSeed = Seed::Combine(ZoneSeed, 0xDEADull);
@@ -1226,6 +1282,17 @@ namespace
 			H.Add(Box.bBlocking ? 1 : 0);
 		}
 		L.VisualHash = H.H;
+		// M6.5: vehicle spots and gas stations are only used by the server (vehicles and station fuel are replicated actors).
+		for (const FSVBox& Box : L.VehicleSpots)
+		{
+			H.AddV(Box.Center);
+			H.AddR(Box.Rotation);
+		}
+		for (const FSVBox& Box : L.FuelStations)
+		{
+			H.AddV(Box.Center);
+			H.AddR(Box.Rotation);
+		}
 		for (const FSVMarker& Marker : L.LootContainers)
 		{
 			H.AddV(Marker.Location);

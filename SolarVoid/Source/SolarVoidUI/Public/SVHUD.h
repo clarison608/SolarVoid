@@ -24,6 +24,9 @@ public:
 private:
 	/** Fade colour drain on this client only (1 = full colour). */
 	void ApplySaturation(double Saturation);
+	/** M6.5: the body's health last frame, and until when to warn that it is being hurt while the drone flies. */
+	float LastBodyHealth = 0.0f;
+	double BodyHurtUntil = 0.0;
 
 	void DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* PC, double ServerNow, TArray<FString>& OutAlerts);
 	/** M4: PvP banner and flags, group panel, invites and markers. */

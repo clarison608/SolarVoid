@@ -44,6 +44,7 @@ public:
 	virtual void OnRep_PlayerState() override;
 	virtual void PossessedBy(AController* NewController) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 	UCameraComponent* GetFirstPersonCamera() const { return FirstPersonCamera; }
 	/** Farsight (M6.3) moves the view away from the body on the owning client. */
@@ -73,6 +74,8 @@ public:
 	bool ServerSetSkill(FName Skill, double Value);
 	/** Sets the wear of the first stack of Item (admin, tests). False if not carried. */
 	bool ServerSetWear(FName Item, int32 Wear);
+	/** M6.5 (tests): set what a carried item holds (fuel in a can, battery in a drone). */
+	bool ServerSetLoaded(FName Item, int32 Loaded);
 	/** Admin and loot: adds items that fit; returns how many. */
 	int32 ServerGiveItem(FName Item, int32 Count);
 	void ServerSetAttribute(FName Attribute, int32 Value);
@@ -173,6 +176,29 @@ public:
 	/** M6.4: the best crafting station in reach (owner), and the job under way (Kind 0 = none). */
 	ESVStation GetStation() const { return ESVStation(NetStation); }
 	const FSVNetCraft& GetCraft() const { return NetCraft; }
+
+	// ---- M6.5 vehicles and the drone ----
+	class ASVVehicle* GetVehicle() const { return SeatVehicle; }
+	int32 GetSeat() const { return SeatVehicle ? int32(SeatIndex) : INDEX_NONE; }
+	bool IsDriving() const { return SeatVehicle && SeatIndex == 0; }
+	/** Server (called by the vehicle): sit in Seat, at SeatCm from the vehicle's centre. */
+	void SitIn(class ASVVehicle* Vehicle, int32 Seat, const FVector& SeatCm);
+	/** Server (called by the vehicle): out of it, standing at At. */
+	void StandUp(const FVector& At);
+	/** Any machine: seated or not, set movement and collision to match. */
+	void OnSeatChanged();
+	/** Owning client: a job beside a vehicle or at a gas station (ESVVehicleJob), by inventory slot where it needs one. */
+	void RequestVehicleJob(uint8 Job, class ASVVehicle* Vehicle, int32 Slot) { ServerVehicleJob(Job, Vehicle, Slot); }
+	/** Owner: litres left at the gas station in reach, negative when there is none. */
+	int32 GetFuelStationLitres() const { return NetFuelStation; }
+	/** The drone this player is flying (owner), or null. */
+	class ASVDrone* GetDrone() const { return ActiveDrone; }
+	/** Owning client (Z): launch the drone carried, or land the one flying. */
+	void RequestDrone();
+	/** Server (called by the drone): it landed; its item comes back to hand, or lies at Feet. */
+	void ServerDroneGone(const FSVItemStack& Item, bool bOnGround, const FVector& Feet = FVector::ZeroVector, const FString& Why = FString());
+	/** Server (called by the drone): it was shot down at Feet. */
+	void ServerDroneShotDown(const FVector& Feet);
 	/** Timesense: exact seconds left in the zone, while the ability lasts. */
 	bool GetTimesense(double& OutSecondsLeft, FString& OutZone) const;
 	/** The thing in front of the camera that E would use ("Loot box", "Bank"...), or empty. */
@@ -231,6 +257,14 @@ private:
 	UFUNCTION(Server, Reliable) void ServerRepairItem(int32 Slot);
 	UFUNCTION(Server, Reliable) void ServerUpgradeItem(FName Upgrade, int32 Slot);
 	UFUNCTION(Server, Reliable) void ServerCancelCraft();
+	UFUNCTION(Server, Reliable) void ServerEnterVehicle(class ASVVehicle* Vehicle);
+	UFUNCTION(Server, Reliable) void ServerExitVehicle();
+	UFUNCTION(Server, Reliable) void ServerVehicleJob(uint8 Job, class ASVVehicle* Vehicle, int32 Slot);
+	UFUNCTION(Server, Reliable) void ServerLaunchDrone();
+	UFUNCTION(Server, Reliable) void ServerLandDrone();
+	UFUNCTION() void OnRep_Seat();
+	UFUNCTION(Client, Reliable) void ClientPlaceAt(FVector_NetQuantize At);
+	UFUNCTION() void OnRep_Drone();
 	/** Checks a claimed view origin against the eyes; returns the one to use. */
 	FVector CheckedOrigin(const FVector& Origin, const TCHAR* What);
 	UFUNCTION() void OnRep_AlignmentTier();
@@ -292,6 +326,10 @@ private:
 	UPROPERTY(Replicated) float FarsightUntil = 0.0f;
 	UPROPERTY(Replicated) float ReloadUntil = 0.0f;
 	UPROPERTY(Replicated) uint8 NetStation = 0;
+	UPROPERTY(Replicated) int16 NetFuelStation = -1;
+	UPROPERTY(ReplicatedUsing = OnRep_Drone) TObjectPtr<class ASVDrone> ActiveDrone;
+	UPROPERTY(ReplicatedUsing = OnRep_Seat) TObjectPtr<class ASVVehicle> SeatVehicle;
+	UPROPERTY(ReplicatedUsing = OnRep_Seat) int8 SeatIndex = -1;
 	UPROPERTY(Replicated) FSVNetCraft NetCraft;
 	UPROPERTY(Replicated) float NetAlignment = 0.0f;
 	UPROPERTY(Replicated) TArray<FSVNetPvpFlag> NetPvpFlags;
@@ -345,6 +383,14 @@ private:
 	double CraftUntil = 0.0;
 	double NextStationCheck = 0.0;
 	ESVStation StationHere() const;
+	/** M6.5: the vehicle job (CraftKind 4-10). */
+	TWeakObjectPtr<class ASVVehicle> CraftVehicle;
+	bool CheckVehicleJob(uint8 Job, class ASVVehicle* Vehicle, int32 Slot, FString& OutWhy, double& OutSeconds, FString& OutWhat) const;
+	void FinishVehicleJob(uint8 Job);
+	double DroneRechargeCarry = 0.0;
+	double NextRechargeAt = 0.0;
+	bool bSeatApplied = false;
+	TWeakObjectPtr<class ASVVehicle> AppliedVehicle;
 	void StartCraftJob(uint8 Kind, double Seconds, const FString& What);
 	void CancelCraft(const FString& Why);
 	void FinishCraft();

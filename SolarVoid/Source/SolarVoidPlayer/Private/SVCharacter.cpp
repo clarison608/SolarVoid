@@ -20,8 +20,10 @@
 #include "Misc/Crc.h"
 #include "Net/UnrealNetwork.h"
 #include "SVGameData.h"
+#include "SVDrone.h"
 #include "SVLootContainer.h"
 #include "SVSeed.h"
+#include "SVVehicle.h"
 #include "SolarVoidPlayerLog.h"
 #include "TimerManager.h"
 
@@ -124,6 +126,10 @@ void ASVCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ASVCharacter, Equipped);
 	DOREPLIFETIME(ASVCharacter, bSprinting);
 	DOREPLIFETIME(ASVCharacter, bDead);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetFuelStation, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, ActiveDrone, COND_OwnerOnly);
+	DOREPLIFETIME(ASVCharacter, SeatVehicle);
+	DOREPLIFETIME(ASVCharacter, SeatIndex);
 }
 
 void ASVCharacter::PostInitializeComponents()
@@ -374,6 +380,18 @@ bool ASVCharacter::ServerSetWear(FName Item, int32 Wear)
 	return true;
 }
 
+bool ASVCharacter::ServerSetLoaded(FName Item, int32 Loaded)
+{
+	const int32 Index = Inventory.Find(Item);
+	if (!bLoaded || Index == INDEX_NONE)
+	{
+		return false;
+	}
+	Inventory.Stacks[Index].Loaded = FMath::Max(0, Loaded);
+	PublishInventory();
+	return true;
+}
+
 bool ASVCharacter::ServerGrantAbility(FName Id, int32 Rank)
 {
 	const FSVGameData& Data = FSVGameData::Get();
@@ -410,6 +428,10 @@ void ASVCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 
 void ASVCharacter::AddMovementInput(FVector WorldDirection, float ScaleValue, bool bForce)
 {
+	if (SeatVehicle || ActiveDrone)
+	{
+		return; // M6.5: the body stays put in a seat or while flying the drone
+	}
 	if (IsLocallyControlled() && IsFarsightActive())
 	{
 		FarsightInput += WorldDirection * ScaleValue;
@@ -611,10 +633,40 @@ void ASVCharacter::ServerTick(float DeltaSeconds)
 	{
 		NextStationCheck = Now + 0.5;
 		NetStation = uint8(StationHere());
+		// M6.5: fuel left at a gas station in reach, for the panel.
+		const double Litres = (Services && Services->FuelStationLitres) ? Services->FuelStationLitres(GetActorLocation()) : -1.0;
+		NetFuelStation = int16(Litres < 0.0 ? -1 : FMath::Min(30000, FMath::FloorToInt32(Litres)));
+	}
+	// M6.5: a body left without a player (logged out) gets out of its seat and lands its drone.
+	if (!GetController())
+	{
+		if (SeatVehicle) { SeatVehicle->ServerUnseat(*this); }
+		if (ActiveDrone) { ActiveDrone->ServerLand(TEXT("the pilot left")); }
+	}
+	// M6.5: carried drones recharge.
+	if (Now >= NextRechargeAt)
+	{
+		const double Step = NextRechargeAt > 0.0 ? Now - NextRechargeAt + 1.0 : 1.0;
+		NextRechargeAt = Now + 1.0;
+		bool bCharged = false;
+		for (FSVItemStack& S : Inventory.Stacks)
+		{
+			const FSVItemDef* Def = Data.Items.Find(S.Item);
+			if (Def && Def->Tool == TEXT("drone") && S.Loaded < Def->Capacity)
+			{
+				const int32 Before = S.Loaded;
+				S.Loaded = SolarVoid::Vehicles::Recharge(Data.Vehicles.Drone, S.Loaded, Def->Capacity, Step, DroneRechargeCarry);
+				bCharged |= S.Loaded != Before;
+			}
+		}
+		if (bCharged)
+		{
+			PublishInventory();
+		}
 	}
 	if (CraftKind != 0)
 	{
-		if (FVector::Dist2D(GetActorLocation(), CraftFrom) > Data.Recipes.CancelMoveM * CmPerM)
+		if (FVector::Dist2D(GetActorLocation(), CraftFrom) > Data.Recipes.CancelMoveM * CmPerM || SeatVehicle || ActiveDrone)
 		{
 			CancelCraft(TEXT("You moved: crafting stopped"));
 		}
@@ -740,6 +792,14 @@ void ASVCharacter::ServerKill(const FString& Cause, const FString& KillerKey)
 		return;
 	}
 	CancelCraft(TEXT("Crafting stopped"));
+	if (SeatVehicle)
+	{
+		SeatVehicle->ServerUnseat(*this); // M6.5: the body falls beside the vehicle
+	}
+	if (ActiveDrone)
+	{
+		ActiveDrone->ServerLand(TEXT("the pilot died"));
+	}
 	bDead = true;
 	bSprinting = false;
 	Vitals.Health = 0.0;
@@ -757,6 +817,12 @@ void ASVCharacter::SVApplyHit(const FSVHit& Hit)
 {
 	if (!HasAuthority() || bDead || !bLoaded || Hit.Damage <= 0.0)
 	{
+		return;
+	}
+	// M6.5: a car (shields_riders) takes the hits meant for the people in it while it stands.
+	if (SeatVehicle && !SeatVehicle->IsWrecked() && SeatVehicle->GetType() && SeatVehicle->GetType()->bShieldsRiders && Hit.Instigator.Get() != SeatVehicle)
+	{
+		SeatVehicle->SVApplyHit(Hit);
 		return;
 	}
 	// Brace (GAME_SPEC 7.3): never above max_damage_reduction.
@@ -864,6 +930,11 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 		return;
 	}
 	CancelCraft(TEXT("Crafting stopped")); // M6.4: attacking stops a craft
+	if (IsDriving() || ActiveDrone)
+	{
+		ClientNotice(IsDriving() ? TEXT("You cannot fight while driving") : TEXT("You cannot fight while flying the drone"));
+		return;
+	}
 	const FSVGameData& Data = FSVGameData::Get();
 	FSVItemStack* Stack = nullptr;
 	const FSVWeaponDef* Weapon = EquippedWeapon(&Stack);
@@ -971,6 +1042,7 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	Objects.AddObjectTypesToQuery(ECC_Pawn);
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVMelee), false, this);
+	if (SeatVehicle) { Params.AddIgnoredActor(SeatVehicle); }
 	TArray<FHitResult> Hits;
 	GetWorld()->SweepMultiByObjectType(Hits, Origin, Origin + Direction * Weapon.RangeM * CmPerM, FQuat::Identity, Objects, FCollisionShape::MakeSphere(25.0f), Params);
 	Hits.Sort([](const FHitResult& A, const FHitResult& B) { return A.Distance < B.Distance; });
@@ -1055,6 +1127,7 @@ void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, c
 	Objects.AddObjectTypesToQuery(ECC_Pawn);
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVShot), false, this);
+	if (SeatVehicle) { Params.AddIgnoredActor(SeatVehicle); }
 	struct FStruck
 	{
 		TWeakObjectPtr<AActor> Actor;
@@ -1304,7 +1377,7 @@ AActor* ASVCharacter::FindFocus() const
 		return nullptr;
 	}
 	AActor* Actor = Hit.GetActor();
-	return (Cast<ASVLootContainer>(Actor) || Cast<ASVBank>(Actor)) ? Actor : nullptr;
+	return (Cast<ASVLootContainer>(Actor) || Cast<ASVBank>(Actor) || Cast<ASVVehicle>(Actor)) ? Actor : nullptr;
 }
 
 FString ASVCharacter::GetFocusText() const
@@ -1331,6 +1404,25 @@ FString ASVCharacter::GetFocusText() const
 	{
 		return TEXT("[E] Use bank");
 	}
+	if (const ASVVehicle* Vehicle = Cast<ASVVehicle>(Focus))
+	{
+		const FSVVehicleTypeDef* Type = Vehicle->GetType();
+		if (!Type)
+		{
+			return FString();
+		}
+		if (Vehicle->IsWrecked())
+		{
+			return FString::Printf(TEXT("Wrecked %s"), *Type->Name.ToLower());
+		}
+		const int32 Free = Vehicle->FreeSeat();
+		if (Free == INDEX_NONE)
+		{
+			return FString::Printf(TEXT("%s (full)"), *Type->Name);
+		}
+		return FString::Printf(TEXT("[E] %s %s (fuel %.0f/%.0f L, %.0f%%)"), Free == 0 ? TEXT("Drive") : TEXT("Ride in"), *Type->Name.ToLower(), Vehicle->GetFuel(), Type->TankL,
+			100.0 * Vehicle->GetHealth() / Type->Health);
+	}
 	return FString();
 }
 
@@ -1341,8 +1433,18 @@ void ASVCharacter::RequestInteract()
 		CloseBank();
 		return;
 	}
+	if (SeatVehicle)
+	{
+		ServerExitVehicle(); // M6.5
+		return;
+	}
 	if (AActor* Focus = FindFocus())
 	{
+		if (ASVVehicle* Vehicle = Cast<ASVVehicle>(Focus))
+		{
+			ServerEnterVehicle(Vehicle);
+			return;
+		}
 		ServerInteract(Focus);
 	}
 }
@@ -1352,6 +1454,10 @@ void ASVCharacter::ServerInteract_Implementation(AActor* Target)
 	if (!ConsumeRequest())
 	{
 		return;
+	}
+	if (SeatVehicle || ActiveDrone)
+	{
+		return; // M6.5
 	}
 	if (!IsValid(Target) || (!Cast<ASVLootContainer>(Target) && !Cast<ASVBank>(Target)))
 	{
@@ -1622,7 +1728,7 @@ void ASVCharacter::RequestBuild(FName Piece, double YawDeg)
 
 void ASVCharacter::ServerBuild_Implementation(FName Piece, float YawDeg, FVector_NetQuantize Origin, FVector_NetQuantizeNormal Direction)
 {
-	if (!ConsumeRequest() || bDead)
+	if (!ConsumeRequest() || bDead || SeatVehicle || ActiveDrone)
 	{
 		return;
 	}
@@ -1798,6 +1904,11 @@ void ASVCharacter::ServerUseAbility_Implementation(int32 Slot)
 {
 	if (!ConsumeRequest())
 	{
+		return;
+	}
+	if (SeatVehicle || ActiveDrone)
+	{
+		ClientNotice(TEXT("Not now")); // M6.5: abilities that move the body would pull it out of a seat
 		return;
 	}
 	if (!Abilities.IsValidIndex(Slot))
@@ -2377,6 +2488,11 @@ void ASVCharacter::FinishCraft()
 	NetCraft = FSVNetCraft();
 	if (bDead)
 	{
+		return;
+	}
+	if (Kind >= uint8(ESVVehicleJob::PourCan))
+	{
+		FinishVehicleJob(Kind); // M6.5
 		return;
 	}
 	const ESVStation Station = StationHere();

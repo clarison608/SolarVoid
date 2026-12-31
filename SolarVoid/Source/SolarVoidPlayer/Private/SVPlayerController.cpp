@@ -16,6 +16,10 @@
 #include "SVBuildRules.h"
 #include "SVCharacter.h"
 #include "SVCrafting.h"
+#include "SVDrone.h"
+#include "SVVehicle.h"
+#include "SVVehicleRules.h"
+#include "EngineUtils.h"
 #include "SVGameData.h"
 #include "SolarVoidPlayerLog.h"
 
@@ -77,6 +81,7 @@ void ASVPlayerController::CreateInputObjects()
 	RepairAction = NewAction(TEXT("IA_Repair"), false);
 	MoveCoreAction = NewAction(TEXT("IA_MoveCore"), false);
 	CraftAction = NewAction(TEXT("IA_Craft"), false);
+	DroneAction = NewAction(TEXT("IA_Drone"), false);
 	WheelUpAction = NewAction(TEXT("IA_WheelUp"), false);
 	WheelDownAction = NewAction(TEXT("IA_WheelDown"), false);
 
@@ -119,6 +124,7 @@ void ASVPlayerController::CreateInputObjects()
 	MappingContext->MapKey(RepairAction, EKeys::V);
 	MappingContext->MapKey(MoveCoreAction, EKeys::H);
 	MappingContext->MapKey(CraftAction, EKeys::C);
+	MappingContext->MapKey(DroneAction, EKeys::Z);
 	MappingContext->MapKey(WheelUpAction, EKeys::MouseScrollUp);
 	MappingContext->MapKey(WheelDownAction, EKeys::MouseScrollDown);
 
@@ -171,8 +177,9 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ASVPlayerController::JumpCompleted);
 	Input->BindActionValueLambda(SprintAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->SetSprinting(true); } });
 	Input->BindActionValueLambda(SprintAction, ETriggerEvent::Completed, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->SetSprinting(false); } });
-	Input->BindActionValueLambda(CrouchAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->Crouch(); } });
-	Input->BindActionValueLambda(CrouchAction, ETriggerEvent::Completed, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->UnCrouch(); } });
+	Input->BindActionValueLambda(CrouchAction, ETriggerEvent::Started, [this](const FInputActionValue&) { bCtrlHeld = true; if (ASVCharacter* C = GetSVCharacter()) { if (!C->GetVehicle() && !C->GetDrone()) { C->Crouch(); } } });
+	Input->BindActionValueLambda(CrouchAction, ETriggerEvent::Completed, [this](const FInputActionValue&) { bCtrlHeld = false; if (ASVCharacter* C = GetSVCharacter()) { C->UnCrouch(); } });
+	Input->BindActionValueLambda(DroneAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { if (!C->IsDead()) { C->RequestDrone(); } } });
 	// Held: the client asks no faster than the weapon fires; the server checks the rate again.
 	Input->BindActionValueLambda(FireAction, ETriggerEvent::Triggered, [this](const FInputActionValue&) { Fire(); });
 	Input->BindActionValueLambda(ReloadAction, ETriggerEvent::Started, [this](const FInputActionValue&)
@@ -286,6 +293,51 @@ void ASVPlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
 	const ASVCharacter* C = GetSVCharacter();
+	// M6.5: the movement keys drive the vehicle or fly the drone; the view turns with the vehicle.
+	if (bTestInput)
+	{
+		PendingMove = TestMove;
+		bSpaceHeld = bTestSpace;
+		bCtrlHeld = bTestCtrl;
+		// On foot the held keys walk the body, as Move does.
+		if (APawn* P = GetPawn(); P && C && !C->GetVehicle() && !C->GetDrone() && !C->IsDead())
+		{
+			const FRotator Yaw(0.0, GetControlRotation().Yaw, 0.0);
+			P->AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), float(TestMove.Y));
+			P->AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y), float(TestMove.X));
+		}
+	}
+	if (C && IsLocalPlayerController())
+	{
+		if (ASVDrone* Drone = C->GetDrone())
+		{
+			Drone->SetLocalInput(FVector(PendingMove.Y, PendingMove.X, (bSpaceHeld ? 1.0 : 0.0) - (bCtrlHeld ? 1.0 : 0.0)));
+		}
+		ASVVehicle* Vehicle = C->GetVehicle();
+		if (Vehicle && C->IsDriving())
+		{
+			FSVDriveInput Drive;
+			Drive.Throttle = float(PendingMove.Y);
+			Drive.Steer = float(PendingMove.X);
+			Drive.bHandbrake = bSpaceHeld;
+			Vehicle->SetLocalInput(Drive);
+		}
+		if (Vehicle)
+		{
+			const double Yaw = Vehicle->GetActorRotation().Yaw;
+			if (LastSeatVehicle.Get() == Vehicle)
+			{
+				SetControlRotation(GetControlRotation() + FRotator(0.0, FRotator::NormalizeAxis(Yaw - LastSeatYaw), 0.0));
+			}
+			LastSeatVehicle = Vehicle;
+			LastSeatYaw = Yaw;
+		}
+		else
+		{
+			LastSeatVehicle = nullptr;
+		}
+	}
+	PendingMove = FVector2D::ZeroVector;
 	const bool bMovingCore = C && C->IsMovingCore();
 	if (bMovingCore && !bWasMovingCore)
 	{
@@ -375,6 +427,7 @@ void ASVPlayerController::Move(const FInputActionValue& Value)
 {
 	APawn* P = GetPawn();
 	const ASVCharacter* C = GetSVCharacter();
+	PendingMove = Value.Get<FVector2D>(); // M6.5: driving and the drone read it in PlayerTick
 	if (P && !(C && C->IsDead()))
 	{
 		const FVector2D Axis = Value.Get<FVector2D>();
@@ -399,11 +452,17 @@ void ASVPlayerController::JumpStarted(const FInputActionValue& Value)
 		ServerRequestRespawn();
 		return;
 	}
+	bSpaceHeld = true;
+	if (C->GetVehicle() || C->GetDrone())
+	{
+		return; // M6.5: brake, or the drone climbs
+	}
 	C->Jump();
 }
 
 void ASVPlayerController::JumpCompleted(const FInputActionValue& Value)
 {
+	bSpaceHeld = false;
 	if (ASVCharacter* C = GetSVCharacter())
 	{
 		C->StopJumping();
@@ -418,6 +477,10 @@ void ASVPlayerController::Fire()
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
+	if (!bCraftOpen && (C->IsDriving() || C->GetDrone()))
+	{
+		return; // M6.5: drivers and drone pilots cannot fight
+	}
 	if (bCraftOpen)
 	{
 		const double Now = GetWorld()->GetTimeSeconds();
@@ -705,6 +768,92 @@ TArray<FSVCraftEntry> ASVPlayerController::GetCraftEntries() const
 		for (const FSVItemCost& Cost : Costs) { Parts.Add(FString::Printf(TEXT("%d %s"), Cost.Count, *Name(Cost.Item))); }
 		return FString::Join(Parts, TEXT(", "));
 	};
+	// M6.5: jobs on the vehicle beside the player and at a gas station in reach, checked like the server does.
+	if (!C->GetVehicle() && !C->GetDrone())
+	{
+		ASVVehicle* Near = nullptr;
+		double BestM = Data.Vehicles.ActionReachM;
+		for (TActorIterator<ASVVehicle> It(GetWorld()); It; ++It)
+		{
+			const FVector Local = It->GetActorTransform().InverseTransformPositionNoScale(C->GetActorLocation());
+			const FVector Half = It->GetHalfExtent();
+			const double M = FVector::Dist(Local, FVector(FMath::Clamp(Local.X, -Half.X, Half.X), FMath::Clamp(Local.Y, -Half.Y, Half.Y), FMath::Clamp(Local.Z, -Half.Z, Half.Z))) / 100.0;
+			if (It->GetType() && M <= BestM)
+			{
+				BestM = M;
+				Near = *It;
+			}
+		}
+		FSVVehicleView View;
+		if (Near)
+		{
+			View.Type = Near->GetType();
+			View.Fuel = Near->GetFuel();
+			View.Health = Near->GetHealth();
+			View.Plates = Near->GetPlates();
+			View.TrunkCount = Near->GetTrunkCount();
+			View.bWrecked = Near->IsWrecked();
+		}
+		const double Litres = C->GetFuelStationLitres();
+		auto AddJob = [&](ESVVehicleJob Job, int32 Slot, const FString& Label, const FString& Extra)
+		{
+			FString Why;
+			FString What;
+			double Seconds = 0.0;
+			const bool bReady = SolarVoid::Vehicles::CanJob(Data, Inv, Job, Near ? &View : nullptr, Slot, Litres, Data.Player.Slots, CarryKg, Why, Seconds, What);
+			FSVCraftEntry& E = Out.AddDefaulted_GetRef();
+			E.Kind = uint8(Job);
+			E.Vehicle = Near;
+			E.Slot = Slot;
+			E.Label = Label;
+			E.bReady = bReady;
+			E.Detail = bReady ? FString::Printf(TEXT("%s%s(%.0f s)"), *Extra, Extra.IsEmpty() ? TEXT("") : TEXT(" "), Seconds) : Why;
+		};
+		const bool bPump = Inv.Count(Data.Vehicles.PumpItem) > 0;
+		if (Near)
+		{
+			const FString VName = View.Type->Name.ToLower();
+			for (int32 Slot = 0; Slot < Inv.Stacks.Num(); ++Slot)
+			{
+				const FSVItemDef* Def = Data.Items.Find(Inv.Stacks[Slot].Item);
+				if (Def && Def->Tool == TEXT("fuel_can") && Inv.Stacks[Slot].Loaded > 0)
+				{
+					AddJob(ESVVehicleJob::PourCan, Slot, FString::Printf(TEXT("Pour a fuel can (%d L) into the %s"), Inv.Stacks[Slot].Loaded, *VName),
+						FString::Printf(TEXT("tank %.0f/%.0f L"), View.Fuel, View.Type->TankL));
+				}
+			}
+			if (Litres >= 0.0 && bPump)
+			{
+				AddJob(ESVVehicleJob::Pump, INDEX_NONE, FString::Printf(TEXT("Pump fuel into the %s (station: %.0f L)"), *VName, Litres), FString::Printf(TEXT("tank %.0f/%.0f L"), View.Fuel, View.Type->TankL));
+			}
+			if (View.Type->MaxPlates > 0)
+			{
+				AddJob(ESVVehicleJob::FitPlate, INDEX_NONE, FString::Printf(TEXT("Fit a plate to the %s (%d/%d)"), *VName, View.Plates, View.Type->MaxPlates),
+					FString::Printf(TEXT("+%.0f%% armour, -%.0f%% speed"), Data.Vehicles.PlateArmour * 100.0, Data.Vehicles.PlateSpeedLoss * 100.0));
+				if (View.Plates > 0)
+				{
+					AddJob(ESVVehicleJob::RemovePlate, INDEX_NONE, FString::Printf(TEXT("Take a plate off the %s"), *VName), FString());
+				}
+			}
+			AddJob(ESVVehicleJob::Repair, INDEX_NONE, FString::Printf(TEXT("Repair the %s (%.0f/%.0f)"), *VName, View.Health, View.Type->Health), CostText(Data.Vehicles.RepairCost));
+			if (View.TrunkCount > 0)
+			{
+				AddJob(ESVVehicleJob::Search, INDEX_NONE, FString::Printf(TEXT("Search the %s (%d item(s))"), *VName, View.TrunkCount), FString());
+			}
+		}
+		if (Litres >= 0.0)
+		{
+			for (int32 Slot = 0; Slot < Inv.Stacks.Num(); ++Slot)
+			{
+				const FSVItemDef* Def = Data.Items.Find(Inv.Stacks[Slot].Item);
+				if (Def && Def->Tool == TEXT("fuel_can") && Inv.Stacks[Slot].Loaded < Def->Capacity)
+				{
+					AddJob(ESVVehicleJob::FillCan, Slot, FString::Printf(TEXT("Fill a fuel can (%d/%d L) at the pump (station: %.0f L)"), Inv.Stacks[Slot].Loaded, Def->Capacity, Litres),
+						bPump ? FString() : FString(TEXT("needs a hand pump")));
+				}
+			}
+		}
+	}
 	for (const FSVRecipeDef& R : Data.Recipes.Recipes)
 	{
 		FSVCraftEntry& E = Out.AddDefaulted_GetRef();
@@ -767,6 +916,11 @@ void ASVPlayerController::DoCraftEntry()
 	case 1: C->RequestCraft(E.Recipe); break;
 	case 2: C->RequestRepair(E.Slot); break;
 	case 3: C->RequestUpgrade(E.Upgrade, E.Slot); break;
-	default: break;
+	default:
+		if (E.Kind >= uint8(ESVVehicleJob::PourCan))
+		{
+			C->RequestVehicleJob(E.Kind, E.Vehicle.Get(), E.Slot); // M6.5
+		}
+		break;
 	}
 }

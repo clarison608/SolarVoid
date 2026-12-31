@@ -339,6 +339,14 @@ bool FSVGeneratorAllTypesTest::RunTest(const FString& Parameters)
 			{
 				Features.FindOrAdd(Box.Visual) += 1;
 			}
+			// M6.5: vehicles are spots (the server spawns them), gas stations a list of their own.
+			Features.FindOrAdd(TEXT("vehicle_spot")) += L.VehicleSpots.Num();
+			Features.FindOrAdd(TEXT("fuel_station")) += L.FuelStations.Num();
+			const int32 StationBoxes = L.LootContainers.FilterByPredicate([](const FSVMarker& M) { return M.Kind == TEXT("fuel_station"); }).Num();
+			if (L.DeadZone == EDeadZone::None && StationBoxes != L.FuelStations.Num() * 2)
+			{
+				AddError(FString::Printf(TEXT("%s: %d gas stations but %d gas station boxes (want two each)"), *Type.Id.ToString(), L.FuelStations.Num(), StationBoxes));
+			}
 			for (const FString& F : L.AttemptFailures)
 			{
 				int32 Colon = INDEX_NONE;
@@ -362,9 +370,11 @@ bool FSVGeneratorAllTypesTest::RunTest(const FString& Parameters)
 		}
 		// M6.2 type character: each feature shows up exactly where the type asks for it.
 		const FString T = Type.Id.ToString();
-		AddInfo(FString::Printf(TEXT("%s features per zone: %.1f vehicles, %.1f crates, %.1f fields, %.1f tanks, %.1f fence pieces"), *T,
-			Features.FindRef(TEXT("prop_vehicle")) / double(Seeds), Features.FindRef(TEXT("prop_crate")) / double(Seeds), Features.FindRef(TEXT("prop_field")) / double(Seeds),
-			Features.FindRef(TEXT("prop_tank")) / double(Seeds), Features.FindRef(TEXT("prop_fence")) / double(Seeds)));
+		AddInfo(FString::Printf(TEXT("%s features per zone: %.1f vehicles, %.1f crates, %.1f fields, %.1f tanks, %.1f fence pieces, %.2f gas stations"), *T,
+			Features.FindRef(TEXT("vehicle_spot")) / double(Seeds), Features.FindRef(TEXT("prop_crate")) / double(Seeds), Features.FindRef(TEXT("prop_field")) / double(Seeds),
+			Features.FindRef(TEXT("prop_tank")) / double(Seeds), Features.FindRef(TEXT("prop_fence")) / double(Seeds), Features.FindRef(TEXT("fuel_station")) / double(Seeds)));
+		TestEqual(T + TEXT(": gas stations only where asked for"), Features.FindRef(TEXT("fuel_station")) > 0, Type.Gen.FuelStations.Max > 0);
+		TestEqual(T + TEXT(": two pumps per gas station"), Features.FindRef(TEXT("prop_fuel_pump")), Features.FindRef(TEXT("fuel_station")) * 2);
 		TestEqual(T + TEXT(": fields only where asked for"), Features.FindRef(TEXT("prop_field")) > 0, Type.Gen.Fields.Max > 0);
 		TestEqual(T + TEXT(": tanks only where asked for"), Features.FindRef(TEXT("prop_tank")) > 0, Type.Gen.Tanks.Max > 0);
 		TestEqual(T + TEXT(": a perimeter fence only where asked for"), Features.FindRef(TEXT("prop_fence")) > 0, Type.Gen.bPerimeterFence);

@@ -34,6 +34,15 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
   - Echoes also drop rare items besides Catalyst. They are used on weapons to upgrade them or improve their durability.
   - Crafting takes a short time per recipe (data, faster with the Crafting skill). Moving, attacking or being hurt
     cancels it with nothing lost. One craft at a time.
+- **Vehicle and drone rulings (owner, at the start of M6.5):**
+  - Driving is our own arcade model in C++ (not the engine's Chaos Vehicles plugin), so it works with placeholder shapes.
+  - Cars and motorbikes stand around in the numbers a normal town would have. Basic cars are like paper against Echoes
+    of stage 2 and up. Stronger cars exist but are rare.
+  - Players can craft plates and fit them to the outside of any car: more defence, less speed.
+  - A car seats 4 and a motorbike 2.
+  - Fuel: fuel cans are common but usually empty at gas stations; full or half-full cans are rare, found elsewhere or in
+    cars. Gas stations can refuel vehicles using a pump item, which is common at gas stations.
+  - The drone is a Workshop item that recharges.
 
 ### M6.1 Echo Stages 4-6: my choices ([ASSUMPTION] where marked)
 - `echoes.json` `max_stage_enabled` is 6. Each stage now says how it behaves (`structure_multiplier`, `breaks_walls`,
@@ -182,6 +191,70 @@ The owner's rulings for this part are listed under "Crafting rulings" in the M6 
 - **Tests:**
   - Unit: `SolarVoid.Core.M6.Crafting`, `.CraftedPieces`, `.RepairAndUpgrades`, `.ConditionSaves`.
   - Net: `Scripts\RunCraftTest.ps1`.
+
+### M6.5 Vehicles and the drone: my choices ([ASSUMPTION] where marked)
+
+The owner's rulings for this part are listed under "Vehicle and drone rulings" in the M6 section above. Every number is in
+`Data/vehicles.json`.
+- **Driving** (owner: custom arcade):
+  - The driver's client drives; the server checks every move. It refuses a move that is too far for the time, that speeds
+    up with no fuel, or that passes through a wall, and sends the vehicle back.
+  - The driver's client runs the server's wall check itself, so an honest driver is never sent back.
+  - Speeds [ASSUMPTION]: car 22 m/s (79 km/h), sturdy car 19, motorbike 26. Reverse is slow.
+  - Wheels climb kerbs, low rubble and slopes up to 45 degrees. Anything taller (a crate) is a wall, not a ramp.
+  - The view turns with the vehicle.
+  - You get out with E, only below 4 m/s (a wreck throws everyone out).
+- **Damage** (owner: basic cars are paper against Echoes of stage 2 or more):
+  - Hits are multiplied by `echo_by_stage` (Faint 0.4, Walker 4, then 6, 8, 12, 20) [ASSUMPTION], then by (1 - armour).
+    A Walker's 14 hit takes about 56 of a car's 300.
+  - Bullets do 0.5, melee 0.3 and explosives 2 [ASSUMPTION].
+  - Crashing costs 12 per m/s lost above 6 m/s [ASSUMPTION].
+  - While a car stands, hits on the people in it land on the car. A motorbike shields nobody.
+  - A wreck throws the riders out and hurts each by 15 [ASSUMPTION]. It stays as a wreck: its trunk can still be searched,
+    but it cannot be repaired.
+- **Running people over** [ASSUMPTION]:
+  - At 3 m/s or more, a vehicle deals 5 per m/s to anyone it runs into, at most once a second each.
+  - Players follow the PvP rules (the same check as an indirect hit).
+  - People and Echoes do not stop a vehicle; walls and other vehicles do.
+- **Finding vehicles** (owner: a normal amount for a town; stronger cars rare):
+  - Every road vehicle spot the generator makes holds one.
+  - Mix [ASSUMPTION]: car 70, motorbike 25, sturdy car 5. Where the military was: 45 / 20 / 35.
+  - Found vehicles have 0-35% fuel and 35-100% health [ASSUMPTION].
+  - 15% of cars hold a fuel can in the trunk, filled like a can found outside gas stations.
+  - Vehicles are saved where they were left, by the zone they stand in. A zone that collapses takes its vehicles with it.
+- **Plates** (owner: craft plates for any car; more defence, less speed):
+  - Each plate gives +0.12 armour and -7% top speed and acceleration [ASSUMPTION].
+  - At most 4 on a car or 6 on a sturdy car. Motorbikes take none.
+  - Total armour is capped at 0.8.
+  - Crafted at a Workbench from 6 steel [ASSUMPTION]. Fitting one takes 6 s; taking one off takes 4 s and gives it back.
+- **Fuel** (owner: fuel cans, gas stations and a hand pump):
+  - A fuel can (20 L) is its own stack and remembers its litres.
+  - Can fills when found [ASSUMPTION]:
+    - At gas stations: 80% empty, 15% quarter full, 5% half full.
+    - Elsewhere: 55% empty, 30% half, 15% full.
+  - Gas stations [ASSUMPTION]:
+    - Every town has one; cities 1-2; rural and industrial zones 0-1.
+    - Each holds 150-600 L, drawn down as people pump, and saved.
+    - Two loot boxes per station roll from the `fuel_station` table: fuel cans and hand pumps are common there.
+  - A hand pump (crafted from 2 steel and 2 wood, or found) is needed at a gas station, both to pump into a vehicle and to
+    fill a can.
+  - Fuel use [ASSUMPTION]:
+    - Car 0.12 L per km, motorbike 0.05, sturdy car 0.2.
+    - Idling uses a little.
+    - The scarcity is in finding fuel, not in burning it.
+- **Repair** [ASSUMPTION]: 4 steel and 1 military part restores 40% of the vehicle's health, in 8 s.
+- **Drone** (owner: a Workshop item that recharges):
+  - Range 150 m and 3 minutes of flight (GAME_SPEC 8).
+  - Crafted at a Workshop from 4 military parts and 3 steel [ASSUMPTION], or very rarely found in the most dangerous zones.
+  - Z launches the drone carried with the most charge, or lands the one flying. The pilot's body stands where it was, and
+    the HUD warns when the body is hurt.
+  - A drone recharges in your inventory, flat to full in 15 minutes [ASSUMPTION].
+  - Landing near the body puts the drone back in your hands. Landing farther away (or out of range, or on a flat battery)
+    leaves it on the ground to fetch.
+  - Health 30. Shot down, it leaves one military part.
+  - Noise 20 m [ASSUMPTION].
+- **Seats**: car 4, motorbike 2 (owner ruling); the first free seat is taken and seat 0 drives. A driver cannot fight;
+  passengers can.
 
 ## Milestone 5: Building and destruction (started 2026-12-30)
 

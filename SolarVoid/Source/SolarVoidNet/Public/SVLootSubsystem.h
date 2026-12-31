@@ -60,6 +60,10 @@ public:
 	/** Debug: one line of numbers. */
 	FString DebugInfo() const;
 
+	/** Item stacks to and from save JSON (shared with the vehicle save, M6.5). */
+	static TArray<TSharedPtr<class FJsonValue>> StacksToJson(const TArray<FSVItemStack>& Stacks);
+	static TArray<FSVItemStack> StacksFromJson(const TArray<TSharedPtr<class FJsonValue>>& Items);
+
 private:
 	struct FSavedBox
 	{

@@ -6,6 +6,8 @@ public class SolarVoidNet : ModuleRules
 	public SolarVoidNet(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Each net check keeps its helpers in its own anonymous namespace, so the files must not be merged into unity blobs.
+		bUseUnity = false;
 
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine",

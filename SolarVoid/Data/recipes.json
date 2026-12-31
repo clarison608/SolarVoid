@@ -7,6 +7,10 @@
   "repair_time_s": 5.0,
   "upgrade_time_s": 4.0,
   "recipes": [
+    { "id": "vehicle_plate", "output": "vehicle_plate", "count": 1, "station": "workbench", "time_s": 8.0, "inputs": [ { "item": "steel", "count": 6 } ] },
+    { "id": "fuel_can",      "output": "fuel_can",      "count": 1, "station": "workbench", "time_s": 6.0, "inputs": [ { "item": "steel", "count": 3 } ] },
+    { "id": "hand_pump",     "output": "hand_pump",     "count": 1, "station": "workbench", "time_s": 6.0, "inputs": [ { "item": "steel", "count": 2 }, { "item": "wood", "count": 2 } ] },
+    { "id": "drone",         "output": "drone",         "count": 1, "station": "workshop",  "time_s": 20.0, "inputs": [ { "item": "military_parts", "count": 4 }, { "item": "steel", "count": 3 } ] },
     { "id": "arrows",           "output": "arrow",            "count": 10, "station": "hand",      "time_s": 4,  "inputs": [ { "item": "wood", "count": 3 } ] },
     { "id": "knife",            "output": "knife",            "count": 1,  "station": "hand",      "time_s": 6,  "inputs": [ { "item": "steel", "count": 2 }, { "item": "wood", "count": 1 } ] },
     { "id": "workbench",        "output": "workbench",        "count": 1,  "station": "hand",      "time_s": 10, "inputs": [ { "item": "wood", "count": 12 }, { "item": "steel", "count": 2 } ] },
