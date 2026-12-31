@@ -73,6 +73,47 @@ int32 FSVInventory::SpaceFor(const FSVGameData& Data, FName Item, int32 MaxSlots
 
 int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded, int32 Wear)
 {
+	FSVItemStack Source;
+	Source.Item = Item;
+	Source.Loaded = Loaded;
+	Source.Wear = Wear;
+	return AddStack(Data, Source, Count, MaxSlots, MaxKg);
+}
+
+bool FSVInventory::HasAll(const TArray<FSVItemCost>& Costs) const
+{
+	TMap<FName, int32> Need;
+	for (const FSVItemCost& C : Costs)
+	{
+		Need.FindOrAdd(C.Item) += C.Count;
+	}
+	for (const TPair<FName, int32>& N : Need)
+	{
+		if (Count(N.Key) < N.Value)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool FSVInventory::RemoveAll(const TArray<FSVItemCost>& Costs)
+{
+	if (!HasAll(Costs))
+	{
+		return false;
+	}
+	for (const FSVItemCost& C : Costs)
+	{
+		Remove(C.Item, C.Count);
+	}
+	return true;
+}
+
+int32 FSVInventory::AddStack(const FSVGameData& Data, const FSVItemStack& Source, int32 Count, int32 MaxSlots, double MaxKg)
+{
+	const FName Item = Source.Item;
+	int32 Loaded = Source.Loaded;
 	const FSVItemDef* Def = Data.Items.Find(Item);
 	if (!Def || Count <= 0)
 	{
@@ -106,13 +147,18 @@ int32 FSVInventory::Add(const FSVGameData& Data, FName Item, int32 Count, int32 
 			}
 		}
 	}
+	bool bFirst = true;
 	while (ToAdd > 0)
 	{
 		const int32 Put = FMath::Min(ToAdd, Def->Stack);
-		Stacks.Add({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0, Def->Stack == 1 ? Wear : 0 });
+		FSVItemStack& New = Stacks.Add_GetRef({ Item, Put, Def->Kind == ESVItemKind::Weapon ? Loaded : 0 });
+		if (bFirst && Def->Stack == 1)
+		{
+			New.CopyCondition(Source); // only one item carries the condition (a single weapon); stackable items have none
+		}
 		ToAdd -= Put;
 		Loaded = 0;
-		Wear = 0;
+		bFirst = false;
 	}
 	return Added;
 }
@@ -167,7 +213,7 @@ int32 FSVInventory::Move(const FSVGameData& Data, FSVInventory& From, FSVInvento
 		}
 		FSVItemStack& Stack = From.Stacks[I];
 		const int32 Want = FMath::Min(Count - Moved, Stack.Count);
-		const int32 Put = To.Add(Data, Item, Want, ToSlots, ToKg, Stack.Loaded, Stack.Wear);
+		const int32 Put = To.AddStack(Data, Stack, Want, ToSlots, ToKg);
 		if (Put <= 0)
 		{
 			break;

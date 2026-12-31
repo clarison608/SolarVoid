@@ -127,8 +127,7 @@ void USVNetCheckSubsystem::TickPlotSun(APlayerController* PC, ASVCharacter* Body
 		Admin(PC, TEXT("sv.Admin.GoToPlot me 0"));
 		// One Core, one wall and one charge (the carry limit allows about this much at once).
 		Admin(PC, TEXT("sv.Admin.Give me wood 10"));
-		Admin(PC, TEXT("sv.Admin.Give me steel 15"));
-		Admin(PC, TEXT("sv.Admin.Give me concrete 10"));
+		Admin(PC, TEXT("sv.Admin.Give me core 1")); // M6.4: a Core is a crafted item
 		Admin(PC, FString::Printf(TEXT("sv.Admin.Give me %s 1"), *ChargeItem.ToString()));
 		Next(1, TEXT("in the Anchor"));
 		break;
@@ -294,8 +293,7 @@ void USVNetCheckSubsystem::TickPlotSun(APlayerController* PC, ASVCharacter* Body
 		{
 			ActionCooldown = 1000.0;
 			Admin(PC, TEXT("sv.Admin.BreakPiece me core"));
-			Admin(PC, TEXT("sv.Admin.Give me steel 15")); // for the new Core
-			Admin(PC, TEXT("sv.Admin.Give me concrete 10"));
+			Admin(PC, TEXT("sv.Admin.Give me core 1")); // for the new Core (M6.4: a crafted item)
 		}
 		if (!Core && Wall && Wall->Health < 250)
 		{

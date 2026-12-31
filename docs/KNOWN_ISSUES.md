@@ -32,3 +32,12 @@ Open problems that are worked around or intermittent. Add an entry when a proble
 - **Possibly** the same drift as issue 1 (a swing at a copy in the wrong place reaching C), but not confirmed.
 - **Next time:** keep the logs (`RunNetTest.ps1 -Pvp`, then copy `Saved/Logs/Scripts/NetTest_*.log` before the next
   test) and read the server's `SVPvpHit` lines for who hit C, and the clients' `SVProxySnap` lines.
+
+## 3. The Build test can die to a passing Echo
+
+- **Seen:** M6.4 regression, 1 run of 2. `build check step 6: died before the blast check`. The server logged
+  `SVDeath: netc0 ... died at Zone (3, 2): Echo, stage 1 (Faint)`. The rerun passed.
+- **Cause:** the Build test does not keep Echoes away while client 0 waits in zone (3, 2). This is a test problem, not a
+  game bug.
+- **Fix when it recurs:** clear Echoes near the clients at the start of the Build test (as the Arsenal and Craft tests do
+  by teleporting first), or turn Echo spawning off for that run.

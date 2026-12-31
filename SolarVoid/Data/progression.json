@@ -43,7 +43,7 @@
     "repeat_factor": 0.85,
     "repeat_floor": 0.1,
     "gains": { "firearms_hit": 0.1, "melee_hit": 0.15, "stealth_hit": 0.5, "medicine_per_health": 0.02, "scavenging_container": 0.6, "building_piece": 0.2, "crafting_item": 0.4, "driving_per_km": 0.6 },
-    "effects": { "firearms_spread": 0.4, "firearms_reload": 0.25, "melee_damage": 0.25, "melee_stamina": 0.3, "stealth_noise": 0.4, "medicine_heal": 0.5, "scavenging_extra_roll": 0.3, "building_cost": 0.2 }
+    "effects": { "firearms_spread": 0.4, "firearms_reload": 0.25, "melee_damage": 0.25, "melee_stamina": 0.3, "stealth_noise": 0.4, "medicine_heal": 0.5, "scavenging_extra_roll": 0.3, "building_cost": 0.2, "crafting_time": 0.4 }
   },
   "ability_slot_levels": [5, 15, 25],
   "ability_choices": 3,

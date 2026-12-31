@@ -96,6 +96,15 @@ namespace SolarVoid::BuildRules
 	TArray<FSVItemCost> Salvage(const FSVBuildingData& Data, const FSVPieceDef& Def, double HealthFraction)
 	{
 		TArray<FSVItemCost> Out;
+		if (Def.IsCrafted())
+		{
+			// M6.4: a crafted piece in good enough condition comes back as its item; a badly damaged one gives nothing.
+			if (HealthFraction + KINDA_SMALL_NUMBER >= Data.CraftedSalvageMinHealth)
+			{
+				Out.Add({ Def.Item, 1 });
+			}
+			return Out;
+		}
 		for (const FSVItemCost& C : Def.Cost)
 		{
 			const int32 Back = FMath::FloorToInt(C.Count * Data.SalvageFraction * FMath::Clamp(HealthFraction, 0.0, 1.0) + KINDA_SMALL_NUMBER);
@@ -115,7 +124,7 @@ namespace SolarVoid::BuildRules
 		{
 			return Out;
 		}
-		for (const FSVItemCost& C : Def.Cost)
+		for (const FSVItemCost& C : Def.FullRepairCost()) // M6.4: crafted pieces repair with materials, not with their item
 		{
 			Out.Add({ C.Item, FMath::Max(1, static_cast<int32>(FMath::CeilToInt(C.Count * Missing - KINDA_SMALL_NUMBER))) });
 		}

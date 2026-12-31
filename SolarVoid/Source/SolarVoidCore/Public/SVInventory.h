@@ -15,8 +15,17 @@ struct SOLARVOIDCORE_API FSVItemStack
 	int32 Count = 0;
 	int32 Loaded = 0;
 	int32 Wear = 0;
+	/** M6.4: times repaired (each lowers its maximum uses), and levels of durability and damage upgrades. */
+	int32 Repairs = 0;
+	int32 Reinforced = 0;
+	int32 Honed = 0;
 
-	bool operator==(const FSVItemStack& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear; }
+	bool operator==(const FSVItemStack& O) const
+	{
+		return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear && Repairs == O.Repairs && Reinforced == O.Reinforced && Honed == O.Honed;
+	}
+	/** Copies the condition (wear, repairs, upgrades) of another stack of the same single item. */
+	void CopyCondition(const FSVItemStack& O) { Wear = O.Wear; Repairs = O.Repairs; Reinforced = O.Reinforced; Honed = O.Honed; }
 };
 
 /**
@@ -35,6 +44,12 @@ public:
 	int32 SpaceFor(const FSVGameData& Data, FName Item, int32 MaxSlots, double MaxKg) const;
 	/** Adds as many as fit (up to Count). Loaded and Wear apply to a single weapon. Returns how many were added. */
 	int32 Add(const FSVGameData& Data, FName Item, int32 Count, int32 MaxSlots, double MaxKg, int32 Loaded = 0, int32 Wear = 0);
+	/** Adds up to Count of Source's item, keeping a single item's loaded rounds and condition (wear, repairs, upgrades). */
+	int32 AddStack(const FSVGameData& Data, const FSVItemStack& Source, int32 Count, int32 MaxSlots, double MaxKg);
+	/** Whether all of these are carried. */
+	bool HasAll(const TArray<struct FSVItemCost>& Costs) const;
+	/** Removes all of these if every one is carried; otherwise nothing. */
+	bool RemoveAll(const TArray<struct FSVItemCost>& Costs);
 	/** The stack of Item to use: the first one that is not broken, else the first one, else INDEX_NONE. */
 	int32 FindUsable(const FSVGameData& Data, FName Item) const;
 	/** Removes up to Count, last stacks first. Returns how many were removed. */

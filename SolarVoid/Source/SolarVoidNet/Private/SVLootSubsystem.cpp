@@ -48,6 +48,13 @@ namespace
 			int32 Wear = 0;
 			I->TryGetNumberField(TEXT("wear"), Wear);
 			Stack.Wear = FMath::Max(0, Wear);
+			int32 Repairs = 0, Reinforced = 0, Honed = 0;
+			I->TryGetNumberField(TEXT("repairs"), Repairs);
+			I->TryGetNumberField(TEXT("reinforced"), Reinforced);
+			I->TryGetNumberField(TEXT("honed"), Honed);
+			Stack.Repairs = FMath::Max(0, Repairs);
+			Stack.Reinforced = FMath::Max(0, Reinforced);
+			Stack.Honed = FMath::Max(0, Honed);
 			// Items removed from the data since the save are dropped.
 			if (FSVGameData::Get().Items.Find(Stack.Item) && Stack.Count > 0)
 			{
@@ -64,6 +71,9 @@ namespace
 		O->SetNumberField(TEXT("count"), S.Count);
 		O->SetNumberField(TEXT("loaded"), S.Loaded);
 		if (S.Wear > 0) { O->SetNumberField(TEXT("wear"), S.Wear); }
+		if (S.Repairs > 0) { O->SetNumberField(TEXT("repairs"), S.Repairs); }
+		if (S.Reinforced > 0) { O->SetNumberField(TEXT("reinforced"), S.Reinforced); }
+		if (S.Honed > 0) { O->SetNumberField(TEXT("honed"), S.Honed); }
 		return O;
 	}
 
@@ -484,7 +494,7 @@ ASVLootContainer* USVLootSubsystem::DropLooseItems(const FVector& Feet, const TA
 		{
 			for (const FSVItemStack& S : Items)
 			{
-				It->GetContents().Add(Data, S.Item, S.Count, -1, -1.0, S.Loaded, S.Wear);
+				It->GetContents().AddStack(Data, S, S.Count, -1, -1.0);
 			}
 			It->SunExposedS = FMath::Min(It->SunExposedS, SunExposedS);
 			It->ServerContentsChanged();

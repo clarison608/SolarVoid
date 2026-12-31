@@ -91,6 +91,9 @@ private:
 	/** M5 (-SVNetCheckPlotSun): plot expiry and sun damage on loose items (SVNetCheckPlotSun.cpp). */
 	void TickPlotSun(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	bool bPlotSun = false;
+	/** M6.4 crafting, stations, repair and upgrades (Scripts/RunCraftTest.ps1, SVNetCheckCraft.cpp). */
+	bool bCraft = false;
+	void TickCraft(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.3 weapons, durability, abilities and skills (Scripts/RunArsenalTest.ps1, SVNetCheckArsenal.cpp). */
 	bool bArsenal = false;
 	void TickArsenal(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);

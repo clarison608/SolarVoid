@@ -272,7 +272,7 @@ FString ASVGameMode::AdminSetWear(const FString& Target, FName Item, int32 Wear)
 	{
 		return Error;
 	}
-	return Body->ServerSetWear(Item, Wear) ? FString::Printf(TEXT("%s wear %d of %d uses"), *Item.ToString(), Wear, FSVGameData::Get().MaxUses(Item))
+	return Body->ServerSetWear(Item, Wear) ? FString::Printf(TEXT("%s wear %d of %d uses"), *Item.ToString(), Wear, FSVGameData::Get().MaxUses(Item)) // base uses
 		: FString::Printf(TEXT("Not carrying %s"), *Item.ToString());
 }
 

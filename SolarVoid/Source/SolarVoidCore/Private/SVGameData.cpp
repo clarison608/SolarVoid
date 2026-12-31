@@ -441,6 +441,36 @@ namespace
 		Out.WeakPointMultiplier = R.Number(Root, TEXT("weak_point_multiplier"), FString());
 		Out.WeakPointTopFraction = R.Number(Root, TEXT("weak_point_top_fraction"), FString());
 		if (Out.WeakPointTopFraction <= 0.0 || Out.WeakPointTopFraction >= 1.0) { R.Error(TEXT("weak_point_top_fraction"), TEXT("must be between 0 and 1")); }
+		if (const FJsonObj D = R.Object(Root, TEXT("rare_drops"), FString()))
+		{
+			if (const FJsonArr* Chances = R.Array(D, TEXT("chance_by_stage"), TEXT("rare_drops")))
+			{
+				for (const TSharedPtr<FJsonValue>& V : *Chances)
+				{
+					double Chance = -1.0;
+					if (!V.IsValid() || !V->TryGetNumber(Chance)) { Chance = -1.0; }
+					Out.RareDropChance.Add(Chance);
+				}
+			}
+			for (const double C : Out.RareDropChance)
+			{
+				if (C < 0.0 || C > 1.0) { R.Error(TEXT("rare_drops.chance_by_stage"), TEXT("every chance must be 0-1")); break; }
+			}
+			if (const FJsonArr* List = R.Array(D, TEXT("items"), TEXT("rare_drops")))
+			{
+				for (int32 I = 0; I < List->Num(); ++I)
+				{
+					const FString C = FString::Printf(TEXT("rare_drops.items[%d]"), I);
+					const FJsonObj E = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+					FSVWeightedItem W;
+					W.Item = FName(*R.String(E, TEXT("item"), C));
+					W.Weight = R.Number(E, TEXT("weight"), C);
+					if (W.Weight <= 0.0) { R.Error(C + TEXT(".weight"), TEXT("must be above 0")); }
+					Out.RareDrops.Add(W);
+				}
+				if (List->IsEmpty()) { R.Error(TEXT("rare_drops.items"), TEXT("needs at least one item")); }
+			}
+		}
 		Out.MaxWardensPerZone = R.Int(Root, TEXT("max_wardens_per_zone"), FString());
 		Out.MaxApexPerZone = R.Int(Root, TEXT("max_apex_per_zone"), FString());
 		if (const FJsonObj B = R.Object(Root, TEXT("stage_behaviour"), FString()))
@@ -804,7 +834,7 @@ namespace
 			ReadMap(TEXT("gains"), Out.Skills.Gains, { TEXT("firearms_hit"), TEXT("melee_hit"), TEXT("stealth_hit"), TEXT("medicine_per_health"), TEXT("scavenging_container"),
 				TEXT("building_piece"), TEXT("crafting_item"), TEXT("driving_per_km") }, Out.Skills.Max);
 			// Reductions stay below 1 so nothing becomes free or silent; bonuses are capped at doubling.
-			ReadMap(TEXT("effects"), Out.Skills.Effects, { TEXT("firearms_spread"), TEXT("firearms_reload"), TEXT("melee_stamina"), TEXT("stealth_noise"), TEXT("building_cost") }, 0.95);
+			ReadMap(TEXT("effects"), Out.Skills.Effects, { TEXT("firearms_spread"), TEXT("firearms_reload"), TEXT("melee_stamina"), TEXT("stealth_noise"), TEXT("building_cost"), TEXT("crafting_time") }, 0.95);
 			ReadMap(TEXT("effects"), Out.Skills.Effects, { TEXT("melee_damage"), TEXT("medicine_heal"), TEXT("scavenging_extra_roll") }, 1.0);
 		}
 		if (Out.MaxDamageReduction >= 1.0) { R.Error(TEXT("max_damage_reduction"), TEXT("must be below 1")); }
@@ -1020,7 +1050,8 @@ namespace
 		}
 		static const TMap<FString, ESVItemKind> Kinds = { { TEXT("catalyst"), ESVItemKind::Catalyst }, { TEXT("weapon"), ESVItemKind::Weapon },
 			{ TEXT("ammo"), ESVItemKind::Ammo }, { TEXT("food"), ESVItemKind::Food }, { TEXT("drink"), ESVItemKind::Drink }, { TEXT("clothing"), ESVItemKind::Clothing },
-			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive }, { TEXT("life"), ESVItemKind::Life } };
+			{ TEXT("material"), ESVItemKind::Material }, { TEXT("explosive"), ESVItemKind::Explosive }, { TEXT("life"), ESVItemKind::Life },
+			{ TEXT("placeable"), ESVItemKind::Placeable }, { TEXT("upgrade"), ESVItemKind::Upgrade } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("items"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -1040,6 +1071,22 @@ namespace
 				if (Def.Kind == ESVItemKind::Weapon) { Def.Weapon = FName(*R.String(Obj, TEXT("weapon"), Ctx)); }
 				if (Def.Kind == ESVItemKind::Explosive) { Def.Explosive = FName(*R.String(Obj, TEXT("explosive"), Ctx)); }
 				if (Def.Kind == ESVItemKind::Food || Def.Kind == ESVItemKind::Drink) { Def.Restores = R.Number(Obj, TEXT("restores"), Ctx); }
+				if (Def.Kind == ESVItemKind::Placeable) { Def.Piece = FName(*R.String(Obj, TEXT("piece"), Ctx)); }
+				if (Def.Kind == ESVItemKind::Upgrade)
+				{
+					const FString UC = Ctx + TEXT(".upgrade");
+					if (const FJsonObj U = R.Object(Obj, TEXT("upgrade"), Ctx))
+					{
+						const FString Effect = R.String(U, TEXT("effect"), UC);
+						if (Effect == TEXT("damage")) { Def.UpgradeEffect = ESVUpgradeEffect::Damage; }
+						else if (Effect == TEXT("durability")) { Def.UpgradeEffect = ESVUpgradeEffect::Durability; }
+						else { R.Error(UC + TEXT(".effect"), TEXT("must be damage or durability")); }
+						Def.UpgradeStep = R.Number(U, TEXT("step"), UC);
+						Def.UpgradeMax = R.Int(U, TEXT("max"), UC);
+						if (Def.UpgradeStep <= 0.0 || Def.UpgradeStep > 1.0) { R.Error(UC + TEXT(".step"), TEXT("must be above 0 and at most 1")); }
+						if (Def.UpgradeMax < 1 || Def.UpgradeMax > 10) { R.Error(UC + TEXT(".max"), TEXT("must be 1-10")); }
+					}
+				}
 				if (Out.Find(Def.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate item")); }
 				Out.Items.Add(Def);
 			}
@@ -1345,6 +1392,8 @@ namespace
 		Out.EchoStuckSpeedFraction = R.Number(Root, TEXT("echo_stuck_speed_fraction"), FString());
 		if (Out.GridM <= 0.0) { R.Error(TEXT("grid_m"), TEXT("must be greater than 0")); }
 		if (Out.SalvageFraction > 1.0) { R.Error(TEXT("salvage_fraction"), TEXT("must be at most 1")); }
+		Out.CraftedSalvageMinHealth = R.Number(Root, TEXT("crafted_salvage_min_health"), FString());
+		if (Out.CraftedSalvageMinHealth < 0.0 || Out.CraftedSalvageMinHealth > 1.0) { R.Error(TEXT("crafted_salvage_min_health"), TEXT("must be 0-1")); }
 		if (Out.AnchorDamageMultiplier > 1.0) { R.Error(TEXT("anchor_damage_multiplier"), TEXT("must be at most 1")); }
 		if (Out.DecayIntervalS <= 0.0) { R.Error(TEXT("decay_interval_s"), TEXT("must be greater than 0")); }
 		if (const FJsonObj M = R.Object(Root, TEXT("damage_multipliers"), FString()))
@@ -1398,7 +1447,8 @@ namespace
 		}
 		static const TMap<FString, ESVPieceKind> Kinds = { { TEXT("foundation"), ESVPieceKind::Foundation }, { TEXT("wall"), ESVPieceKind::Wall },
 			{ TEXT("door"), ESVPieceKind::Door }, { TEXT("floor"), ESVPieceKind::Floor }, { TEXT("roof"), ESVPieceKind::Roof }, { TEXT("stairs"), ESVPieceKind::Stairs },
-			{ TEXT("chest"), ESVPieceKind::Chest }, { TEXT("bank"), ESVPieceKind::Bank }, { TEXT("claim_marker"), ESVPieceKind::ClaimMarker }, { TEXT("core"), ESVPieceKind::Core } };
+			{ TEXT("chest"), ESVPieceKind::Chest }, { TEXT("bank"), ESVPieceKind::Bank }, { TEXT("claim_marker"), ESVPieceKind::ClaimMarker }, { TEXT("core"), ESVPieceKind::Core },
+			{ TEXT("workbench"), ESVPieceKind::Workbench }, { TEXT("workshop"), ESVPieceKind::Workshop } };
 		if (const FJsonArr* List = R.Array(Root, TEXT("pieces"), FString()))
 		{
 			for (int32 I = 0; I < List->Num(); ++I)
@@ -1413,7 +1463,18 @@ namespace
 				else if (!Kind.IsEmpty()) { R.Error(Ctx + TEXT(".kind"), FString::Printf(TEXT("unknown kind '%s'"), *Kind)); }
 				P.Material = FName(*R.String(Obj, TEXT("material"), Ctx));
 				if (!Out.FindMaterial(P.Material)) { R.Error(Ctx + TEXT(".material"), FString::Printf(TEXT("missing reference: no material '%s'"), *P.Material.ToString())); }
-				P.Cost = Costs(R, Obj, TEXT("cost"), Ctx);
+				if (Obj.IsValid() && Obj->HasField(TEXT("item")))
+				{
+					// M6.4 (owner ruling): a special piece is placed with its crafted item.
+					P.Item = FName(*R.String(Obj, TEXT("item"), Ctx));
+					P.Cost = { { P.Item, 1 } };
+					P.RepairCost = Costs(R, Obj, TEXT("repair_cost"), Ctx);
+					if (Obj->HasField(TEXT("cost"))) { R.Error(Ctx, TEXT("a piece placed with an item has no cost")); }
+				}
+				else
+				{
+					P.Cost = Costs(R, Obj, TEXT("cost"), Ctx);
+				}
 				P.HealthMultiplier = R.Number(Obj, TEXT("health_multiplier"), Ctx);
 				P.WeightMultiplier = R.Number(Obj, TEXT("weight_multiplier"), Ctx);
 				if (P.HealthMultiplier <= 0.0 || P.WeightMultiplier <= 0.0) { R.Error(Ctx, TEXT("health_multiplier and weight_multiplier must be greater than 0")); }
@@ -1439,9 +1500,61 @@ namespace
 				Out.Pieces.Add(P);
 			}
 		}
-		for (ESVPieceKind Needed : { ESVPieceKind::Bank, ESVPieceKind::Chest, ESVPieceKind::ClaimMarker, ESVPieceKind::Core })
+		for (ESVPieceKind Needed : { ESVPieceKind::Bank, ESVPieceKind::Chest, ESVPieceKind::ClaimMarker, ESVPieceKind::Core, ESVPieceKind::Workbench, ESVPieceKind::Workshop })
 		{
-			if (!Out.FirstOfKind(Needed)) { R.Error(TEXT("pieces"), TEXT("needs a bank, a chest, a claim_marker and a core piece")); break; }
+			if (!Out.FirstOfKind(Needed)) { R.Error(TEXT("pieces"), TEXT("needs a bank, a chest, a claim_marker, a core, a workbench and a workshop piece")); break; }
+		}
+		for (const FSVPieceDef& P : Out.Pieces)
+		{
+			if (P.IsStation() && !P.IsCrafted()) { R.Error(FString::Printf(TEXT("pieces.%s"), *P.Id.ToString()), TEXT("a crafting station is placed with a crafted item (item)")); }
+		}
+	}
+
+	void ParseRecipes(const FJsonObj& Root, FSVRecipeData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("recipes"), Errors);
+		Out.StationReachM = R.Number(Root, TEXT("station_reach_m"), FString());
+		Out.CancelMoveM = R.Number(Root, TEXT("cancel_move_m"), FString());
+		Out.RepairMaxLoss = R.Number(Root, TEXT("repair_max_loss"), FString());
+		Out.RepairTimeS = R.Number(Root, TEXT("repair_time_s"), FString());
+		Out.UpgradeTimeS = R.Number(Root, TEXT("upgrade_time_s"), FString());
+		if (Out.StationReachM <= 0.0) { R.Error(TEXT("station_reach_m"), TEXT("must be above 0")); }
+		if (Out.CancelMoveM <= 0.0) { R.Error(TEXT("cancel_move_m"), TEXT("must be above 0")); }
+		if (Out.RepairMaxLoss <= 0.0 || Out.RepairMaxLoss >= 1.0) { R.Error(TEXT("repair_max_loss"), TEXT("must be above 0 and below 1")); }
+		static const TMap<FString, ESVStation> Stations = { { TEXT("hand"), ESVStation::Hand }, { TEXT("workbench"), ESVStation::Workbench }, { TEXT("workshop"), ESVStation::Workshop } };
+		if (const FJsonArr* List = R.Array(Root, TEXT("recipes"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("recipes"), I);
+				const FJsonObj Obj = (*List)[I].IsValid() ? (*List)[I]->AsObject() : nullptr;
+				FSVRecipeDef D;
+				D.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				D.Output = FName(*R.String(Obj, TEXT("output"), Ctx));
+				D.Count = R.Int(Obj, TEXT("count"), Ctx);
+				D.TimeS = R.Number(Obj, TEXT("time_s"), Ctx);
+				const FString Station = R.String(Obj, TEXT("station"), Ctx);
+				if (const ESVStation* S = Stations.Find(Station)) { D.Station = *S; }
+				else { R.Error(Ctx + TEXT(".station"), FString::Printf(TEXT("unknown station '%s' (hand, workbench or workshop)"), *Station)); }
+				D.Inputs = Costs(R, Obj, TEXT("inputs"), Ctx);
+				if (D.Count < 1) { R.Error(Ctx + TEXT(".count"), TEXT("must be at least 1")); }
+				if (D.TimeS <= 0.0) { R.Error(Ctx + TEXT(".time_s"), TEXT("must be above 0")); }
+				if (D.Inputs.IsEmpty()) { R.Error(Ctx + TEXT(".inputs"), TEXT("needs at least one input")); }
+				if (Out.Find(D.Id)) { R.Error(Ctx + TEXT(".id"), TEXT("duplicate recipe")); }
+				Out.Recipes.Add(D);
+			}
+		}
+		if (const FJsonObj Repairs = R.Object(Root, TEXT("repairs"), FString()))
+		{
+			for (const auto& Pair : Repairs->Values)
+			{
+				const FString Item = KeyToString(Pair.Key);
+				TSharedPtr<FJsonObject> Wrap = MakeShared<FJsonObject>();
+				Wrap->SetField(TEXT("cost"), Pair.Value);
+				TArray<FSVItemCost> Cost = Costs(R, Wrap, TEXT("cost"), FString::Printf(TEXT("repairs.%s"), *Item));
+				if (Cost.IsEmpty()) { R.Error(FString::Printf(TEXT("repairs.%s"), *Item), TEXT("needs at least one item")); }
+				Out.Repairs.Add(FName(*Item), MoveTemp(Cost));
+			}
 		}
 	}
 
@@ -1482,10 +1595,92 @@ namespace
 		for (const FSVPieceDef& P : Data.Building.Pieces)
 		{
 			for (const FSVItemCost& C : P.Cost) { CheckItem(C.Item, FString::Printf(TEXT("building.json: piece '%s' cost"), *P.Id.ToString())); }
-			const FName Visual(*FString::Printf(TEXT("building_%s"), *P.Material.ToString()));
+			// Structure pieces look like their material; furniture and stations have a look named like their kind.
+			const bool bOwnLook = P.Kind == ESVPieceKind::Chest || P.Kind == ESVPieceKind::Bank || P.Kind == ESVPieceKind::ClaimMarker || P.Kind == ESVPieceKind::Core || P.IsStation();
+			static const TMap<ESVPieceKind, FName> OwnLooks = { { ESVPieceKind::Chest, TEXT("chest") }, { ESVPieceKind::Bank, TEXT("bank") }, { ESVPieceKind::ClaimMarker, TEXT("claim_marker") },
+				{ ESVPieceKind::Core, TEXT("core") }, { ESVPieceKind::Workbench, TEXT("workbench") }, { ESVPieceKind::Workshop, TEXT("workshop") } };
+			const FName Visual = bOwnLook ? OwnLooks.FindRef(P.Kind) : FName(*FString::Printf(TEXT("building_%s"), *P.Material.ToString()));
 			if (!Data.FindVisual(Visual)) { Errors.Add(FString::Printf(TEXT("building.json: piece '%s': missing reference: no visual '%s'"), *P.Id.ToString(), *Visual.ToString())); }
 		}
 		for (const FSVItemCost& C : Data.Building.ClaimCost) { CheckItem(C.Item, TEXT("building.json: claim_cost")); }
+		// M6.4: crafted pieces and their items name each other; recipes, repairs and rare drops name real items.
+		for (const FSVPieceDef& P : Data.Building.Pieces)
+		{
+			for (const FSVItemCost& C : P.RepairCost) { CheckItem(C.Item, FString::Printf(TEXT("building.json: piece '%s' repair_cost"), *P.Id.ToString())); }
+			if (P.IsCrafted())
+			{
+				const FSVItemDef* Item = Data.Items.Find(P.Item);
+				if (!Item || Item->Kind != ESVItemKind::Placeable || Item->Piece != P.Id)
+				{
+					Errors.Add(FString::Printf(TEXT("building.json: piece '%s' item '%s': missing reference: no placeable item in items.json that places this piece"), *P.Id.ToString(), *P.Item.ToString()));
+				}
+			}
+		}
+		for (const FSVItemDef& Item : Data.Items.Items)
+		{
+			if (Item.Kind == ESVItemKind::Placeable)
+			{
+				const FSVPieceDef* P = Data.Building.FindPiece(Item.Piece);
+				if (!P || P->Item != Item.Id)
+				{
+					Errors.Add(FString::Printf(TEXT("items.json: item '%s' piece '%s': missing reference: no building.json piece placed with this item"), *Item.Id.ToString(), *Item.Piece.ToString()));
+				}
+			}
+		}
+		for (const FSVRecipeDef& Recipe : Data.Recipes.Recipes)
+		{
+			const FString Where = FString::Printf(TEXT("recipes.json: recipe '%s'"), *Recipe.Id.ToString());
+			CheckItem(Recipe.Output, Where + TEXT(" output"));
+			for (const FSVItemCost& C : Recipe.Inputs)
+			{
+				CheckItem(C.Item, Where + TEXT(" input"));
+				if (C.Item == Recipe.Output) { Errors.Add(Where + TEXT(": an input is its own output")); }
+				if (C.Item == Data.Items.CatalystItem || C.Item == Data.Items.LifeItem) { Errors.Add(Where + TEXT(": Catalyst and spare lives cannot be crafted with")); }
+			}
+			if (Recipe.Output == Data.Items.CatalystItem || Recipe.Output == Data.Items.LifeItem) { Errors.Add(Where + TEXT(": Catalyst and spare lives cannot be crafted")); }
+			if (const FSVItemDef* Out = Data.Items.Find(Recipe.Output))
+			{
+				if (Out->Stack == 1 && Recipe.Count != 1) { Errors.Add(Where + TEXT(": an item that stacks 1 is crafted one at a time")); }
+			}
+		}
+		for (const TPair<FName, TArray<FSVItemCost>>& Repair : Data.Recipes.Repairs)
+		{
+			const FString Where = FString::Printf(TEXT("recipes.json: repairs '%s'"), *Repair.Key.ToString());
+			if (Data.MaxUses(Repair.Key) <= 0) { Errors.Add(Where + TEXT(": missing reference: not an item with durability")); }
+			for (const FSVItemCost& C : Repair.Value)
+			{
+				CheckItem(C.Item, Where);
+				if (Data.MaxUses(C.Item) > 0) { Errors.Add(Where + TEXT(": a repair cannot cost an item with durability")); }
+			}
+		}
+		for (const FSVItemDef& Item : Data.Items.Items)
+		{
+			if (Item.Kind == ESVItemKind::Weapon && !Data.Recipes.Repairs.Contains(Item.Id))
+			{
+				Errors.Add(FString::Printf(TEXT("recipes.json: repairs: missing reference: weapon item '%s' has no repair"), *Item.Id.ToString()));
+			}
+		}
+		{
+			int32 DamageUps = 0;
+			int32 DurabilityUps = 0;
+			for (const FSVItemDef& Item : Data.Items.Items)
+			{
+				if (Item.Kind == ESVItemKind::Upgrade) { (Item.UpgradeEffect == ESVUpgradeEffect::Damage ? DamageUps : DurabilityUps) += 1; }
+			}
+			if (DamageUps > 1 || DurabilityUps > 1) { Errors.Add(TEXT("items.json: at most one upgrade item per effect (damage, durability)")); }
+		}
+		if (Data.Echoes.RareDropChance.Num() != Data.Echoes.Stages.Num())
+		{
+			Errors.Add(TEXT("echoes.json: rare_drops.chance_by_stage needs one chance per stage"));
+		}
+		for (const FSVWeightedItem& W : Data.Echoes.RareDrops)
+		{
+			const FSVItemDef* Item = Data.Items.Find(W.Item);
+			if (!Item || Item->Kind != ESVItemKind::Upgrade)
+			{
+				Errors.Add(FString::Printf(TEXT("echoes.json: rare_drops item '%s': missing reference: not an upgrade item in items.json"), *W.Item.ToString()));
+			}
+		}
 		// M6.3: a skill-reduced cost must never be paid back with more than was paid by salvage.
 		if (Data.Progression.Skills.Effect(TEXT("building_cost")) > 1.0 - Data.Building.SalvageFraction + 1e-9)
 		{
@@ -1754,7 +1949,7 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
 		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
-		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage")
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage"), TEXT("recipes")
 	};
 	return Files;
 }
@@ -1838,6 +2033,7 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("alignment"))) { ParseAlignment(J, Alignment, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("building"))) { ParseBuilding(J, Building, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("sun_damage"))) { ParseSunDamage(J, SunDamage, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("recipes"))) { ParseRecipes(J, Recipes, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;
@@ -1878,10 +2074,72 @@ int32 FSVGameData::MaxUses(FName Item) const
 	return Weapon ? FMath::Max(1, FMath::RoundToInt32(Weapon->Durability * (Tier ? *Tier : 1.0))) : 0;
 }
 
+int32 FSVGameData::MaxUses(const FSVItemStack& Stack) const
+{
+	const int32 Base = MaxUses(Stack.Item);
+	if (Base <= 0)
+	{
+		return 0;
+	}
+	// M6.4: each repair takes repair_max_loss of the base away for good; durability upgrades add their step each.
+	double Fraction = 1.0 - Recipes.RepairMaxLoss * Stack.Repairs;
+	for (const FSVItemDef& Up : Items.Items)
+	{
+		if (Up.Kind == ESVItemKind::Upgrade && Up.UpgradeEffect == ESVUpgradeEffect::Durability)
+		{
+			Fraction += Up.UpgradeStep * Stack.Reinforced;
+			break;
+		}
+	}
+	return FMath::Max(0, FMath::RoundToInt32(Base * Fraction));
+}
+
+double FSVGameData::DamageMultiplier(const FSVItemStack& Stack) const
+{
+	if (Stack.Honed <= 0)
+	{
+		return 1.0;
+	}
+	for (const FSVItemDef& Up : Items.Items)
+	{
+		if (Up.Kind == ESVItemKind::Upgrade && Up.UpgradeEffect == ESVUpgradeEffect::Damage)
+		{
+			return 1.0 + Up.UpgradeStep * Stack.Honed;
+		}
+	}
+	return 1.0;
+}
+
 bool FSVGameData::IsBroken(const FSVItemStack& Stack) const
 {
-	const int32 Uses = MaxUses(Stack.Item);
-	return Uses > 0 && Stack.Wear >= Uses;
+	if (MaxUses(Stack.Item) <= 0)
+	{
+		return false;
+	}
+	return Stack.Wear >= MaxUses(Stack);
+}
+
+FName FSVEchoData::RareDropFor(int32 Stage, double Roll, double Pick) const
+{
+	if (!RareDropChance.IsValidIndex(Stage - 1) || RareDrops.IsEmpty() || Roll >= RareDropChance[Stage - 1])
+	{
+		return NAME_None;
+	}
+	double Total = 0.0;
+	for (const FSVWeightedItem& W : RareDrops)
+	{
+		Total += W.Weight;
+	}
+	double At = Pick * Total;
+	for (const FSVWeightedItem& W : RareDrops)
+	{
+		if (At < W.Weight)
+		{
+			return W.Item;
+		}
+		At -= W.Weight;
+	}
+	return RareDrops.Last().Item;
 }
 
 const FSVVisualDef* FSVGameData::FindVisual(FName Id) const

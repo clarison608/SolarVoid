@@ -25,7 +25,7 @@ namespace
 	/** Pieces Echoes cannot walk through (GAME_SPEC 9.2: navigation follows structures). Floors, foundations, stairs and doorways can be crossed. */
 	bool BlocksNav(const FSVPieceDef& Def)
 	{
-		return Def.Kind == ESVPieceKind::Wall || Def.Kind == ESVPieceKind::Chest || Def.Kind == ESVPieceKind::Bank || Def.Kind == ESVPieceKind::Core;
+		return Def.Kind == ESVPieceKind::Wall || Def.Kind == ESVPieceKind::Chest || Def.Kind == ESVPieceKind::Bank || Def.Kind == ESVPieceKind::Core || Def.IsStation();
 	}
 
 	/** Pieces that keep a plot from counting as empty: everything but the Claim Marker. */
@@ -546,6 +546,38 @@ bool USVBuildSubsystem::NearestAnchorCore(const FVector& AtCm, FVector& OutCm) c
 	return Best < TNumericLimits<double>::Max();
 }
 
+ESVStation USVBuildSubsystem::StationNear(const FString& Player, const FVector& AtCm, double ReachCm) const
+{
+	ESVStation Best = ESVStation::Hand;
+	if (!Zones.IsValid())
+	{
+		return Best;
+	}
+	const FZoneBuild* Z = ZoneFor(Zones->ZoneAt(AtCm));
+	if (!Z || !Z->bAnchor)
+	{
+		return Best;
+	}
+	// M6.4: a Workbench or Workshop within reach, on a plot this player owns (GAME_SPEC 8 crafting levels).
+	const FSVGameData& Data = FSVGameData::Get();
+	for (const TPair<int32, FSVPlacedPiece>& P : Z->Pieces)
+	{
+		const FSVPieceDef* Def = Data.Building.FindPiece(P.Value.Piece);
+		if (!Def || !Def->IsStation() || FVector::Dist(P.Value.Transform.GetLocation(), AtCm) > ReachCm + Def->LocalBoundsM().GetExtent().Size2D() * Cm)
+		{
+			continue;
+		}
+		const FSVPlotState* Plot = Z->Plots.Find(P.Value.Plot);
+		if (!Plot || Plot->Owner != Player)
+		{
+			continue;
+		}
+		const ESVStation Level = Def->Kind == ESVPieceKind::Workshop ? ESVStation::Workshop : ESVStation::Workbench;
+		Best = uint8(Level) > uint8(Best) ? Level : Best;
+	}
+	return Best;
+}
+
 int32 USVBuildSubsystem::CoreIn(const FZoneBuild& Z, int32 Plot, int32 Except)
 {
 	if (Plot == INDEX_NONE)
@@ -658,6 +690,12 @@ bool USVBuildSubsystem::CanPlace(const FString& Builder, FName PieceId, const FV
 	if (Def->Kind == ESVPieceKind::Core && !Z->bAnchor)
 	{
 		OutWhy = TEXT("A Core belongs on a claimed plot in an Anchor");
+		return false;
+	}
+	if (Def->IsStation() && !Z->bAnchor)
+	{
+		// M6.4 (owner ruling): crafting stations go on your own plot in an Anchor.
+		OutWhy = FString::Printf(TEXT("A %s belongs on your plot in an Anchor"), *Def->Name);
 		return false;
 	}
 	if (Overlaps(*Def, OutTransform, MovingId))

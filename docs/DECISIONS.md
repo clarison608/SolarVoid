@@ -24,6 +24,16 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
     with your own recruits inside the Anchor.
 - **Vehicles:** one car and one motorbike for now.
 - **Crafting:** start with common recipes, including building items for use in an Anchor.
+- **Crafting rulings (owner, at the start of M6.4):**
+  - Walls, floors, roofs and other structural pieces keep their raw-material costs when placed. Special pieces (Chest,
+    Bank, Core, Workbench, Workshop) are crafted into an item first, and placing one uses up that item.
+  - Crafting levels: by hand anywhere; the Workbench and Workshop are pieces built on your own plot in an Anchor, and
+    their recipes need you within reach of one.
+  - Repair: at a Workbench, pay materials to restore a weapon fully; each repair lowers its maximum uses by 10%, so
+    weapons wear out for good in the end.
+  - Echoes also drop rare items besides Catalyst. They are used on weapons to upgrade them or improve their durability.
+  - Crafting takes a short time per recipe (data, faster with the Crafting skill). Moving, attacking or being hurt
+    cancels it with nothing lost. One craft at a time.
 
 ### M6.1 Echo Stages 4-6: my choices ([ASSUMPTION] where marked)
 - `echoes.json` `max_stage_enabled` is 6. Each stage now says how it behaves (`structure_multiplier`, `breaks_walls`,
@@ -127,6 +137,51 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
 - **Tests:**
   - Unit: `SolarVoid.Core.M6.WeaponsTiersDurability`, `SolarVoid.Core.M6.Skills`, `SolarVoid.Core.M6.AbilitiesAndSaves`.
   - Net: `Scripts\RunArsenalTest.ps1`.
+
+### M6.4 Crafting: my choices ([ASSUMPTION] where marked)
+
+The owner's rulings for this part are listed under "Crafting rulings" in the M6 section above.
+- **Recipes** (`Data/recipes.json`) [ASSUMPTION, every recipe, cost and time]:
+  - By hand: arrows (10 for 3 wood), knife, Workbench (12 wood, 2 steel).
+  - At a Workbench: bow, heavy melee, Chest, pistol rounds, shotgun shells, Workshop (20 steel, 10 concrete, 4 parts).
+  - At a Workshop: pistol, shotgun, rifle rounds, explosive charge, Core (the old Core cost), Bank (the old Bank cost).
+  - Rifles, the heavy rifle and heavy rounds are military: found, never crafted.
+  - A Workshop also does Workbench work.
+  - Times are 4-20 real seconds, shortened by the Crafting skill (up to 40% at 100). One job at a time.
+  - Moving 0.5 m, attacking, being hurt or dying cancels a job. The inputs are taken only when it finishes, so a
+    cancelled job costs nothing. Every check runs again at the end.
+- **Stations** [ASSUMPTION]:
+  - A station counts within 4 m, only on a plot you own. Group members cannot use your stations yet.
+  - Like the Core, stations go only on your own plot in an Anchor.
+- **Special pieces** (Chest, Bank, Core, Workbench, Workshop):
+  - Each costs one crafted item, which placing uses up.
+  - Salvaging one with at least half its health gives the item back; below that, nothing [ASSUMPTION].
+  - Repairing one costs materials (`repair_cost`, the old raw cost), never the item.
+  - Item weights [ASSUMPTION]: Workbench 8 kg, Workshop 15, Chest 5, Bank 20, Core 15. With 30 kg of carry, a Bank or Core
+    leaves little room for anything else.
+- **Repair** (owner ruling: materials, wears out):
+  - At a Workbench, a full repair costs `repairs[item]` (for example, a bow costs 3 wood and a pistol 2 steel and 1 part)
+    [ASSUMPTION] and takes 5 s.
+  - Each repair lowers maximum uses by 10% of the base, linearly. After 9 repairs it cannot be repaired again: "worn out
+    for good".
+  - A weapon that is not worn cannot be repaired.
+- **Rare Echo drops** (owner ruling) [ASSUMPTION, every number]:
+  - **Echo shard**: +10% damage per level, up to 3 levels.
+  - **Echo sinew**: +25% of base uses per level, up to 4 levels.
+  - Either is used on a weapon at a Workbench and takes 4 s.
+  - Chance a kill drops one, by stage: 2%, 5%, 12%, 30%, 70%, 100% (Apex). Sinew is twice as likely as shard.
+  - They drop into the same pile as the Catalyst.
+- **Weapon condition** (repairs, durability levels, damage levels) is saved with the item and travels with it through
+  banks, chests, bodies and drops. Old saves without it load as zero.
+- **Keys:** C opens the crafting panel. The mouse wheel picks an entry and left mouse starts it. The panel lists every
+  recipe, then a repair line per worn weapon, then an upgrade line per weapon for each upgrade item carried. Entries that
+  can be done now are green; the others are grey with the reason. A bar shows the job's progress.
+- **Test-only:** `sv.Echo.RareDropChance` (forces the rare drop chance; -1 uses the data).
+- **Fixed on the way:** the Workbench and Workshop had no placeholder look, so the dedicated server gave them no collision
+  (they could not be aimed at or salvaged). Validation now checks that every piece has its visual.
+- **Tests:**
+  - Unit: `SolarVoid.Core.M6.Crafting`, `.CraftedPieces`, `.RepairAndUpgrades`, `.ConditionSaves`.
+  - Net: `Scripts\RunCraftTest.ps1`.
 
 ## Milestone 5: Building and destruction (started 2026-12-30)
 

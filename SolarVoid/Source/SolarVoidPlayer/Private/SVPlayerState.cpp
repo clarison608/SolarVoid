@@ -14,7 +14,10 @@ TArray<FSVNetItem> FSVNetItem::From(const FSVInventory& Inventory)
 		Item.Count = Stack.Count;
 		Item.Loaded = Stack.Loaded;
 		Item.Wear = Stack.Wear;
-		Item.MaxUses = FSVGameData::IsGlobalValid() ? FSVGameData::Get().MaxUses(Stack.Item) : 0;
+		Item.MaxUses = FSVGameData::IsGlobalValid() ? FSVGameData::Get().MaxUses(Stack) : 0;
+		Item.Repairs = uint8(FMath::Clamp(Stack.Repairs, 0, 255));
+		Item.Reinforced = uint8(FMath::Clamp(Stack.Reinforced, 0, 255));
+		Item.Honed = uint8(FMath::Clamp(Stack.Honed, 0, 255));
 	}
 	return Out;
 }

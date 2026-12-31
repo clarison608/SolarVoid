@@ -28,6 +28,8 @@ namespace
 		case ESVPieceKind::Bank: return TEXT("bank");
 		case ESVPieceKind::ClaimMarker: return TEXT("claim_marker");
 		case ESVPieceKind::Core: return TEXT("core");
+		case ESVPieceKind::Workbench: return TEXT("workbench");
+		case ESVPieceKind::Workshop: return TEXT("workshop");
 		default: return FName(*FString::Printf(TEXT("building_%s"), *Def.Material.ToString()));
 		}
 	}

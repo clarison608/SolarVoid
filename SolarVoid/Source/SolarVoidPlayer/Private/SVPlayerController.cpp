@@ -15,6 +15,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "SVBuildRules.h"
 #include "SVCharacter.h"
+#include "SVCrafting.h"
 #include "SVGameData.h"
 #include "SolarVoidPlayerLog.h"
 
@@ -75,6 +76,7 @@ void ASVPlayerController::CreateInputObjects()
 	SalvageAction = NewAction(TEXT("IA_Salvage"), false);
 	RepairAction = NewAction(TEXT("IA_Repair"), false);
 	MoveCoreAction = NewAction(TEXT("IA_MoveCore"), false);
+	CraftAction = NewAction(TEXT("IA_Craft"), false);
 	WheelUpAction = NewAction(TEXT("IA_WheelUp"), false);
 	WheelDownAction = NewAction(TEXT("IA_WheelDown"), false);
 
@@ -116,6 +118,7 @@ void ASVPlayerController::CreateInputObjects()
 	MappingContext->MapKey(SalvageAction, EKeys::X);
 	MappingContext->MapKey(RepairAction, EKeys::V);
 	MappingContext->MapKey(MoveCoreAction, EKeys::H);
+	MappingContext->MapKey(CraftAction, EKeys::C);
 	MappingContext->MapKey(WheelUpAction, EKeys::MouseScrollUp);
 	MappingContext->MapKey(WheelDownAction, EKeys::MouseScrollDown);
 
@@ -188,6 +191,7 @@ void ASVPlayerController::SetupInputComponent()
 	Input->BindActionValueLambda(SalvageAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Salvage); } });
 	Input->BindActionValueLambda(RepairAction, ETriggerEvent::Started, [this](const FInputActionValue&) { if (ASVCharacter* C = GetSVCharacter()) { C->RequestStructure(ESVStructureOp::Repair); } });
 	Input->BindActionValueLambda(MoveCoreAction, ETriggerEvent::Started, [this](const FInputActionValue&) { ToggleCoreMove(); });
+	Input->BindActionValueLambda(CraftAction, ETriggerEvent::Started, [this](const FInputActionValue&) { ToggleCraft(); });
 	Input->BindActionValueLambda(WheelUpAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(1); });
 	Input->BindActionValueLambda(WheelDownAction, ETriggerEvent::Started, [this](const FInputActionValue&) { CycleBuild(-1); });
 	Input->BindActionValueLambda(InteractAction, ETriggerEvent::Started, [this](const FInputActionValue&) { Interact(); });
@@ -237,6 +241,7 @@ FName ASVPlayerController::GetPreviewPiece() const
 void ASVPlayerController::ToggleBuild()
 {
 	bBuildMode = !bBuildMode && FSVGameData::IsGlobalValid() && !FSVGameData::Get().Building.Pieces.IsEmpty();
+	bCraftOpen = bCraftOpen && !bBuildMode;
 	if (ASVCharacter* C = GetSVCharacter())
 	{
 		C->CancelCoreMove();
@@ -263,6 +268,12 @@ void ASVPlayerController::ToggleCoreMove()
 
 void ASVPlayerController::CycleBuild(int32 Step)
 {
+	if (bCraftOpen)
+	{
+		const int32 Num = GetCraftEntries().Num();
+		CraftIndex = Num > 0 ? (CraftIndex - Step + Num) % Num : 0; // wheel up moves up the list
+		return;
+	}
 	if (!bBuildMode || !FSVGameData::IsGlobalValid())
 	{
 		return;
@@ -407,6 +418,16 @@ void ASVPlayerController::Fire()
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
+	if (bCraftOpen)
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (Now - LastFireAt >= 0.3)
+		{
+			LastFireAt = Now;
+			DoCraftEntry();
+		}
+		return;
+	}
 	if (bBuildMode || C->IsMovingCore())
 	{
 		// One piece per click: held, the button would place a row.
@@ -638,4 +659,114 @@ void ASVPlayerController::SVKick(const FString& Name)
 void ASVPlayerController::SVMarker()
 {
 	if (ASVCharacter* C = GetSVCharacter()) { C->RequestMarker(); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crafting panel (M6.4). The list is checked here with the same rules the server uses; the server decides.
+
+void ASVPlayerController::ToggleCraft()
+{
+	bCraftOpen = !bCraftOpen && FSVGameData::IsGlobalValid();
+	if (bCraftOpen)
+	{
+		bBuildMode = false;
+		bSheetOpen = false;
+		UpdatePreview();
+	}
+}
+
+TArray<FSVCraftEntry> ASVPlayerController::GetCraftEntries() const
+{
+	TArray<FSVCraftEntry> Out;
+	const ASVCharacter* C = GetSVCharacter();
+	if (!C || !FSVGameData::IsGlobalValid())
+	{
+		return Out;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	FSVInventory Inv;
+	for (const FSVNetItem& N : C->GetInventory())
+	{
+		FSVItemStack& S = Inv.Stacks.AddDefaulted_GetRef();
+		S.Item = N.Item;
+		S.Count = N.Count;
+		S.Loaded = N.Loaded;
+		S.Wear = N.Wear;
+		S.Repairs = N.Repairs;
+		S.Reinforced = N.Reinforced;
+		S.Honed = N.Honed;
+	}
+	const ESVStation Station = C->GetStation();
+	const double CarryKg = C->GetVitals().CarryKg;
+	auto Name = [&Data](FName Item) { const FSVItemDef* D = Data.Items.Find(Item); return D ? D->Name : Item.ToString(); };
+	auto CostText = [&](const TArray<FSVItemCost>& Costs)
+	{
+		TArray<FString> Parts;
+		for (const FSVItemCost& Cost : Costs) { Parts.Add(FString::Printf(TEXT("%d %s"), Cost.Count, *Name(Cost.Item))); }
+		return FString::Join(Parts, TEXT(", "));
+	};
+	for (const FSVRecipeDef& R : Data.Recipes.Recipes)
+	{
+		FSVCraftEntry& E = Out.AddDefaulted_GetRef();
+		E.Kind = 1;
+		E.Recipe = R.Id;
+		E.Label = R.Count > 1 ? FString::Printf(TEXT("%d %s"), R.Count, *Name(R.Output)) : Name(R.Output);
+		FString Why;
+		E.bReady = SolarVoid::Crafting::CanCraft(Data, Inv, R, Station, Data.Player.Slots, CarryKg, Why);
+		E.Detail = E.bReady ? FString::Printf(TEXT("%s (%.0f s)"), *CostText(R.Inputs), R.TimeS) : FString::Printf(TEXT("%s - %s"), *CostText(R.Inputs), *Why);
+	}
+	for (int32 Slot = 0; Slot < Inv.Stacks.Num(); ++Slot)
+	{
+		const FSVItemStack& S = Inv.Stacks[Slot];
+		if (Data.MaxUses(S.Item) <= 0)
+		{
+			continue;
+		}
+		if (S.Wear > 0)
+		{
+			FSVCraftEntry& E = Out.AddDefaulted_GetRef();
+			E.Kind = 2;
+			E.Slot = Slot;
+			E.Label = FString::Printf(TEXT("Repair %s (%d/%d uses left)"), *Name(S.Item), FMath::Max(0, Data.MaxUses(S) - S.Wear), Data.MaxUses(S));
+			FString Why;
+			E.bReady = SolarVoid::Crafting::CanRepair(Data, Inv, Slot, Station, Why);
+			const TArray<FSVItemCost>* Cost = SolarVoid::Crafting::RepairCost(Data, S.Item);
+			E.Detail = FString::Printf(TEXT("%s%s"), Cost ? *CostText(*Cost) : TEXT(""), E.bReady ? *FString::Printf(TEXT("; each repair costs %.0f%% of its uses for good"), Data.Recipes.RepairMaxLoss * 100.0) : *(TEXT(" - ") + Why));
+		}
+		for (const FSVItemDef& Up : Data.Items.Items)
+		{
+			if (Up.Kind != ESVItemKind::Upgrade || Inv.Count(Up.Id) <= 0)
+			{
+				continue;
+			}
+			FSVCraftEntry& E = Out.AddDefaulted_GetRef();
+			E.Kind = 3;
+			E.Slot = Slot;
+			E.Upgrade = Up.Id;
+			const int32 Level = Up.UpgradeEffect == ESVUpgradeEffect::Damage ? S.Honed : S.Reinforced;
+			E.Label = FString::Printf(TEXT("%s on %s (%d/%d)"), *Up.Name, *Name(S.Item), Level, Up.UpgradeMax);
+			FString Why;
+			E.bReady = SolarVoid::Crafting::CanUpgrade(Data, Inv, Up.Id, Slot, Station, Why);
+			E.Detail = E.bReady ? FString::Printf(TEXT("+%.0f%% %s"), Up.UpgradeStep * 100.0, Up.UpgradeEffect == ESVUpgradeEffect::Damage ? TEXT("damage") : TEXT("uses")) : Why;
+		}
+	}
+	return Out;
+}
+
+void ASVPlayerController::DoCraftEntry()
+{
+	ASVCharacter* C = GetSVCharacter();
+	const TArray<FSVCraftEntry> Entries = GetCraftEntries();
+	if (!C || !Entries.IsValidIndex(CraftIndex))
+	{
+		return;
+	}
+	const FSVCraftEntry& E = Entries[CraftIndex];
+	switch (E.Kind)
+	{
+	case 1: C->RequestCraft(E.Recipe); break;
+	case 2: C->RequestRepair(E.Slot); break;
+	case 3: C->RequestUpgrade(E.Upgrade, E.Slot); break;
+	default: break;
+	}
 }

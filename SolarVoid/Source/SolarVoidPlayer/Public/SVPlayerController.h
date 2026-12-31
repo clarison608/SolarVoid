@@ -22,11 +22,27 @@ struct FInputActionValue;
  * H starts moving your Core (the one in view): its outline follows the view, green where it fits and red where not; left
  * mouse moves it there (only if it fits; the Core stays put until then), R turns it, H again cancels.
  * Number keys depend on what is open:
- *   normal: 1-3 equip knife / heavy melee / rifle (data order), 4 use Catalyst, 5 eat, 6 drink, 7 put the weapon away;
+ *   normal: 1-3 cycle the carried weapons with that key (1 melee, 2 bow/pistol/shotgun, 3 rifles), 4 use Catalyst, 5 eat,
+ *           6 drink, 7 put the weapon away;
  *   sheet:  1-3 pick an offered ability, or raise the rank of ability 1-3 when nothing is offered;
  *   bank:   1 deposit everything, 2 withdraw everything, 3 deposit all Catalyst, 4 withdraw all Catalyst.
+ * Crafting (M6.4): C opens the crafting panel: the mouse wheel picks a recipe, repair or upgrade and left mouse starts it.
+ * Moving, attacking or being hurt stops a craft (nothing is lost).
  * When dead: Space or E asks to respawn.
  */
+/** M6.4: one line of the crafting panel. Kind 1 craft a recipe, 2 repair the weapon in Slot, 3 use Upgrade on it. */
+struct SOLARVOIDPLAYER_API FSVCraftEntry
+{
+	uint8 Kind = 1;
+	FName Recipe;
+	FName Upgrade;
+	int32 Slot = INDEX_NONE;
+	FString Label;
+	/** Its cost, or why it cannot be done now. */
+	FString Detail;
+	bool bReady = false;
+};
+
 UCLASS()
 class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController
 {
@@ -59,6 +75,13 @@ public:
 	UFUNCTION(Exec) void SVMarker();
 
 	bool IsSheetOpen() const { return bSheetOpen; }
+	/** M6.4 crafting panel. */
+	bool IsCraftOpen() const { return bCraftOpen; }
+	int32 GetCraftIndex() const { return CraftIndex; }
+	/** What the panel lists now: every recipe, then repairs and upgrades for the weapons carried, checked like the server does. */
+	TArray<FSVCraftEntry> GetCraftEntries() const;
+	void ToggleCraft();
+	void DoCraftEntry();
 	/** M5 build mode: the piece being placed (none when off) and its yaw. */
 	FName GetBuildPiece() const;
 	bool IsBuildMode() const { return bBuildMode; }
@@ -126,6 +149,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> SalvageAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RepairAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveCoreAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> CraftAction;
 	/** Outline colours: fits (green) and does not fit or not checked yet (red). */
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewOk;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PreviewBad;
@@ -141,6 +165,8 @@ private:
 	double LastPlacementCheckAt = -1000.0;
 
 	bool bSheetOpen = false;
+	bool bCraftOpen = false;
+	int32 CraftIndex = 0;
 	double LastFireAt = -1000.0;
 	double LogoutConfirmUntil = 0.0;
 };

@@ -8,6 +8,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/OverlapResult.h"
+#include "SVCrafting.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -112,6 +113,8 @@ void ASVCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetSkills, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, FarsightUntil, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, ReloadUntil, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetStation, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ASVCharacter, NetCraft, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetAlignment, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetPvpFlags, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ASVCharacter, NetGroup, COND_OwnerOnly);
@@ -603,6 +606,23 @@ void ASVCharacter::ServerTick(float DeltaSeconds)
 	{
 		SendPulse();
 	}
+	// M6.4 crafting: the station in reach (for the owner's panel), and the job: moving away cancels it, time finishes it.
+	if (Now >= NextStationCheck)
+	{
+		NextStationCheck = Now + 0.5;
+		NetStation = uint8(StationHere());
+	}
+	if (CraftKind != 0)
+	{
+		if (FVector::Dist2D(GetActorLocation(), CraftFrom) > Data.Recipes.CancelMoveM * CmPerM)
+		{
+			CancelCraft(TEXT("You moved: crafting stopped"));
+		}
+		else if (Now >= CraftUntil)
+		{
+			FinishCraft();
+		}
+	}
 	if (Now >= NextPublish)
 	{
 		NextPublish = Now + 0.1;
@@ -719,6 +739,7 @@ void ASVCharacter::ServerKill(const FString& Cause, const FString& KillerKey)
 	{
 		return;
 	}
+	CancelCraft(TEXT("Crafting stopped"));
 	bDead = true;
 	bSprinting = false;
 	Vitals.Health = 0.0;
@@ -740,6 +761,7 @@ void ASVCharacter::SVApplyHit(const FSVHit& Hit)
 	}
 	// Brace (GAME_SPEC 7.3): never above max_damage_reduction.
 	Vitals.Health -= Hit.Damage * GetDamageTakenMultiplier();
+	CancelCraft(TEXT("You were hurt: crafting stopped")); // M6.4
 	LastDamageCause = Hit.Cause;
 	if (Vitals.Health <= 0.0)
 	{
@@ -841,6 +863,7 @@ void ASVCharacter::ServerAttack_Implementation(FVector_NetQuantize Origin, FVect
 	{
 		return;
 	}
+	CancelCraft(TEXT("Crafting stopped")); // M6.4: attacking stops a craft
 	const FSVGameData& Data = FSVGameData::Get();
 	FSVItemStack* Stack = nullptr;
 	const FSVWeaponDef* Weapon = EquippedWeapon(&Stack);
@@ -1001,6 +1024,10 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 	const bool bBehind = FVector::DotProduct(Target->GetActorForwardVector().GetSafeNormal2D(), ToTarget) >= FMath::Cos(FMath::DegreesToRadians(Data.Weapons.BehindAngleDeg * 0.5));
 	const bool bUnaware = !Hittable->SVIsHunting(GetController());
 	double Damage = Weapon.Damage * SolarVoid::PlayerRules::MeleeDamageMultiplier(Data, Attributes) * SkillBonus(SkillMelee, TEXT("melee_damage"));
+	{
+		const int32 InHand = Inventory.FindUsable(Data, Equipped);
+		Damage *= Inventory.Stacks.IsValidIndex(InHand) ? Data.DamageMultiplier(Inventory.Stacks[InHand]) : 1.0; // M6.4 damage upgrades
+	}
 	ESVHitMethod Method = ESVHitMethod::Melee;
 	if (Weapon.BehindMultiplier > 1.0 && bBehind && bUnaware && !bRunning)
 	{
@@ -1061,7 +1088,7 @@ void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, c
 		{
 			Same->Hit = Hit;
 		}
-		Same->Damage += Weapon.Damage;
+		Same->Damage += Weapon.Damage * Data.DamageMultiplier(Stack); // M6.4 damage upgrades
 	}
 	MakeNoise(Weapon.NoiseM);
 	PublishInventory();
@@ -2210,4 +2237,183 @@ void ASVCharacter::ServerMarker_Implementation(FVector_NetQuantize Origin, FVect
 	{
 		Services->PlaceMarker(*this, Where);
 	}
+}
+
+// M6.4 crafting (GAME_SPEC 8, owner rulings): one timed job at a time; the inputs are taken only when it finishes, so a
+// cancelled job loses nothing. Every check runs again at the end.
+ESVStation ASVCharacter::StationHere() const
+{
+	return Services && Services->StationNear ? Services->StationNear(*this) : ESVStation::Hand;
+}
+
+void ASVCharacter::StartCraftJob(uint8 Kind, double Seconds, const FString& What)
+{
+	CraftKind = Kind;
+	CraftFrom = GetActorLocation();
+	CraftUntil = ServerNow() + Seconds;
+	NetCraft.Kind = Kind;
+	NetCraft.What = What;
+	NetCraft.Until = float(CraftUntil);
+	NetCraft.Seconds = float(Seconds);
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVCraft: %s started %s (%.1f s)"), *PlayerKey, *What, Seconds);
+}
+
+void ASVCharacter::CancelCraft(const FString& Why)
+{
+	if (CraftKind == 0)
+	{
+		return;
+	}
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVCraft: %s cancelled %s: %s"), *PlayerKey, *NetCraft.What, *Why);
+	CraftKind = 0;
+	NetCraft = FSVNetCraft();
+	ClientNotice(Why);
+}
+
+void ASVCharacter::ServerCraft_Implementation(FName Recipe)
+{
+	if (!ConsumeRequest() || bDead || !bLoaded)
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const FSVRecipeDef* Def = Data.Recipes.Find(Recipe);
+	if (!Def)
+	{
+		Refuse(FString::Printf(TEXT("asked for recipe %s, which does not exist"), *Recipe.ToString()));
+		return;
+	}
+	if (CraftKind != 0)
+	{
+		ClientNotice(TEXT("Already crafting"));
+		return;
+	}
+	FString Why;
+	if (!SolarVoid::Crafting::CanCraft(Data, Inventory, *Def, StationHere(), Data.Player.Slots, SolarVoid::PlayerRules::CarryKg(Data, Attributes), Why))
+	{
+		ClientNotice(Why);
+		return;
+	}
+	CraftRecipe = Recipe;
+	const FSVItemDef* Out = Data.Items.Find(Def->Output);
+	const FString What = Def->Count > 1 ? FString::Printf(TEXT("%d %s"), Def->Count, Out ? *Out->Name : *Def->Output.ToString()) : (Out ? Out->Name : Def->Output.ToString());
+	StartCraftJob(1, SolarVoid::Crafting::CraftSeconds(*Def, SkillReduction(TEXT("crafting"), TEXT("crafting_time"))), What);
+}
+
+void ASVCharacter::ServerRepairItem_Implementation(int32 Slot)
+{
+	if (!ConsumeRequest() || bDead || !bLoaded)
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	if (CraftKind != 0)
+	{
+		ClientNotice(TEXT("Already crafting"));
+		return;
+	}
+	if (!Inventory.Stacks.IsValidIndex(Slot))
+	{
+		Refuse(TEXT("asked to repair a slot it does not have"));
+		return;
+	}
+	FString Why;
+	if (!SolarVoid::Crafting::CanRepair(Data, Inventory, Slot, StationHere(), Why))
+	{
+		ClientNotice(Why);
+		return;
+	}
+	CraftSlot = Slot;
+	CraftItem = Inventory.Stacks[Slot].Item;
+	const FSVItemDef* Def = Data.Items.Find(CraftItem);
+	StartCraftJob(2, Data.Recipes.RepairTimeS * SkillReduction(TEXT("crafting"), TEXT("crafting_time")), FString::Printf(TEXT("repairing your %s"), Def ? *Def->Name : *CraftItem.ToString()));
+}
+
+void ASVCharacter::ServerUpgradeItem_Implementation(FName Upgrade, int32 Slot)
+{
+	if (!ConsumeRequest() || bDead || !bLoaded)
+	{
+		return;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	if (CraftKind != 0)
+	{
+		ClientNotice(TEXT("Already crafting"));
+		return;
+	}
+	if (!Inventory.Stacks.IsValidIndex(Slot) || !Data.Items.Find(Upgrade))
+	{
+		Refuse(TEXT("asked to upgrade a slot it does not have or with no such item"));
+		return;
+	}
+	FString Why;
+	if (!SolarVoid::Crafting::CanUpgrade(Data, Inventory, Upgrade, Slot, StationHere(), Why))
+	{
+		ClientNotice(Why);
+		return;
+	}
+	CraftSlot = Slot;
+	CraftItem = Inventory.Stacks[Slot].Item;
+	CraftUpgrade = Upgrade;
+	const FSVItemDef* Def = Data.Items.Find(CraftItem);
+	StartCraftJob(3, Data.Recipes.UpgradeTimeS * SkillReduction(TEXT("crafting"), TEXT("crafting_time")),
+		FString::Printf(TEXT("%s on your %s"), *Data.Items.Find(Upgrade)->Name, Def ? *Def->Name : *CraftItem.ToString()));
+}
+
+void ASVCharacter::ServerCancelCraft_Implementation()
+{
+	if (ConsumeRequest())
+	{
+		CancelCraft(TEXT("Crafting stopped"));
+	}
+}
+
+void ASVCharacter::FinishCraft()
+{
+	const FSVGameData& Data = FSVGameData::Get();
+	const uint8 Kind = CraftKind;
+	const FString What = NetCraft.What;
+	CraftKind = 0;
+	NetCraft = FSVNetCraft();
+	if (bDead)
+	{
+		return;
+	}
+	const ESVStation Station = StationHere();
+	FString Why;
+	bool bDone = false;
+	uint32 Key = 0;
+	if (Kind == 1)
+	{
+		const FSVRecipeDef* Def = Data.Recipes.Find(CraftRecipe);
+		bDone = Def && SolarVoid::Crafting::Craft(Data, Inventory, *Def, Station, Data.Player.Slots, SolarVoid::PlayerRules::CarryKg(Data, Attributes), Why);
+		Key = GetTypeHash(CraftRecipe);
+	}
+	else
+	{
+		// The item must still be in the same slot (it may have been dropped, banked or moved meanwhile).
+		if (!Inventory.Stacks.IsValidIndex(CraftSlot) || Inventory.Stacks[CraftSlot].Item != CraftItem)
+		{
+			Why = TEXT("The item is no longer there");
+		}
+		else if (Kind == 2)
+		{
+			bDone = SolarVoid::Crafting::Repair(Data, Inventory, CraftSlot, Station, Why);
+		}
+		else
+		{
+			bDone = SolarVoid::Crafting::UpgradeItem(Data, Inventory, CraftUpgrade, CraftSlot, Station, Why);
+		}
+		Key = HashCombine(GetTypeHash(CraftItem), uint32(Kind) * 7919u + uint32(CraftSlot));
+	}
+	if (!bDone)
+	{
+		UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVCraft: %s could not finish %s: %s"), *PlayerKey, *What, *Why);
+		ClientNotice(Why);
+		return;
+	}
+	const double Gained = ServerSkillGain(TEXT("crafting"), TEXT("crafting_item"), Key);
+	UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVCraft: %s finished %s (crafting +%.3f)"), *PlayerKey, *What, Gained);
+	ClientNotice(FString::Printf(TEXT("Done: %s"), *What));
+	PublishInventory();
 }

@@ -113,6 +113,8 @@ public:
 	bool IsAnchor(const FZoneCoord& Zone) const;
 	/** M5 (owner ruling: Echoes in an Anchor are drawn to base Cores): the standing Core nearest At, if At is in an Anchor zone. */
 	bool NearestAnchorCore(const FVector& AtCm, FVector& OutCm) const;
+	/** M6.4: the best crafting station (Workbench, Workshop) within reach that stands on a plot this player owns; Hand if none. */
+	ESVStation StationNear(const FString& Player, const FVector& AtCm, double ReachCm) const;
 	/** Plot index at a world point in an Anchor, or INDEX_NONE. */
 	int32 PlotAt(const FVector& WorldCm, FZoneCoord* OutZone = nullptr) const;
 	const FSVPlotState* FindPlot(const FZoneCoord& Zone, int32 Index) const;

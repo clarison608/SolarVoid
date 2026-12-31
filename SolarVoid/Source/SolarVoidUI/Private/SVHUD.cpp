@@ -475,8 +475,52 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		}
 		Panel.Add(TEXT(""));
 		Panel.Add(TEXT("Keys: 1 melee, 2 bow/pistol/shotgun, 3 rifles (again to switch), 4 Catalyst, 5 eat, 6 drink, 7 holster, R reload, E use, Shift sprint, Ctrl crouch"));
-		Panel.Add(TEXT("Group: T invite the player in front, Y accept, M marker; console SVInvite/SVAccept/SVLeave/SVKick <name>"));
+		Panel.Add(TEXT("Group: T invite the player in front, Y accept, M marker; C crafting; console SVInvite/SVAccept/SVLeave/SVKick <name>"));
 		DrawPanel(Panel, 0.0f, Canvas->ClipY * 0.15f, Amber, true);
+	}
+
+	// M6.4 crafting: the job under way (always), and the panel (C).
+	const FSVNetCraft& Job = Body.GetCraft();
+	if (Job.Kind != 0)
+	{
+		const double Left = FMath::Max(0.0, double(Job.Until) - ServerNow);
+		DrawBar((Canvas->ClipX - 360.0f) * 0.5f, Canvas->ClipY * 0.74f, 360.0f, FString::Printf(TEXT("Crafting %s  %.1f s  (moving stops it)"), *Job.What, Left),
+			FMath::Max(0.0, double(Job.Seconds) - Left), FMath::Max(0.1, double(Job.Seconds)), FLinearColor(0.9f, 0.7f, 0.3f));
+	}
+	if (PC && PC->IsCraftOpen() && FSVGameData::IsGlobalValid())
+	{
+		const TArray<FSVCraftEntry> Entries = PC->GetCraftEntries();
+		const int32 Selected = Entries.IsEmpty() ? 0 : FMath::Clamp(PC->GetCraftIndex(), 0, Entries.Num() - 1);
+		const ESVStation Station = Body.GetStation();
+		TArray<FString> Lines;
+		TArray<FLinearColor> Colours;
+		Lines.Add(FString::Printf(TEXT("CRAFTING  -  at %s    wheel: choose   click: make   C: close"),
+			Station == ESVStation::Workshop ? TEXT("a Workshop") : Station == ESVStation::Workbench ? TEXT("a Workbench") : TEXT("hand (no station in reach on your plot)")));
+		Colours.Add(Amber);
+		// A window of the list around the selection, so long lists fit.
+		const int32 Window = 18;
+		const int32 First = FMath::Clamp(Selected - Window / 2, 0, FMath::Max(0, Entries.Num() - Window));
+		for (int32 I = First; I < FMath::Min(Entries.Num(), First + Window); ++I)
+		{
+			const FSVCraftEntry& E = Entries[I];
+			Lines.Add(FString::Printf(TEXT("%s %s  -  %s"), I == Selected ? TEXT(">") : TEXT(" "), *E.Label, *E.Detail));
+			Colours.Add(E.bReady ? FLinearColor(0.4f, 1.0f, 0.5f) : FLinearColor(0.6f, 0.6f, 0.6f));
+		}
+		float MaxW = 0.0f;
+		for (const FString& Line : Lines)
+		{
+			float W = 0.0f;
+			float H = 0.0f;
+			GetTextSize(Line, W, H, GEngine->GetMediumFont());
+			MaxW = FMath::Max(MaxW, W);
+		}
+		const float Left = (Canvas->ClipX - MaxW) * 0.5f - 12.0f;
+		const float Top = Canvas->ClipY * 0.12f;
+		DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.75f), Left, Top, MaxW + 24.0f, Lines.Num() * LineH + 16.0f);
+		for (int32 I = 0; I < Lines.Num(); ++I)
+		{
+			DrawText(Lines[I], Colours[I], Left + 12.0f, Top + 8.0f + I * LineH, GEngine->GetMediumFont());
+		}
 	}
 }
 

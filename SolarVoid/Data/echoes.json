@@ -4,6 +4,11 @@
   "weak_point_multiplier": 2.0,
   "weak_point_top_fraction": 0.2,
   "max_stage_enabled": 6,
+  "rare_drops": {
+    "notes": "M6.4 (owner ruling): besides Catalyst, a killed Echo may drop one rare item used on weapons (items.json kind upgrade). chance_by_stage[stage-1] is the chance a kill of that stage drops one; the item is picked by weight. [ASSUMPTION] every number.",
+    "chance_by_stage": [0.02, 0.05, 0.12, 0.3, 0.7, 1.0],
+    "items": [ { "item": "echo_shard", "weight": 1 }, { "item": "echo_sinew", "weight": 2 } ]
+  },
   "stages": [
     { "stage": 1, "name": "Faint",   "biomass": 0,    "hp": 60,   "armour": 0.0,  "damage": 8,   "speed_mps": 2.0, "catalyst": 1,   "visual_id": "echo_stage_1", "capsule_radius_cm": 34, "capsule_half_height_cm": 90, "structure_multiplier": 1.0 },
     { "stage": 2, "name": "Walker",  "biomass": 10,   "hp": 110,  "armour": 0.0,  "damage": 14,  "speed_mps": 4.5, "catalyst": 3,   "visual_id": "echo_stage_2", "capsule_radius_cm": 38, "capsule_half_height_cm": 100, "structure_multiplier": 1.0 },

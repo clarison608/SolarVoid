@@ -41,6 +41,9 @@ namespace
 			J->SetNumberField(TEXT("count"), S.Count);
 			if (S.Loaded > 0) { J->SetNumberField(TEXT("loaded"), S.Loaded); }
 			if (S.Wear > 0) { J->SetNumberField(TEXT("wear"), S.Wear); }
+			if (S.Repairs > 0) { J->SetNumberField(TEXT("repairs"), S.Repairs); }
+			if (S.Reinforced > 0) { J->SetNumberField(TEXT("reinforced"), S.Reinforced); }
+			if (S.Honed > 0) { J->SetNumberField(TEXT("honed"), S.Honed); }
 			Stacks.Add(MakeShared<FJsonValueObject>(J));
 		}
 		O->SetArrayField(TEXT("stacks"), Stacks);
@@ -71,6 +74,13 @@ namespace
 			double Wear = 0.0;
 			(*J)->TryGetNumberField(TEXT("wear"), Wear);
 			S.Wear = FMath::Max(0, int32(Wear));
+			double Repairs = 0.0, Reinforced = 0.0, Honed = 0.0;
+			(*J)->TryGetNumberField(TEXT("repairs"), Repairs);
+			(*J)->TryGetNumberField(TEXT("reinforced"), Reinforced);
+			(*J)->TryGetNumberField(TEXT("honed"), Honed);
+			S.Repairs = FMath::Max(0, int32(Repairs));
+			S.Reinforced = FMath::Max(0, int32(Reinforced));
+			S.Honed = FMath::Max(0, int32(Honed));
 			// Items removed from the data since the save are dropped rather than kept as unknown things.
 			if (Data.Items.Find(S.Item) && S.Count > 0)
 			{

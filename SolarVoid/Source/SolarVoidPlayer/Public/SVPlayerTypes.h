@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "SVGameData.h"
 #include "SVInventory.h"
 #include "SVPlayerTypes.generated.h"
 
@@ -20,9 +21,30 @@ struct SOLARVOIDPLAYER_API FSVNetItem
 	/** Uses had and uses it has in all (0 = no durability), GAME_SPEC 8. */
 	UPROPERTY() int32 Wear = 0;
 	UPROPERTY() int32 MaxUses = 0;
+	/** M6.4: times repaired, durability and damage upgrade levels. */
+	UPROPERTY() uint8 Repairs = 0;
+	UPROPERTY() uint8 Reinforced = 0;
+	UPROPERTY() uint8 Honed = 0;
 
-	bool operator==(const FSVNetItem& O) const { return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear && MaxUses == O.MaxUses; }
+	bool operator==(const FSVNetItem& O) const
+	{
+		return Item == O.Item && Count == O.Count && Loaded == O.Loaded && Wear == O.Wear && MaxUses == O.MaxUses && Repairs == O.Repairs && Reinforced == O.Reinforced && Honed == O.Honed;
+	}
 	static TArray<FSVNetItem> From(const FSVInventory& Inventory);
+};
+
+/** M6.4: the crafting job the owner sees (progress bar). */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVNetCraft
+{
+	GENERATED_BODY()
+
+	/** 0 none, 1 craft, 2 repair, 3 upgrade. */
+	UPROPERTY() uint8 Kind = 0;
+	UPROPERTY() FString What;
+	/** Server time it finishes, and how long it takes in all. */
+	UPROPERTY() float Until = 0.0f;
+	UPROPERTY() float Seconds = 0.0f;
 };
 
 /** Survival stats for the owner's HUD, rounded so they do not replicate every frame. */
@@ -191,4 +213,6 @@ struct SOLARVOIDPLAYER_API FSVPlayerServices
 	TFunction<void(const FVector& At, double RadiusCm, TArray<FVector>& Out)> EchoesNear;
 	/** M6.3 Scavenging: one more roll from a fresh loot box's table, added to it. True if anything was added. */
 	TFunction<bool(class ASVLootContainer& Box)> ExtraLootRoll;
+	/** M6.4: the best crafting station within recipes.json station_reach_m on a plot this player owns. */
+	TFunction<ESVStation(const ASVCharacter& Body)> StationNear;
 };

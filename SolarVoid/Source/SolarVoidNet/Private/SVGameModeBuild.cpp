@@ -172,10 +172,17 @@ void ASVGameMode::BindBuild()
 		const TArray<FSVItemStack> More = SolarVoid::Loot::Roll(Data, One, Box.ExtraRollSeed ^ 0x9e3779b97f4a7c15ull);
 		for (const FSVItemStack& S : More)
 		{
-			Box.GetContents().Add(Data, S.Item, S.Count, -1, -1.0, 0, S.Wear);
+			{ FSVItemStack Copy = S; Copy.Loaded = 0; Box.GetContents().AddStack(Data, Copy, S.Count, -1, -1.0); }
 		}
 		Box.ServerContentsChanged();
 		return !More.IsEmpty();
+	};
+	// M6.4: crafting stations within reach on a plot the player owns.
+	Services->StationNear = [WeakThis](const ASVCharacter& Body)
+	{
+		const ASVGameMode* Self = WeakThis.Get();
+		const USVBuildSubsystem* Build = Self ? Self->GetWorld()->GetSubsystem<USVBuildSubsystem>() : nullptr;
+		return Build && Build->IsRunning() ? Build->StationNear(Body.GetPlayerKey(), Body.GetActorLocation(), FSVGameData::Get().Recipes.StationReachM * 100.0) : ESVStation::Hand;
 	};
 }
 
@@ -287,6 +294,11 @@ void ASVGameMode::HandleStructureOp(ASVCharacter& Body, ESVStructureOp Op, const
 	int32 Id = INDEX_NONE;
 	if (!Build->PieceInFront(Eye, Dir, Data.Building.BuildReachM * Cm, Zone, Id))
 	{
+		FHitResult Hit;
+		FCollisionObjectQueryParams Objects(ECC_WorldStatic);
+		const bool bHit = GetWorld()->LineTraceSingleByObjectType(Hit, Eye, Eye + Dir * Data.Building.BuildReachM * Cm, Objects);
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVBuildAim: %s found no piece in view (eye %s, dir %s; hit %s / %s at %.0f cm)"), *Body.GetPlayerKey(), *Eye.ToCompactString(), *Dir.ToCompactString(),
+			bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"), bHit && Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("-"), bHit ? Hit.Distance : 0.0f);
 		Body.ClientNotice(TEXT("No built piece in view"));
 		return;
 	}

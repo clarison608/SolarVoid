@@ -937,6 +937,8 @@ void ASVGameMode::HandleZoneCollapsed(const FZoneCoord& Coord)
 
 static TAutoConsoleVariable<float> CVarLifeChance(TEXT("sv.Echo.LifeDropChance"), -1.0f,
 	TEXT("Test: the spare-life drop chance for every Echo killed outside its home zone (-1: echoes.json)."));
+static TAutoConsoleVariable<float> CVarRareChance(TEXT("sv.Echo.RareDropChance"), -1.0f,
+	TEXT("Test: the chance every killed Echo drops a rare upgrade item (-1: echoes.json rare_drops)."));
 
 void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
 {
@@ -1000,6 +1002,20 @@ void ASVGameMode::HandleEchoKilled(const FSVEchoKill& Kill)
 		Drops.Add(Life);
 		++Stats.LivesDropped;
 		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLifeDrop: stage %d Echo killed outside its home zone dropped a spare life at %s"), Kill.Stage, *Kill.Location.ToCompactString());
+	}
+	// M6.4 (owner ruling): a rare item used on weapons, by stage (echoes.json rare_drops).
+	{
+		const float Forced = CVarRareChance.GetValueOnGameThread();
+		const double Roll = Forced >= 0.0f ? (FMath::FRand() < Forced ? 0.0 : 1.0) : FMath::FRand();
+		const FName Rare = Forced >= 0.0f && Roll == 0.0 ? Data.Echoes.RareDropFor(1, -1.0, FMath::FRand()) : Data.Echoes.RareDropFor(Kill.Stage, Roll, FMath::FRand());
+		if (!Rare.IsNone())
+		{
+			FSVItemStack Item;
+			Item.Item = Rare;
+			Item.Count = 1;
+			Drops.Add(Item);
+			UE_LOG(LogSolarVoidNet, Log, TEXT("SVRareDrop: stage %d Echo dropped %s at %s"), Kill.Stage, *Rare.ToString(), *Kill.Location.ToCompactString());
+		}
 	}
 	if (USVLootSubsystem* Loot = GetWorld()->GetSubsystem<USVLootSubsystem>())
 	{

@@ -105,6 +105,11 @@ public:
 
 	void RequestAttack();
 	void RequestReload();
+	/** M6.4 crafting (owning client): make a recipe, repair or upgrade a carried item (by inventory slot), stop the job. */
+	void RequestCraft(FName Recipe) { ServerCraft(Recipe); }
+	void RequestRepair(int32 Slot) { ServerRepairItem(Slot); }
+	void RequestUpgrade(FName Upgrade, int32 Slot) { ServerUpgradeItem(Upgrade, Slot); }
+	void RequestCancelCraft() { ServerCancelCraft(); }
 	void RequestEquip(FName Item);
 	void RequestInteract();
 	void RequestUseItem(FName Item);
@@ -165,6 +170,9 @@ public:
 	bool IsChestOpen() const { return bBankOpen && bChestOpen; }
 	bool IsSprinting() const { return bSprinting; }
 	float GetReloadUntil() const { return ReloadUntil; }
+	/** M6.4: the best crafting station in reach (owner), and the job under way (Kind 0 = none). */
+	ESVStation GetStation() const { return ESVStation(NetStation); }
+	const FSVNetCraft& GetCraft() const { return NetCraft; }
 	/** Timesense: exact seconds left in the zone, while the ability lasts. */
 	bool GetTimesense(double& OutSecondsLeft, FString& OutZone) const;
 	/** The thing in front of the camera that E would use ("Loot box", "Bank"...), or empty. */
@@ -219,6 +227,10 @@ private:
 	/** Server: where a build request from this view lands (the view meets the world, within build_reach_m). */
 	FVector BuildAimPoint(const FVector& From, const FVector& Dir) const;
 	UFUNCTION(Server, Reliable) void ServerCloseStorage();
+	UFUNCTION(Server, Reliable) void ServerCraft(FName Recipe);
+	UFUNCTION(Server, Reliable) void ServerRepairItem(int32 Slot);
+	UFUNCTION(Server, Reliable) void ServerUpgradeItem(FName Upgrade, int32 Slot);
+	UFUNCTION(Server, Reliable) void ServerCancelCraft();
 	/** Checks a claimed view origin against the eyes; returns the one to use. */
 	FVector CheckedOrigin(const FVector& Origin, const TCHAR* What);
 	UFUNCTION() void OnRep_AlignmentTier();
@@ -279,6 +291,8 @@ private:
 	/** Server time Farsight ends (owner: stop moving the body, move the view). */
 	UPROPERTY(Replicated) float FarsightUntil = 0.0f;
 	UPROPERTY(Replicated) float ReloadUntil = 0.0f;
+	UPROPERTY(Replicated) uint8 NetStation = 0;
+	UPROPERTY(Replicated) FSVNetCraft NetCraft;
 	UPROPERTY(Replicated) float NetAlignment = 0.0f;
 	UPROPERTY(Replicated) TArray<FSVNetPvpFlag> NetPvpFlags;
 	UPROPERTY(Replicated) TArray<FSVNetGroupMember> NetGroup;
@@ -321,6 +335,19 @@ private:
 	double PulseUntil = 0.0;
 	double PulseRadiusCm = 0.0;
 	double NextPulseAt = 0.0;
+	/** M6.4: the crafting job (one at a time). Kind 1 craft, 2 repair, 3 upgrade. */
+	uint8 CraftKind = 0;
+	FName CraftRecipe;
+	FName CraftUpgrade;
+	FName CraftItem;
+	int32 CraftSlot = INDEX_NONE;
+	FVector CraftFrom = FVector::ZeroVector;
+	double CraftUntil = 0.0;
+	double NextStationCheck = 0.0;
+	ESVStation StationHere() const;
+	void StartCraftJob(uint8 Kind, double Seconds, const FString& What);
+	void CancelCraft(const FString& Why);
+	void FinishCraft();
 	double NextPublish = 0.0;
 	FString LastDamageCause;
 	int32 BankTransfers = 0;

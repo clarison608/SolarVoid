@@ -284,8 +284,20 @@ struct SOLARVOIDCORE_API FSVEchoSimData
 	double NoiseReportIntervalS = 0.0;
 };
 
+/** An item picked by weight (M6.4 rare Echo drops). */
+struct SOLARVOIDCORE_API FSVWeightedItem
+{
+	FName Item;
+	double Weight = 0.0;
+};
+
 struct SOLARVOIDCORE_API FSVEchoData
 {
+	/** M6.4 (owner ruling): the chance a kill of each stage (index stage - 1) drops one rare item, picked by weight. */
+	TArray<double> RareDropChance;
+	TArray<FSVWeightedItem> RareDrops;
+	/** The rare item a kill of this stage drops for a roll in [0, 1) and a pick in [0, 1), or NAME_None. */
+	FName RareDropFor(int32 Stage, double Roll, double Pick) const;
 	double WeakPointMultiplier = 1.0;
 	/** The top fraction of an Echo's capsule that counts as its weak point (placeholder art has no head). */
 	double WeakPointTopFraction = 0.0;
@@ -523,6 +535,19 @@ enum class ESVItemKind : uint8
 	Explosive,
 	/** M6: a spare life (GAME_SPEC 6.3). Used the moment it is taken; never carried, banked or traded. */
 	Life,
+	/** M6.4: a crafted special piece (Chest, Bank, Core, Workbench, Workshop); placing the piece uses it up. */
+	Placeable,
+	/** M6.4: a rare Echo drop used on a weapon at a Workbench. */
+	Upgrade,
+};
+
+/** M6.4: what an upgrade item does to a weapon. */
+enum class ESVUpgradeEffect : uint8
+{
+	/** + step x the weapon's damage per level. */
+	Damage,
+	/** + step x the weapon's base uses per level. */
+	Durability,
 };
 
 struct SOLARVOIDCORE_API FSVItemDef
@@ -537,6 +562,12 @@ struct SOLARVOIDCORE_API FSVItemDef
 	double Restores = 0.0;
 	/** weapons.json explosives id, for Kind == Explosive. */
 	FName Explosive;
+	/** M6.4, Kind == Placeable: the building.json piece it places. */
+	FName Piece;
+	/** M6.4, Kind == Upgrade. */
+	ESVUpgradeEffect UpgradeEffect = ESVUpgradeEffect::Damage;
+	double UpgradeStep = 0.0;
+	int32 UpgradeMax = 0;
 };
 
 /** A placeholder object in the world: its gameplay size and look. */
@@ -629,6 +660,9 @@ enum class ESVPieceKind : uint8
 	ClaimMarker,
 	/** Owner ruling (M5): the heart of a plot base; if it breaks the base falls apart. */
 	Core,
+	/** M6.4 crafting stations (GAME_SPEC 8: by hand, workbench, workshop). */
+	Workbench,
+	Workshop,
 };
 
 struct SOLARVOIDCORE_API FSVMaterialDef
@@ -672,6 +706,14 @@ struct SOLARVOIDCORE_API FSVPieceDef
 	/** Chests: how many stacks they hold. */
 	int32 Slots = 0;
 	TArray<FSVPieceShape> Shapes;
+	/** M6.4: a special piece is placed with this crafted item (Cost is then just that item) and repaired with RepairCost. */
+	FName Item;
+	TArray<FSVItemCost> RepairCost;
+
+	bool IsCrafted() const { return !Item.IsNone(); }
+	bool IsStation() const { return Kind == ESVPieceKind::Workbench || Kind == ESVPieceKind::Workshop; }
+	/** What repairing it from nothing costs. */
+	const TArray<FSVItemCost>& FullRepairCost() const { return IsCrafted() ? RepairCost : Cost; }
 
 	/** Bounds of all shapes in the piece frame (metres, yaw 0). */
 	FBox LocalBoundsM() const;
@@ -694,6 +736,8 @@ struct SOLARVOIDCORE_API FSVBuildingData
 	double DecayIntervalS = 0.0;
 	double AnchorDamageMultiplier = 1.0;
 	double SalvageFraction = 0.0;
+	/** M6.4: a crafted piece salvaged with at least this fraction of its health gives its item back; below, nothing. */
+	double CraftedSalvageMinHealth = 0.0;
 	double BuildReachM = 0.0;
 	TMap<FName, double> DamageMultipliers;
 	double CollapseWaveS = 0.0;
@@ -723,6 +767,40 @@ struct SOLARVOIDCORE_API FSVBuildingData
 };
 
 /** sun_damage.json (GAME_SPEC 9.4). */
+/** M6.4 crafting levels (GAME_SPEC 8). A higher station also does the work of the lower ones. */
+enum class ESVStation : uint8
+{
+	Hand,
+	Workbench,
+	Workshop,
+};
+
+struct SOLARVOIDCORE_API FSVRecipeDef
+{
+	FName Id;
+	FName Output;
+	int32 Count = 1;
+	ESVStation Station = ESVStation::Hand;
+	double TimeS = 0.0;
+	TArray<FSVItemCost> Inputs;
+};
+
+/** recipes.json (M6.4). */
+struct SOLARVOIDCORE_API FSVRecipeData
+{
+	double StationReachM = 0.0;
+	double CancelMoveM = 0.0;
+	/** Each repair lowers a weapon's maximum uses by this fraction of its base. */
+	double RepairMaxLoss = 0.0;
+	double RepairTimeS = 0.0;
+	double UpgradeTimeS = 0.0;
+	TArray<FSVRecipeDef> Recipes;
+	/** A full repair of each item with durability. */
+	TMap<FName, TArray<FSVItemCost>> Repairs;
+
+	const FSVRecipeDef* Find(FName Id) const { return Recipes.FindByPredicate([Id](const FSVRecipeDef& R) { return R.Id == Id; }); }
+};
+
 struct SOLARVOIDCORE_API FSVSunDamageData
 {
 	double BaseHours = 0.0;
@@ -794,6 +872,7 @@ public:
 	FSVAbilityData Abilities;
 	FSVAlignmentData Alignment;
 	FSVBuildingData Building;
+	FSVRecipeData Recipes;
 	FSVSunDamageData SunDamage;
 
 	/** Files that must exist (without the .json extension). */
@@ -813,6 +892,10 @@ public:
 	const FSVVisualDef* FindVisual(FName Id) const;
 	/** Uses an item has before it breaks, 0 if it has no durability (M6.3). */
 	int32 MaxUses(FName Item) const;
+	/** M6.4: this weapon's uses after its repairs (each - repair_max_loss of the base) and durability upgrades. */
+	int32 MaxUses(const FSVItemStack& Stack) const;
+	/** M6.4: what its damage upgrades multiply a weapon's damage by (1 with none). */
+	double DamageMultiplier(const FSVItemStack& Stack) const;
 	bool IsBroken(const FSVItemStack& Stack) const;
 	const FSVEchoStageDef* FindEchoStage(int32 Stage) const;
 	const FSVLootTable* FindLootTable(FName Id) const;

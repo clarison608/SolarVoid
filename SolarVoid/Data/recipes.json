@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "notes": "Crafting (GAME_SPEC 8, owner rulings M6.4). station: hand (anywhere), workbench or workshop (within station_reach_m of one on a plot you own; a Workshop also does Workbench work). time_s is real seconds, shortened by the Crafting skill (progression.json skills crafting_time); moving more than cancel_move_m, attacking or being hurt cancels a craft with nothing lost. Repairs happen at a Workbench: repairs[item] pays for a full repair, and each repair lowers the weapon's maximum uses by repair_max_loss of its base (it can no longer be repaired once that would reach 0). Upgrades (items.json kind upgrade) are used at a Workbench too. Rifles and the heavy rifle are military: found, not crafted. [ASSUMPTION] every recipe, cost and time.",
+  "station_reach_m": 4.0,
+  "cancel_move_m": 0.5,
+  "repair_max_loss": 0.1,
+  "repair_time_s": 5.0,
+  "upgrade_time_s": 4.0,
+  "recipes": [
+    { "id": "arrows",           "output": "arrow",            "count": 10, "station": "hand",      "time_s": 4,  "inputs": [ { "item": "wood", "count": 3 } ] },
+    { "id": "knife",            "output": "knife",            "count": 1,  "station": "hand",      "time_s": 6,  "inputs": [ { "item": "steel", "count": 2 }, { "item": "wood", "count": 1 } ] },
+    { "id": "workbench",        "output": "workbench",        "count": 1,  "station": "hand",      "time_s": 10, "inputs": [ { "item": "wood", "count": 12 }, { "item": "steel", "count": 2 } ] },
+    { "id": "bow",              "output": "bow",              "count": 1,  "station": "workbench", "time_s": 8,  "inputs": [ { "item": "wood", "count": 6 }, { "item": "steel", "count": 1 } ] },
+    { "id": "heavy_melee",      "output": "heavy_melee",      "count": 1,  "station": "workbench", "time_s": 8,  "inputs": [ { "item": "steel", "count": 4 }, { "item": "wood", "count": 2 } ] },
+    { "id": "chest",            "output": "chest",            "count": 1,  "station": "workbench", "time_s": 6,  "inputs": [ { "item": "wood", "count": 6 } ] },
+    { "id": "pistol_ammo",      "output": "pistol_ammo",      "count": 20, "station": "workbench", "time_s": 5,  "inputs": [ { "item": "steel", "count": 1 }, { "item": "military_parts", "count": 1 } ] },
+    { "id": "shotgun_shells",   "output": "shotgun_shells",   "count": 10, "station": "workbench", "time_s": 5,  "inputs": [ { "item": "steel", "count": 1 }, { "item": "military_parts", "count": 1 } ] },
+    { "id": "workshop",         "output": "workshop",         "count": 1,  "station": "workbench", "time_s": 20, "inputs": [ { "item": "steel", "count": 20 }, { "item": "concrete", "count": 10 }, { "item": "military_parts", "count": 4 } ] },
+    { "id": "pistol",           "output": "pistol",           "count": 1,  "station": "workshop",  "time_s": 12, "inputs": [ { "item": "steel", "count": 6 }, { "item": "military_parts", "count": 2 } ] },
+    { "id": "shotgun",          "output": "shotgun",          "count": 1,  "station": "workshop",  "time_s": 14, "inputs": [ { "item": "steel", "count": 8 }, { "item": "wood", "count": 2 }, { "item": "military_parts", "count": 3 } ] },
+    { "id": "rifle_ammo",       "output": "rifle_ammo",       "count": 30, "station": "workshop",  "time_s": 6,  "inputs": [ { "item": "steel", "count": 2 }, { "item": "military_parts", "count": 2 } ] },
+    { "id": "explosive_charge", "output": "explosive_charge", "count": 1,  "station": "workshop",  "time_s": 10, "inputs": [ { "item": "steel", "count": 2 }, { "item": "military_parts", "count": 3 } ] },
+    { "id": "core",             "output": "core",             "count": 1,  "station": "workshop",  "time_s": 15, "inputs": [ { "item": "steel", "count": 15 }, { "item": "concrete", "count": 10 } ] },
+    { "id": "bank",             "output": "bank",             "count": 1,  "station": "workshop",  "time_s": 20, "inputs": [ { "item": "steel", "count": 30 }, { "item": "military_parts", "count": 4 } ] }
+  ],
+  "repairs": {
+    "knife":       [ { "item": "steel", "count": 1 } ],
+    "heavy_melee": [ { "item": "steel", "count": 2 } ],
+    "bow":         [ { "item": "wood", "count": 3 } ],
+    "pistol":      [ { "item": "steel", "count": 2 }, { "item": "military_parts", "count": 1 } ],
+    "shotgun":     [ { "item": "steel", "count": 3 }, { "item": "military_parts", "count": 1 } ],
+    "rifle":       [ { "item": "steel", "count": 3 }, { "item": "military_parts", "count": 2 } ],
+    "heavy_rifle": [ { "item": "steel", "count": 5 }, { "item": "military_parts", "count": 3 } ]
+  }
+}
