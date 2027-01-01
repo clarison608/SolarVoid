@@ -636,6 +636,10 @@ namespace
 			S.TravelUpdatesPerFrame = R.Int(O, TEXT("travel_updates_per_frame"), C);
 			S.TravelBudgetMs = R.Number(O, TEXT("travel_budget_ms"), C);
 			S.MaxActors = R.Int(O, TEXT("max_actors"), C);
+			S.SendHzFull = R.Number(O, TEXT("send_hz_full"), C);
+			S.SendHzReduced = R.Number(O, TEXT("send_hz_reduced"), C);
+			S.SendHzMin = R.Number(O, TEXT("send_hz_min"), C);
+			if (S.SendHzMin <= 0.0 || S.SendHzReduced < S.SendHzMin || S.SendHzFull < S.SendHzReduced) { R.Error(TEXT("simulation.send_hz_min"), TEXT("thresholds out of order: need 0 < send_hz_min <= send_hz_reduced <= send_hz_full")); }
 			if (S.TravelBudgetMs <= 0.0) { R.Error(TEXT("simulation.travel_budget_ms"), TEXT("must be greater than 0")); }
 			if (S.MaxActors < 1) { R.Error(TEXT("simulation.max_actors"), TEXT("must be at least 1")); }
 			S.NoiseMemoryS = R.Number(O, TEXT("noise_memory_s"), C);
@@ -986,6 +990,12 @@ namespace
 			Out.ProxyCheckS = R.Number(Remote, TEXT("check_s"), TEXT("remote_bodies"));
 			Out.ProxyDriftCm = R.Number(Remote, TEXT("drift_cm"), TEXT("remote_bodies"));
 			if (Out.ProxyCheckS <= 0.0 || Out.ProxyDriftCm <= 0.0) { R.Error(TEXT("remote_bodies"), TEXT("check_s and drift_cm must be above 0")); }
+		}
+		if (const FJsonObj Net = R.Object(Root, TEXT("net"), FString()))
+		{
+			Out.SendHz = R.Number(Net, TEXT("send_hz"), TEXT("net"));
+			Out.MinSendHz = R.Number(Net, TEXT("min_send_hz"), TEXT("net"));
+			if (Out.MinSendHz <= 0.0 || Out.SendHz < Out.MinSendHz) { R.Error(TEXT("net"), TEXT("thresholds out of order: need 0 < min_send_hz <= send_hz")); }
 		}
 	}
 

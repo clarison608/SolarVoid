@@ -76,6 +76,22 @@ bool USVNetCheckSubsystem::SwingAt(APlayerController* PC, ASVCharacter* Body, AS
 		Body->AddMovementInput(To.Size2D() > 1.0 ? -To.GetSafeNormal2D() : FVector(1.0, 0.0, 0.0), 0.6f);
 		return false;
 	}
+	// A third player in the knife's path (within 60 degrees of the target and no farther than it) would take the swing:
+	// the known PvP failure (KNOWN_ISSUES #2) was C's swing at B landing on A, standing 68 cm away beside B. Step away first.
+	for (TActorIterator<ASVCharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It == Body || *It == Other || It->IsDead())
+		{
+			continue;
+		}
+		const FVector ToBystander = It->GetActorLocation() - Body->GetActorLocation();
+		if (ToBystander.Size2D() < To.Size2D() + 60.0 && FVector::DotProduct(ToBystander.GetSafeNormal2D(), To.GetSafeNormal2D()) > 0.5)
+		{
+			const FVector Side = FVector::CrossProduct(To.GetSafeNormal2D(), FVector::UpVector);
+			Body->AddMovementInput(FVector::DotProduct(Side, ToBystander) > 0.0 ? -Side : Side, 0.6f);
+			return false;
+		}
+	}
 	SwingLog -= DeltaTime;
 	if (SwingLog <= 0.0)
 	{

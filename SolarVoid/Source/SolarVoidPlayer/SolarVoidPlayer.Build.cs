@@ -8,5 +8,7 @@ public class SolarVoidPlayer : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "SolarVoidCore", "SolarVoidWorld" });
+		// M7: Iris replication (docs/DECISIONS.md, M7.2).
+		SetupIrisSupport(Target);
 	}
 }

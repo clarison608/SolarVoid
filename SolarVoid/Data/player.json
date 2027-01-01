@@ -52,5 +52,10 @@
     "_note": "Clients: another player's body that stands still on the server but sits more than drift_cm from the place the server sent goes back there; checked every check_s.",
     "check_s": 0.5,
     "drift_cm": 50.0
+  },
+  "net": {
+    "_note": "M7: how often the server sends a player's body to others (the engine default for characters is 100 per second). Movement is smoothed between updates; min_send_hz is the floor while the body is still.",
+    "send_hz": 30.0,
+    "min_send_hz": 5.0
   }
 }

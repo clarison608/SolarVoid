@@ -336,6 +336,9 @@ void USVNetCheckSubsystem::TickCraft(APlayerController* PC, ASVCharacter* Body, 
 		{
 			ArsenalValue = 1.0;
 			CraftAdmin(PC, TEXT("sv.Admin.SetWear me bow 100000"));
+			// A hit stops the 5 s repair (M7.2 regression: an Echo walked up and cancelled it), so clear Echoes nearby first.
+			const FVector M = Body->GetActorLocation() / 100.0;
+			CraftAdmin(PC, FString::Printf(TEXT("sv.Life.ClearEchoes %.1f %.1f 50"), M.X, M.Y));
 		}
 		if (ArsenalValue == 1.0 && StepSeconds > 2.0)
 		{

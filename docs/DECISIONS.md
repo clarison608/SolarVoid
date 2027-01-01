@@ -674,6 +674,89 @@ The owner's rulings for this part are listed under "Vehicle and drone rulings" i
   - `-SVSpawnZone=x,y` spawns players near one zone's centre, so test players can see each other; it falls back to normal spawning once that zone collapses;
   - `-SVZones` turns zones on in any map.
 
+## Milestone 7: Scale and delivery (started 2027-01-01)
+
+### Owner rulings (start of M7)
+
+- **40 players:** stay at 8 real players for now. Tune for 40 on paper (measure the cost per player at 8 and project it),
+  and leave the real 40-player run for a later playtest.
+- **Region borders:** shared border zones. Both servers simulate the zones along a region border, and players there see
+  both sides; not a loading-screen handoff and not separate worlds.
+- **Shared store:** a small local world service that owns an SQLite database (the engine's SQLite plugin); every game
+  server talks to it. It can move to PostgreSQL for production without changing the game servers (GAME_SPEC 11.4).
+- **Delivery:** package a client, add on-demand content chunks from a local test web server, and run the Pixel
+  Streaming trial on this PC's GPU with the cost per player measured. Servers stay the editor in server mode: the
+  Launcher engine cannot package a dedicated server (that needs an engine built from source, left for later).
+
+### M7.1 baseline (before any tuning)
+
+`RunNetTest.ps1 -Players N -Lag 100 -Minutes 10` with the new `SVLoad` server lines (tick rate, game-thread work per
+frame without the idle wait, bytes sent to each player, replicated actors) and `in_kbps` on each bot.
+
+| Players | Busy minute (a town turning): work ms avg / p99 | kbps sent per player avg / max | Replicated actors | Steady (later): work ms avg | kbps avg |
+|---|---|---|---|---|---|
+| 2 | 10.2 / 25.1 | 210 / 368 | 759 | 3.7 | 23-30 |
+| 4 | 13.1 / 30.6 | 268 / 683 | 737 | 5.5 | 73-114 |
+| 6 | 19.9 / 32.1 | 316 / 580 | 782 | 5.4 | 20-29 |
+
+- The busy minutes are the honest worst case: a nearby town turns (about 250 new Echoes) and many life actors are near
+  the players. Later the population thins out and everything is cheap.
+- Straight-line projection to 40 players, busy: about 5 ms + 2.4 ms per player of work = about 100 ms a frame (budget
+  33 ms at 30 Hz), and about 26 kbps more per player for each extra player = about 1,200 kbps each (budget 256).
+  Steady: about 3 ms + 0.4 ms per player = about 19 ms, within budget.
+- What scales with players is replication: every connection is checked against every replicated actor (about 770), and
+  characters (players, people, Echoes) update at the engine's default 100 Hz. M7.2 targets exactly that.
+- 8 players could not be measured: each editor client commits about 1.8 GB and the server about 1.7 GB; with a 2 GB
+  page file, 9 clients ran this PC out of memory (three crashed). The packaged client (M7.5) should be lighter.
+
+### M7.2 tuning for 40 players: my choices
+
+- **Send rates come from data.** Player bodies: `player.json` `net.send_hz` 30, `min_send_hz` 5. People, animals and
+  Echoes: `echoes.json` `simulation.send_hz_full` 10 (full level), `send_hz_reduced` 3, `send_hz_min` 1. Characters
+  were at the engine default of 100 per second; clients already smooth movement between updates.
+  `net.UseAdaptiveNetUpdateFrequency=1` lets an unchanged actor drop towards its floor.
+- **Iris replication is on** (`net.Iris.UseIrisReplication=1`, plugin enabled, `SetupIrisSupport` in the five game
+  modules that replicate; `net.SubObjects.DefaultUseSubObjectReplicationList=1`, which Iris needs). Reasons: its
+  built-in spatial filter and prioritiser cut bandwidth further, and the multi-server proxy for shared border zones
+  (M7.4) needs Iris. Setting the cvar to 0 falls back to the legacy system with no code change.
+- **Measured, 6 bots, 100 ms lag, busy first minutes** (a town turning next to the players):
+
+  | | kbps per player avg / max | server work ms avg / p99 |
+  |---|---|---|
+  | Baseline | 316 / 641 | 19.9 / 32.1 |
+  | Data send rates | 131 / 409 | 12.2 / 32.1 |
+  | + Iris | 62 / 269 | 13.0 / 30.2 |
+
+  Bandwidth is now about a fifth of the baseline, and well inside the 256 kbps budget on average. Projected to 40
+  players (same straight line as M7.1) it is about 250 kbps average in the busiest minutes, at the budget's edge.
+- **Server work did not drop with Iris.** A CPU trace of the server (`RunNetTest.ps1 -ServerTrace`, exported with
+  Unreal Insights `TimingInsights.ExportTimerStatistics`) over the two busy minutes, 6 bots: the game thread is idle
+  about 670 ms of each second; of the work, character movement is the largest part (capsule moves, floor checks,
+  walking physics: about 107 ms/s for about 2,700 movement updates a second, so about 0.04 ms each). Iris
+  replication is about 23 ms/s, the life simulation itself 12 ms/s.
+- **Changes from the trace:** the unused skeletal mesh on players and life characters no longer ticks (mesh work
+  6,300 -> 2,600 calls a second); life characters skip floor checks while standing still (`bAlwaysCheckFloor`
+  false; no measurable gain, since they mostly walk). The busy-minute total did not change measurably
+  (12.5-14.4 ms against 12.8-13.9 ms; that run also moved 11% more characters).
+- **Projection to 40 players, from the parts rather than a straight line.** Life actors are capped at 150
+  (`echoes.json` `simulation.max_actors`), so their movement cannot grow past about 150 x 30 updates a second, about
+  6 ms a frame. Iris replication and players' own movement grow with players: about 5 ms and 0.6 ms a frame at 40.
+  With the fixed cost (about 5 ms) and the simulation (0.4 ms), a busy 40-player minute comes to about 17-20 ms of
+  a 33 ms frame. The M7.1 straight line (about 100 ms) assumed movement grows without limit, which the cap
+  prevents. Still a projection: the real 40-player run waits for a playtest.
+- **Left for later:** with 40 players spread out, the 150-actor cap is shared by more players, so each player sees
+  fewer full-level people and Echoes. If that thins busy towns too much, movement at full level could run below the
+  frame rate (a data tick interval) to afford a higher cap.
+- `RunNetTest.ps1 -ServerTrace` deletes the previous trace first: the engine will not overwrite one, and then
+  silently records nothing.
+- **Regression under Iris** (three full runs, then reruns): every test passed at least once; the failures were
+  test choreography, fixed in the tests: PvP (a third player in the knife's path, KNOWN_ISSUES #2), Loop (a shot fired
+  the instant the body stopped counted as moving on the server: under Iris the reliable shot can arrive before the
+  last unreliable move, so the test stays still 0.5 s first; the server rule is kept, it is fair to real players),
+  Craft (an Echo's hit cancelled the 5 s repair; the test clears Echoes first). One run lost the Wipe test to this
+  PC going to sleep on request (Kernel-Power 187); the regression script now holds the PC awake. Build's frame
+  budget (#4) failed once, as before Iris.
+- `SVLoad` counts replicated actors from the world (the legacy object list is empty under Iris).
 ## Milestone 0: Project setup (2026-12-29)
 - **Dedicated server:**
   - The launcher build of UE 5.8 cannot build a Server target, so the editor binary runs as the dedicated server (`UnrealEditor-Cmd ... -server`). Owner approved.

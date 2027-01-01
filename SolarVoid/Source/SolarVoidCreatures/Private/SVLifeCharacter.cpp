@@ -48,6 +48,11 @@ ASVLifeCharacter::ASVLifeCharacter()
 	GetCharacterMovement()->bImpartBaseVelocityZ = false;
 	GetCapsuleComponent()->SetCollisionProfileName(TEXT("Pawn"));
 	GetMesh()->SetVisibility(false);
+	// M7.2: the unused skeletal mesh ticked 6,000 times a second on a busy server (trace), for nothing: never tick it.
+	GetMesh()->PrimaryComponentTick.bCanEverTick = false;
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	// M7.2: floor checks were the second-largest server cost; skip them while walking on an unchanged floor.
+	GetCharacterMovement()->bAlwaysCheckFloor = false;
 
 	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
 	Body->SetupAttachment(GetCapsuleComponent());

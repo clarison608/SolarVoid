@@ -15,5 +15,7 @@ public class SolarVoidNet : ModuleRules
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "Json" });
+		// M7: Iris replication (docs/DECISIONS.md, M7.2).
+		SetupIrisSupport(Target);
 	}
 }

@@ -186,6 +186,13 @@ void USVNetCheckSubsystem::TickArsenal(APlayerController* PC, ASVCharacter* Body
 		float HitAt = 0.0f;
 		const FString& Hit = Body->GetHitText(HitAt);
 		AActor* Echo = Target.Get();
+		if (FMath::FloorToInt(StepSeconds / 5.0) != FMath::FloorToInt((StepSeconds - DeltaTime) / 5.0))
+		{
+			// Progress line every 5 s, so a stalled step says where it stalls.
+			UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: arsenal step %d at %.0f s: target %s at %.1f m, equipped %s, speed %.0f, last hit '%s'"),
+				Step, StepSeconds, Echo ? *Echo->GetName() : TEXT("none"), Echo ? FVector::Dist2D(Echo->GetActorLocation(), Body->GetActorLocation()) / 100.0 : -1.0,
+				*Body->GetEquipped().ToString(), Body->GetVelocity().Size2D(), *Hit);
+		}
 		if (!Echo)
 		{
 			if (bHadStagesTarget && Hit == TEXT("Kill") && Now - HitAt < 3.0)

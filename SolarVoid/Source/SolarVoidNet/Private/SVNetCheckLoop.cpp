@@ -174,8 +174,14 @@ bool USVNetCheckSubsystem::FightEcho(APlayerController* PC, ASVCharacter* Body, 
 			Body->AddMovementInput(Dir, 1.0f);
 			return false;
 		}
-		// Standing still: the shot counts as a standing shot (moving above 0.5 m/s).
-		if (Body->GetVelocity().Size2D() > 15.0 || ActionCooldown > 0.0)
+		// Standing still: the shot counts as a standing shot (moving above 0.5 m/s). The server judges by its own copy of
+		// the body, so stay still 0.5 s first: under Iris a shot can reach the server before the move that stopped (M7.2).
+		if (Body->GetVelocity().Size2D() > 15.0)
+		{
+			ActionCooldown = FMath::Max(ActionCooldown, 0.5);
+			return false;
+		}
+		if (ActionCooldown > 0.0)
 		{
 			return false;
 		}

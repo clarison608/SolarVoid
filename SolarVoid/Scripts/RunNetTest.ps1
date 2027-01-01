@@ -22,9 +22,10 @@
 #   Scripts\RunNetTest.ps1 -Players 8 -Lag 100 -Minutes 120
 #                                       M4: 8 bot players (SVNetCheckBot.cpp) play for 120 minutes with 100 ms round trip
 #                                       (-PktLag=50 each way); every bot must stay connected and playing to the end, and a 9th
-#                                       player must be refused. Server memory and CPU go to NetTest_Players.csv every minute.
+#                                       player must be refused.
+#   -ServerTrace                        M7: record the server's CPU timers to NetTest_Server.utrace for Unreal Insights. Server memory and CPU go to NetTest_Players.csv every minute.
 # Every run uses fresh accounts (?SVAccount=netc0 / netc1) in Saved\Logs\Scripts\NetTest_Accounts.
-param([switch]$Rendered, [int]$Seconds = 0, [ValidateSet('World', 'Dev')][string]$Map = 'World', [switch]$Collapse, [switch]$Loop, [switch]$Pvp, [switch]$Cheat, [int]$Players = 0, [int]$Lag = 0, [double]$Minutes = 0)
+param([switch]$Rendered, [int]$Seconds = 0, [ValidateSet('World', 'Dev')][string]$Map = 'World', [switch]$Collapse, [switch]$Loop, [switch]$Pvp, [switch]$Cheat, [int]$Players = 0, [int]$Lag = 0, [double]$Minutes = 0, [switch]$ServerTrace)
 $Bots = $Players -gt 0
 if ($Bots -and $Minutes -le 0) { $Minutes = 5 }
 if ($Bots) { $Seconds = [int]($Minutes * 60) }
@@ -54,6 +55,9 @@ $ServerLog = Join-Path $LogDir 'NetTest_Server.log'
 $AccountsDir = Join-Path $LogDir 'NetTest_Accounts'
 Remove-Item $AccountsDir -Recurse -Force -ErrorAction SilentlyContinue
 $ServerArgs = @($UProject, $MapPath, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$ServerLog", "-SVAccountsDir=$AccountsDir") + $ServerExtra + $LagArgs
+# M7: -ServerTrace records the server's CPU timers to Saved/Logs/Scripts/NetTest_Server.utrace (Unreal Insights).
+# The engine will not overwrite an existing trace file (it then records nothing), so remove the last one first.
+if ($ServerTrace) { Remove-Item (Join-Path $LogDir 'NetTest_Server.utrace') -ErrorAction SilentlyContinue; $ServerArgs += @('-trace=cpu,frame', "-tracefile=$(Join-Path $LogDir 'NetTest_Server.utrace')", '-statnamedevents') }
 Remove-Item $ServerLog -ErrorAction SilentlyContinue
 $ServerProc = Start-Process -FilePath $EditorCmd -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
 
@@ -108,7 +112,10 @@ if ($Loop) {
 }
 
 $Extra9 = $null
-if ($Bots) {
+# The "server full" check needs the server full: only with as many bots as server.json max_players.
+$MaxPlayers = (Get-Content (Join-Path $ProjectDir 'Data\server.json') -Raw | ConvertFrom-Json).max_players
+$CheckFull = $Bots -and $Players -ge $MaxPlayers
+if ($CheckFull) {
     # Once every bot is in, a 9th player must be turned away.
     $Deadline = (Get-Date).AddMinutes(5)
     while (@(Select-String -Path $ServerLog -Pattern 'Player joined' -ErrorAction SilentlyContinue).Count -lt $Players -and (Get-Date) -lt $Deadline) { Start-Sleep -Seconds 2 }
@@ -118,7 +125,7 @@ if ($Bots) {
 
 # Wait for the clients to finish (they quit themselves after the check). Bots: sample the server every minute.
 $Csv = Join-Path $LogDir 'NetTest_Players.csv'
-if ($Bots) { 'minute,server_mb,server_cpu_s,clients_running' | Set-Content $Csv }
+if ($Bots) { 'minute,server_mb,server_cpu_s,clients_running,server_commit_mb,client_commit_mb_max,client_commit_mb_total' | Set-Content $Csv }
 $Started = Get-Date
 $NextSample = $Started
 $Deadline = (Get-Date).AddMinutes($(if ($Bots) { $Minutes + 12 } elseif ($Loop -or $Pvp -or $Cheat) { 9 } else { 6 }))
@@ -128,7 +135,10 @@ while (@($Clients | Where-Object { -not $_.Proc.HasExited }).Count -gt 0) {
         $NextSample = $NextSample.AddMinutes(1)
         $ServerProc.Refresh()
         $Running = @($Clients | Where-Object { -not $_.Proc.HasExited }).Count
-        '{0},{1},{2},{3}' -f [int]((Get-Date) - $Started).TotalMinutes, [int]($ServerProc.WorkingSet64 / 1MB), [int]$ServerProc.TotalProcessorTime.TotalSeconds, $Running | Add-Content $Csv
+        # M7: committed memory too (this PC's page file is small: committed memory, not RAM, is what runs out).
+        $Commits = @($Clients | Where-Object { -not $_.Proc.HasExited } | ForEach-Object { $_.Proc.Refresh(); $_.Proc.PrivateMemorySize64 / 1MB })
+        '{0},{1},{2},{3},{4},{5},{6}' -f [int]((Get-Date) - $Started).TotalMinutes, [int]($ServerProc.WorkingSet64 / 1MB), [int]$ServerProc.TotalProcessorTime.TotalSeconds, $Running,
+            [int]($ServerProc.PrivateMemorySize64 / 1MB), [int](($Commits | Measure-Object -Maximum).Maximum), [int](($Commits | Measure-Object -Sum).Sum) | Add-Content $Csv
         if ($ServerProc.HasExited) { Write-Warning 'The server exited during the run.'; break }
     }
     Start-Sleep -Seconds 2
@@ -217,10 +227,12 @@ if ($Map -eq 'World') {
         Write-Host "PvP: $($Hits.Count) player hit(s): $($Counts -join ', ')"
         if ($Problems.Count -gt 0) { Write-Host "PvP problems: $($Problems -join '; ')"; $AllPassed = $false } else { Write-Host 'PvP order matches GAME_SPEC 10.1' }
     }
-    if ($Bots) {
+    if ($CheckFull) {
         $Full = Select-String -Path $ServerLog -Pattern 'Refused .*: Server full.*' -ErrorAction SilentlyContinue | Select-Object -First 1
         Write-Host "9th player: $(if ($Full) { $Full.Matches[0].Value } else { 'NOT refused' })"
         if (-not $Full) { $AllPassed = $false }
+    }
+    if ($Bots) {
         $Honest = @(Select-String -Path $ServerLog -Pattern 'SVRequestRefused: (\S+) (.*)$' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[2].Value -replace '\d+(\.\d+)?', '#' })
         $MoveRefused = @(Select-String -Path $ServerLog -Pattern 'SVMoveRefused' -ErrorAction SilentlyContinue).Count
         Write-Host "Refused requests from the honest bots: $($Honest.Count); movement-clock detections: $MoveRefused"
@@ -245,8 +257,21 @@ if ($Map -eq 'World') {
         Write-Host ("Longest time dead before respawning: {0:N0} s ({1}); still dead at the end: {2}" -f $LongestDead, $LongestWho, $DeadSince.Count)
         if ($LongestDead -gt 60) { Write-Host 'A bot stayed dead for more than 60 s'; $AllPassed = $false }
         $Rows = @(Import-Csv $Csv)
+        if ($Rows.Count -gt 0 -and $Rows[0].PSObject.Properties['client_commit_mb_max']) { Write-Host ("Committed memory: server max {0} MB; one client max {1} MB; all clients max {2} MB" -f ($Rows | ForEach-Object { [int]$_.server_commit_mb } | Measure-Object -Maximum).Maximum, ($Rows | ForEach-Object { [int]$_.client_commit_mb_max } | Measure-Object -Maximum).Maximum, ($Rows | ForEach-Object { [int]$_.client_commit_mb_total } | Measure-Object -Maximum).Maximum) }
         if ($Rows.Count -gt 0) { Write-Host "Server memory: first $($Rows[0].server_mb) MB, max $(($Rows | ForEach-Object { [double]$_.server_mb } | Measure-Object -Maximum).Maximum) MB, last $($Rows[-1].server_mb) MB over $($Rows.Count) sample(s); CPU $($Rows[-1].server_cpu_s) s" }
         $Clients | ForEach-Object { Select-String -Path $_.Log -Pattern 'SVBot: .*' -ErrorAction SilentlyContinue | Select-Object -Last 1 } | ForEach-Object { Write-Host "  $($_.Matches[0].Value)" }
+        # M7 load (GAME_SPEC 11.5): the server's minute lines once every bot has joined (the first minute is left out).
+        $Load = @(Select-String -Path $ServerLog -Pattern 'SVLoad \(minute\) players=(\d+) tick_hz=([\d.]+) frame_ms_avg=([\d.]+) game_ms_avg=([\d.]+) game_ms_p99=([\d.]+) game_ms_max=([\d.]+) out_kbps_avg=([\d.]+) out_kbps_max=([\d.]+) in_kbps_avg=([\d.]+) net_actors=(\d+) mem_mb=(\d+)' |
+            ForEach-Object { ,$_.Matches[0].Groups } | Where-Object { [int]$_[1].Value -ge $Players } | Select-Object -Skip 1)
+        if ($Load.Count -gt 0) {
+            $Avg = { param($I) ($Load | ForEach-Object { [double]$_[$I].Value } | Measure-Object -Average).Average }
+            $Max = { param($I) ($Load | ForEach-Object { [double]$_[$I].Value } | Measure-Object -Maximum).Maximum }
+            $BotIn = @($Clients | ForEach-Object { Select-String -Path $_.Log -Pattern 'SVBot: .* in_kbps=([\d.]+)' -ErrorAction SilentlyContinue | Select-Object -Skip 1 } | ForEach-Object { [double]$_.Matches[0].Groups[1].Value })
+            $Line = "SVLoadSummary players={0} minutes={1} tick_hz={2:N1} game_ms_avg={3:N2} game_ms_p99={4:N2} game_ms_max={5:N2} out_kbps_avg={6:N1} out_kbps_max={7:N1} client_in_kbps_avg={8:N1} client_in_kbps_max={9:N1} net_actors_max={10} mem_mb_max={11}" -f `
+                $Players, $Load.Count, (& $Avg 2), (& $Avg 4), (& $Max 5), (& $Max 6), (& $Avg 7), (& $Max 8), ($BotIn | Measure-Object -Average).Average, ($BotIn | Measure-Object -Maximum).Maximum, (& $Max 10), (& $Max 11)
+            Write-Host $Line
+            Add-Content -Path (Join-Path $LogDir 'LoadSummary.txt') -Value ("{0:yyyy-MM-dd HH:mm} lag={1} {2}" -f (Get-Date), $Lag, $Line)
+        }
     }
     if ($Cheat) {
         # Each kind of cheat must show up as a refusal on the server, and no cheat may move anything.

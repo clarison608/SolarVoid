@@ -589,6 +589,7 @@ void USVLifeSubsystem::UpdateLevels()
 				if (ASVLifeCharacter* Actor = Entry->Actor.Get())
 				{
 					Actor->GetCharacterMovement()->SetComponentTickInterval(bFull ? 0.0f : float(S.ReducedTickS));
+					Actor->SetNetUpdateFrequency(float(bFull ? S.SendHzFull : S.SendHzReduced));
 				}
 			}
 		}
@@ -614,6 +615,9 @@ void USVLifeSubsystem::Promote(int32 Index, bool bFull)
 	Actor->SetNetCullDistanceSquared(FMath::Square(S.ReducedRangeM * LevelHysteresis * 1.1 * CmPerM));
 	Actor->ServerSetLook(R);
 	Actor->GetCharacterMovement()->SetComponentTickInterval(bFull ? 0.0f : float(S.ReducedTickS));
+	// M7: sent to clients at a data rate, not the engine's 100 per second for characters (clients smooth between).
+	Actor->SetNetUpdateFrequency(float(bFull ? S.SendHzFull : S.SendHzReduced));
+	Actor->SetMinNetUpdateFrequency(float(S.SendHzMin));
 	R.bHasActor = true;
 	FActorEntry Entry;
 	Entry.Actor = Actor;

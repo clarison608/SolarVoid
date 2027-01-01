@@ -4,6 +4,7 @@
 // Development admin commands only keep it playing: teleports between activities, heals, refills lives. It passes if it stays
 // connected and playing for the whole run; it logs an "SVBot:" line every minute.
 
+#include "Engine/NetConnection.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "SVCharacter.h"
@@ -77,6 +78,11 @@ void USVNetCheckSubsystem::TickBot(APlayerController* PC, ASVCharacter* Body, fl
 	ActionCooldown -= DeltaTime;
 	BotUpkeep -= DeltaTime;
 	BotReport -= DeltaTime;
+	if (const UNetConnection* Conn = PC->GetNetConnection())
+	{
+		BotKbpsSum += Conn->InBytesPerSecond * 8.0 / 1000.0 * DeltaTime;
+		BotKbpsSamples += DeltaTime;
+	}
 
 	if (BotBody.Get() != Body)
 	{
@@ -109,9 +115,13 @@ void USVNetCheckSubsystem::TickBot(APlayerController* PC, ASVCharacter* Body, fl
 		TArray<FString> Parts;
 		for (const TPair<FString, int32>& P : BotCounts) { Parts.Add(FString::Printf(TEXT("%s=%d"), *P.Key, P.Value)); }
 		Parts.Sort();
-		UE_LOG(LogSolarVoidNet, Display, TEXT("SVBot: %s t=%.0fs doing=%s lives=%d health=%.0f catalyst=%d bank=%d group=%d flags=%d %s"),
+		// M7: what this player downloads (GAME_SPEC 11.5: under 256 kbps average), averaged over the last report.
+		const double InKbps = BotKbpsSamples > 0 ? BotKbpsSum / BotKbpsSamples : 0.0;
+		BotKbpsSum = 0.0;
+		BotKbpsSamples = 0;
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVBot: %s t=%.0fs doing=%s lives=%d health=%.0f catalyst=%d bank=%d group=%d flags=%d in_kbps=%.1f %s"),
 			*Body->GetCharacterName(), ActiveSeconds, ActivityName(BotState), PS->LivesRemaining, V.Health, CountOf(Body->GetInventory(), Catalyst),
-			CountOf(Body->GetBank(), Catalyst), Body->GetGroup().Num(), Body->GetPvpFlags().Num(), *FString::Join(Parts, TEXT(" ")));
+			CountOf(Body->GetBank(), Catalyst), Body->GetGroup().Num(), Body->GetPvpFlags().Num(), InKbps, *FString::Join(Parts, TEXT(" ")));
 	}
 	if (ActiveSeconds >= DurationSeconds)
 	{

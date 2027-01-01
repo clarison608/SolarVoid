@@ -9,5 +9,7 @@ public class SolarVoidBuild : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "NetCore", "SolarVoidCore", "SolarVoidWorld" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "Json" });
+		// M7: Iris replication (docs/DECISIONS.md, M7.2).
+		SetupIrisSupport(Target);
 	}
 }

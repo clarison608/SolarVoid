@@ -32,6 +32,10 @@ Open problems that are worked around or intermittent. Add an entry when a proble
 - **Possibly** the same drift as issue 1 (a swing at a copy in the wrong place reaching C), but not confirmed.
 - **Next time:** keep the logs (`RunNetTest.ps1 -Pvp`, then copy `Saved/Logs/Scripts/NetTest_*.log` before the next
   test) and read the server's `SVPvpHit` lines for who hit C, and the clients' `SVProxySnap` lines.
+- **M7.2, logs kept:** not drift. C was swinging at B from 95 cm while A stood 68 cm from C, beside B; C's copy of A
+  was exactly where the server had it (no `SVProxySnap`). The server's swing met A first, so C attacked A. The test's
+  `SwingAt` now steps sideways while any third player stands within 60 degrees of the target and no farther than it.
+  Leave this entry open until a few PvP runs pass in a row.
 
 ## 3. The Build test can die to a passing Echo
 
@@ -63,3 +67,15 @@ Open problems that are worked around or intermittent. Add an entry when a proble
 - **Done:** the car backs off for 1.5 s when pinned for 2 s; `SVVehicleCrash` now logs what the server's wall check
   meets ahead (actor, component, point), to confirm the obstacle next time.
 - **Fix when it recurs:** clear vehicles near the ram path first (as the test clears Echoes), or pick a path with no spots.
+
+## 6. Iris warns about modules loaded after replication started (editor-hosted runs only)
+
+- **Seen:** M7.2, every net test run under Iris: `FInternalNetSerializerDelegates::BroadcastLoadedModulesUpdated()
+  called while there are 1 active ReplicationSystems. If polymorphic types are registered we may have corrupt data.`
+  3-7 times per run, on clients and server.
+- **Why:** the test servers and clients are the editor binary; it loads editor start-up scripts and the `Voice` and
+  `GameplayDebugger` modules after the first connection. A packaged client loads its modules at start.
+- **Effect so far:** none seen (zone hashes match, the regression passes). This project registers no polymorphic net
+  types of its own.
+- **Check:** the packaged client (M7.5) should not log it. If it does, or a polymorphic type shows corrupt values,
+  load the late modules at start.

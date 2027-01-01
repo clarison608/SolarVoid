@@ -107,6 +107,9 @@ private:
 	double BuildClearAt = 0.0;
 	/** M6.8: -SVNetCheckCues (Scripts/RunCueTest.ps1, SVNetCheckCues.cpp). */
 	bool bCues = false;
+	/** M7: download rate sums for the bot's minute report (kbps x seconds, seconds). */
+	double BotKbpsSum = 0.0;
+	double BotKbpsSamples = 0.0;
 	void TickCues(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.8 PvP check: when this client first saw PvP on (the pvp_on cue should follow). */
 	double PvpOnSeenAt = -1.0;

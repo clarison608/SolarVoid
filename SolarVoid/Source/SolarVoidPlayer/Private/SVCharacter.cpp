@@ -101,6 +101,8 @@ ASVCharacter::ASVCharacter(const FObjectInitializer& ObjectInitializer)
 
 	// The skeletal mesh from ACharacter is unused until real art arrives; visuals.json drives Body instead.
 	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	GetMesh()->PrimaryComponentTick.bCanEverTick = false;
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 	GetCharacterMovement()->NavAgentProps.bCanCrouch = true;
 }
 
@@ -278,6 +280,12 @@ void ASVCharacter::OnRep_PlayerState()
 
 void ASVCharacter::PossessedBy(AController* NewController)
 {
+	if (FSVGameData::IsGlobalValid())
+	{
+		// M7 (player.json net): sent to others at a data rate, not the engine's 100 per second for characters.
+		SetNetUpdateFrequency(float(FSVGameData::Get().Player.SendHz));
+		SetMinNetUpdateFrequency(float(FSVGameData::Get().Player.MinSendHz));
+	}
 	Super::PossessedBy(NewController);
 	RefreshLabel();
 }

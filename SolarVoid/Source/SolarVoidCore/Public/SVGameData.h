@@ -311,6 +311,10 @@ struct SOLARVOIDCORE_API FSVEchoSimData
 	double TravelBudgetMs = 0.0;
 	/** M6.7: people, animals and Echoes with an actor at once (Full and Reduced), nearest first. */
 	int32 MaxActors = 0;
+	/** M7: update rates of life actors sent to clients, at full and reduced level, and the floor while unchanged. */
+	double SendHzFull = 10.0;
+	double SendHzReduced = 3.0;
+	double SendHzMin = 1.0;
 	double NoiseMemoryS = 0.0;
 	double CoarseCellM = 0.0;
 	int32 PathMaxNodes = 0;
@@ -492,6 +496,9 @@ struct SOLARVOIDCORE_API FSVPlayerData
 	/** Clients: how often a still remote body is checked against the server's place, and how far off it may sit. */
 	double ProxyCheckS = 0.5;
 	double ProxyDriftCm = 50.0;
+	/** M7 (player.json net): how often a player's body is sent to others, and the floor while it is still. */
+	double SendHz = 30.0;
+	double MinSendHz = 5.0;
 	/** Inviting the player in front: how far they may stand (M4). */
 	double InviteReachM = 0.0;
 	/** How far away a marker may be placed (M4). */
