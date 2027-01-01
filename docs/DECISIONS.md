@@ -34,6 +34,15 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
   - Echoes also drop rare items besides Catalyst. They are used on weapons to upgrade them or improve their durability.
   - Crafting takes a short time per recipe (data, faster with the Crafting skill). Moving, attacking or being hurt
     cancels it with nothing lost. One craft at a time.
+- **Survivor rulings (owner, at the start of M6.6):**
+  - Recruits go to the recruiter's plot in the Anchor and stay there, fighting Echoes that come near. The player can tell
+    one to follow as a companion and send them home again.
+  - Barter uses item values: every item has a value; a person accepts if what is offered is worth at least what is
+    taken, plus a margin, and things they need count for more.
+  - Survivors run at three levels, like the Echoes: near players, full actors with normal animation and interaction;
+    farther, a light simulation; far away with no players around, only checked for what they were expected to do and
+    how much of it they could finish, then updated.
+  - Joining is a chance by alignment (Trusted almost always, Neutral sometimes, Hostile never); no cap on recruits.
 - **Vehicle and drone rulings (owner, at the start of M6.5):**
   - Driving is our own arcade model in C++ (not the engine's Chaos Vehicles plugin), so it works with placeholder shapes.
   - Cars and motorbikes stand around in the numbers a normal town would have. Basic cars are like paper against Echoes
@@ -191,6 +200,59 @@ The owner's rulings for this part are listed under "Crafting rulings" in the M6 
 - **Tests:**
   - Unit: `SolarVoid.Core.M6.Crafting`, `.CraftedPieces`, `.RepairAndUpgrades`, `.ConditionSaves`.
   - Net: `Scripts\RunCraftTest.ps1`.
+
+### M6.6 Survivors: my choices ([ASSUMPTION] where marked)
+
+The owner's rulings for this part are listed under "Survivor rulings" in the M6 section above. Every number is in
+`Data/survivors.json` (and the `person_pockets` table in `Data/loot_tables.json`).
+- **Who they are:**
+  - Every unturned person now has a made-up name (two or three syllables from `name_syllables`) and 1-2 things in their
+    pockets.
+  - Survivors are the people who resist the sun (`resist_share`, 5%). They carry a name label over their head.
+  - Only survivors gather, and only survivors join [ASSUMPTION]. Anyone else would slowly turn at the player's base, and
+    if ordinary people gathered too, every loot box near a town would be empty within the hour.
+- **Three levels** (owner ruling): the same Think and Resolve run at every level, as for the Echoes.
+  - Full and Reduced: a real actor walks, closes in and hits, one blow at a time.
+  - Travel logic (no player near): the fight is settled in one go over the time since the last update. Each side deals
+    its damage per second until one drops or the time runs out, and a gun only fires as long as its rounds last.
+  - Gathering works the same way: walk to the box, take what fits.
+- **Fighting** [ASSUMPTION]:
+  - A person fights with the best weapon they carry (most damage per second; a gun needs rounds). People's weapons do
+    not wear out, and Echo armour counts against them as it does against players.
+  - A stranger fights Echoes up to stage 2 and runs from bigger ones. A recruit stands up to stage 3. Nobody stands
+    against a Brute.
+  - An armed person is not eaten on the spot: they have health (50) and fight back. An unarmed person is still eaten at
+    once, as before M6.6.
+- **Gathering** [ASSUMPTION]:
+  - A survivor looks for loot boxes and loose items within 60 m of home (never chests, banks or bodies) and takes what
+    fits: 10 slots, 20 kg.
+  - They rest 60 s between trips and stop at 8 stacks.
+- **Items when people die** [ASSUMPTION]:
+  - Killed or eaten where a player can see it, a person's items are left on the ground.
+  - Far from every player, or when they turn, the items are lost. Otherwise a pile would appear for every person turning
+    at dawn.
+- **Barter** (owner: item values):
+  - Every item has a value in `values`. The check is: what the player gives, with anything the person needs counted
+    x1.5, must be at least what they take x1.1.
+  - "Needs" means: a weapon when they have none, rounds for the gun they carry, food or water they lack.
+  - A value of 0 means never traded (the spare life).
+  - A player's own recruit hands over anything for free.
+  - The panel (E on a person) lists their items and yours. The mouse wheel picks a row and a click adds one to the offer.
+    It shows whether they would accept before you send.
+- **Joining** (owner: a chance by alignment, no cap):
+  - The chance rises in straight lines between the points in `chance_by_alignment`: 0 up to -250, 40% at 0, 90% at
+    250, 100% at 1000 [ASSUMPTION for the points].
+  - After a refusal, the same player must wait 120 s before asking that person again.
+- **Recruits** (owner: go to the base, or follow):
+  - A new recruit follows. Keys in the panel:
+    - 1: follow, or go to my plot. The plot's Core, else the middle of the player's first plot; you need a plot.
+    - 4 and 5: spend 5 Catalyst for +10 health or +10% damage, up to 10 points each [ASSUMPTION].
+    - 6: dismiss.
+  - You give a recruit weapons by trading; they always use the best one they carry.
+  - A follower waits within 4 m of its owner. When the owner is away, it waits where it was left.
+  - A home recruit wanders within 8 m of its plot and fights what comes.
+  - Name, items, owner, mode, home and training are saved with the life records.
+- **Who can be talked to:** anyone not near turning. Someone near turning stares through you and says nothing.
 
 ### M6.5 Vehicles and the drone: my choices ([ASSUMPTION] where marked)
 

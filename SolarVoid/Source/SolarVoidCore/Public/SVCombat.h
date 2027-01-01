@@ -62,4 +62,6 @@ public:
 	virtual double SVNoiseMultiplier() const { return 1.0; }
 	/** Structures (M5): whether this part (component and instance) can take a hit; terrain and props cannot. */
 	virtual bool SVIsHittablePart(const UPrimitiveComponent* Component, int32 Item) const { return true; }
+	/** M6.6: the name to show when this can be talked to (a person); empty: it cannot. */
+	virtual FString SVTalkName() const { return FString(); }
 };

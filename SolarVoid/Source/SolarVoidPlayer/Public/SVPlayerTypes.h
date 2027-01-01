@@ -174,8 +174,81 @@ enum class ESVStructureOp : uint8
 	MoveCore,
 };
 
+/** M6.6: what a player asks a person (E opens the talk panel). */
+UENUM()
+enum class ESVTalkOp : uint8
+{
+	Open,
+	Close,
+	/** Ask a stranger to join (a chance by alignment). */
+	Join,
+	/** Give and take items (barter by value; the player's own recruit hands over anything). */
+	Trade,
+	/** Own recruit: follow me / go to my plot / leave me. */
+	Follow,
+	GoHome,
+	Dismiss,
+	/** Own recruit: spend Catalyst on a stat (Stat: health or damage). */
+	Train,
+};
+
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVTalkRequest
+{
+	GENERATED_BODY()
+
+	UPROPERTY() ESVTalkOp Op = ESVTalkOp::Open;
+	UPROPERTY() FName Stat;
+	/** Items the player gives and items they take (Item and Count only). */
+	UPROPERTY() TArray<FSVNetItem> Give;
+	UPROPERTY() TArray<FSVNetItem> Take;
+};
+
+/** M6.6: the talk panel as the server sends it. */
+USTRUCT()
+struct SOLARVOIDPLAYER_API FSVTalkView
+{
+	GENERATED_BODY()
+
+	UPROPERTY() bool bOpen = false;
+	UPROPERTY() int64 RecordId = 0;
+	UPROPERTY() FString Name;
+	UPROPERTY() bool bSurvivor = false;
+	/** 0 a stranger, 1 the player's own recruit, 2 someone else's recruit. */
+	UPROPERTY() uint8 Relation = 0;
+	UPROPERTY() FString OwnerName;
+	/** ESVRecruitMode: 0 none, 1 home, 2 follow. */
+	UPROPERTY() uint8 Mode = 0;
+	/** Where a Home recruit stays (the player's plot). */
+	UPROPERTY() FVector Home = FVector::ZeroVector;
+	UPROPERTY() float Health = 0.0f;
+	UPROPERTY() float MaxHealth = 0.0f;
+	UPROPERTY() int32 HealthPoints = 0;
+	UPROPERTY() int32 DamagePoints = 0;
+	/** Chance 0-1 they would join this player (strangers who can join; negative: they never join). */
+	UPROPERTY() float JoinChance = -1.0f;
+	UPROPERTY() TArray<FSVNetItem> Pack;
+	/** The reply to the last request. */
+	UPROPERTY() FString Message;
+	/** The last request was a trade that went through (the client clears its offer). */
+	UPROPERTY() bool bTraded = false;
+};
+
+/** M6.6: one line of the talk panel's trade list: an item they carry (bTheirs) or one the player carries. */
+struct SOLARVOIDPLAYER_API FSVTalkRow
+{
+	bool bTheirs = false;
+	FName Item;
+	int32 Have = 0;
+	int32 Value = 0;
+	/** How many are in the offer. */
+	int32 Offered = 0;
+};
+
 struct SOLARVOIDPLAYER_API FSVPlayerServices
 {
+	/** M6.6: the player asks a person something (reach already checked). Fills the panel; Out.bOpen false closes it. */
+	TFunction<void(ASVCharacter& Body, AActor& Person, const FSVTalkRequest& Request, FSVTalkView& Out)> Talk;
 	/** zones.json stability_drain_multiplier where the body stands (0 in an Anchor). */
 	TFunction<double(const FVector& Location)> StabilityMultiplierAt;
 	/** Exact time left in the zone at Location (for Timesense). False if it has no timer. */

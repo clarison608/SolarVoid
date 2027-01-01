@@ -31,6 +31,7 @@ private:
 	void DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* PC, double ServerNow, TArray<FString>& OutAlerts);
 	/** M4: PvP banner and flags, group panel, invites and markers. */
 	void DrawSocial(const ASVCharacter& Body, double ServerNow);
+	void DrawTalk(const ASVCharacter& Body);
 	void DrawBar(float X, float Y, float W, const FString& Label, double Value, double Max, const FLinearColor& Colour);
 	/** A dark box with lines of text; returns its height. */
 	float DrawPanel(const TArray<FString>& Lines, float X, float Y, const FLinearColor& Colour, bool bCentre = false);

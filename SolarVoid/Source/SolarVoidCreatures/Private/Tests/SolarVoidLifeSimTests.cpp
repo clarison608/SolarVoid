@@ -46,6 +46,9 @@ namespace
 		/** M6 hook: the nearest building (when bStructureHere). */
 		bool bStructureHere = false;
 		FVector StructureAt = FVector::ZeroVector;
+		/** M6.6 hook: one loot box (when it holds something). */
+		FVector LootAt = FVector::ZeroVector;
+		FSVInventory LootBox;
 
 		bool Load(FAutomationTestBase& Test)
 		{
@@ -122,6 +125,15 @@ namespace
 				StructureBlows += 1;
 				StructureDamage += Damage;
 				return true;
+			};
+			World.FindLoot = [this](const FVector& At, double RadiusCm, FVector& Out)
+			{
+				Out = LootAt;
+				return !LootBox.IsEmpty() && FVector::Dist2D(At, LootAt) <= RadiusCm;
+			};
+			World.TakeLoot = [this](const FVector& At, double ReachCm, FSVInventory& Into, int32 Slots, double Kg)
+			{
+				return FVector::Dist2D(At, LootAt) <= ReachCm ? FSVInventory::MoveAll(Data, LootBox, Into, Slots, Kg) : 0;
 			};
 			Sim.Init(Data, Nav, MoveTemp(World));
 		}
@@ -840,4 +852,175 @@ bool FSVLifeBudgetTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVLifeSurvivorTest, "SolarVoid.Creatures.Life.Survivors", LifeTestFlags)
+bool FSVLifeSurvivorTest::RunTest(const FString& Parameters)
+{
+	// M6.6 owner rulings: survivors run at the same three levels as Echoes; recruits go to a base or follow; people carry items.
+	FTestRegion R;
+	if (!R.Load(*this))
+	{
+		return false;
+	}
+	R.FixedDay = false;
+	R.Build(FZoneCoord(1, 2), 1, 1, 1, 777);
+	R.Populate(31);
+	int32 People = 0, Named = 0, Carrying = 0;
+	FVector Open = FVector::ZeroVector;
+	R.Sim.ForEach([&](int32, const FSVLifeRecord& Rec)
+	{
+		if (Rec.Kind == ESVLifeKind::Person)
+		{
+			++People;
+			Named += Rec.Name.IsEmpty() ? 0 : 1;
+			Carrying += Rec.Pack.IsEmpty() ? 0 : 1;
+		}
+	});
+	const double ZoneCm = R.Data.Server.ZoneSizeMeters * 100.0;
+	auto Walkable = [&](const FVector& At)
+	{
+		FVector Out = At;
+		R.Nav.NearestPassable(At, 5000.0, Out);
+		return Out;
+	};
+	Open = Walkable(R.Nav.GetGrid().ZoneOrigin(FZoneCoord(1, 2)) + FVector(ZoneCm * 0.5, ZoneCm * 0.5, 0.0));
+	TestTrue(TEXT("the zone has people"), People > 3);
+	TestEqual(TEXT("every person has a name"), Named, People);
+	TestTrue(TEXT("some people carry something"), Carrying > 0);
+	// Clear the zone so the tests below are not disturbed.
+	TArray<int32> All;
+	R.Sim.ForEach([&](int32 Index, const FSVLifeRecord&) { All.Add(Index); });
+	for (const int32 Index : All)
+	{
+		R.Sim.MoveTo(Index, Open + FVector(60000.0, 60000.0, 0.0), -1.0);
+	}
+	auto NoSight = [](const FVector&, const FVector&) { return false; };
+	auto MakeEcho = [&](const FVector& At, int32 Stage) -> uint64
+	{
+		const uint64 Host = R.Sim.AddPerson(At, false, {}, R.T, 9000 + Stage);
+		const uint64 Id = R.Sim.TurnNow(R.Sim.IndexOf(Host), R.T);
+		FSVLifeRecord* E = R.Sim.Find(Id);
+		E->Biomass = float(R.Data.Echoes.StageDef(Stage).Biomass + 1.0);
+		E->bEscapedHome = true;
+		E->Hunger = float(R.Data.Echoes.Sim.HungerMax);
+		R.Sim.UpdateStage(*E);
+		E->Health = float(R.Data.Echoes.StageDef(E->Stage).HP);
+		E->bHasActor = true; // held still: only what the test does moves it
+		return Id;
+	};
+	FSVItemStack Knife;
+	Knife.Item = TEXT("knife");
+	Knife.Count = 1;
+
+	// Actor level: an armed person fights a Faint and kills it.
+	const uint64 Fighter = R.Sim.AddPerson(Open, false, { Knife }, R.T, 1);
+	R.Sim.Find(Fighter)->bHasActor = true;
+	const uint64 Faint = MakeEcho(Open + FVector(500.0, 0.0, 0.0), 1);
+	R.Sim.Think(R.Sim.IndexOf(Fighter), R.T, NoSight);
+	TestEqual(TEXT("an armed person goes for a Faint"), uint8(R.Sim.Find(Fighter)->Mind), uint8(ESVMind::Fight));
+	TestEqual(TEXT("...that one"), R.Sim.Find(Fighter)->TargetId, Faint);
+	R.Sim.MoveTo(R.Sim.IndexOf(Fighter), Open + FVector(400.0, 0.0, 0.0), -1.0);
+	for (int32 Step = 0; Step < 20 && R.Sim.Find(Faint); ++Step)
+	{
+		R.T += 0.5;
+		R.Sim.Resolve(R.Sim.IndexOf(Fighter), R.T, 200.0);
+	}
+	TestNull(TEXT("the knife kills the Faint"), R.Sim.Find(Faint));
+	TestTrue(TEXT("counted as a survivor kill"), R.Sim.GetStats().SurvivorKills >= 1);
+
+	// An Echo that reaches an armed person hurts them instead of eating them on the spot; an unarmed person is eaten.
+	const uint64 Walker = MakeEcho(Open + FVector(0.0, 800.0, 0.0), 2);
+	FSVLifeRecord* W = R.Sim.Find(Walker);
+	W->Mind = ESVMind::Hunt;
+	W->TargetId = Fighter;
+	R.Sim.MoveTo(R.Sim.IndexOf(Fighter), W->Position + FVector(100.0, 0.0, 0.0), -1.0);
+	R.Sim.Resolve(R.Sim.IndexOf(Walker), R.T, 200.0);
+	const FSVLifeRecord* Hurt = R.Sim.Find(Fighter);
+	TestTrue(TEXT("the armed person is still there, hurt"), Hurt && Hurt->Health > 0.0f && Hurt->Health < R.Data.Echoes.People.PersonHealth);
+	TestEqual(TEXT("and fights back"), Hurt ? uint8(Hurt->Mind) : uint8(0), uint8(ESVMind::Fight));
+	const uint64 Unarmed = R.Sim.AddPerson(W->Position + FVector(0.0, 100.0, 0.0), false, {}, R.T, 2);
+	R.Sim.Find(Unarmed)->bHasActor = true;
+	R.T += 2.0;
+	W = R.Sim.Find(Walker);
+	W->Mind = ESVMind::Hunt;
+	W->TargetId = Unarmed;
+	W->BusyUntil = 0.0;
+	R.Sim.Resolve(R.Sim.IndexOf(Walker), R.T, 200.0);
+	TestNull(TEXT("an unarmed person is eaten on the spot"), R.Sim.Find(Unarmed));
+
+	// Too big: a knife does not make anyone stand against a Brute.
+	const uint64 Brute = MakeEcho(Open + FVector(-3000.0, 0.0, 0.0), 4);
+	const uint64 Wary = R.Sim.AddPerson(Open + FVector(-2200.0, 0.0, 0.0), false, { Knife }, R.T, 3);
+	R.Sim.Think(R.Sim.IndexOf(Wary), R.T, NoSight);
+	TestEqual(TEXT("a person runs from a Brute"), uint8(R.Sim.Find(Wary)->Mind), uint8(ESVMind::Flee));
+	R.Sim.MoveTo(R.Sim.IndexOf(Brute), Open + FVector(60000.0, 0.0, 0.0), -1.0);
+	R.Sim.MoveTo(R.Sim.IndexOf(Walker), Open + FVector(60000.0, 3000.0, 0.0), -1.0);
+
+	// Travel level: nobody near, the fight is settled over the time since the last update.
+	const FVector Far = Walkable(Open + FVector(-6000.0, -6000.0, 0.0));
+	FSVItemStack Rifle;
+	Rifle.Item = TEXT("rifle");
+	Rifle.Count = 1;
+	Rifle.Loaded = 30;
+	const uint64 Guard = R.Sim.AddPerson(Far, true, { Rifle }, R.T, 4);
+	const uint64 Prey = MakeEcho(R.Sim.Find(Guard)->Position + FVector(300.0, 0.0, 0.0), 1);
+	R.Sim.Find(Prey)->bHasActor = false;
+	const int32 Settled = R.Sim.GetStats().SettledFights;
+	R.RunUntil(R.T + 200.0, 5.0, [] {});
+	TestTrue(TEXT("a fight far from players is settled by travel logic"), R.Sim.GetStats().SettledFights > Settled);
+	TestNull(TEXT("the rifle wins it"), R.Sim.Find(Prey));
+	const FSVLifeRecord* G = R.Sim.Find(Guard);
+	TestTrue(TEXT("rounds were used"), G && G->Pack.Num() == 1 && G->Pack[0].Loaded < 30);
+
+	// Gathering (survivors only): walks to a loot box and takes what fits.
+	R.LootAt = Walkable(G->Position + FVector(1500.0, 0.0, 0.0));
+	R.LootBox.Add(R.Data, TEXT("ration"), 3, -1, -1.0);
+	R.Sim.Find(Guard)->NextGather = 0.0;
+	R.RunUntil(R.T + 400.0, 5.0, [] {});
+	G = R.Sim.Find(Guard);
+	TestTrue(TEXT("the survivor emptied the box"), R.LootBox.IsEmpty());
+	TestTrue(TEXT("and carries the rations"), G && G->Pack.ContainsByPredicate([](const FSVItemStack& S) { return S.Item == TEXT("ration") && S.Count == 3; }));
+	TestEqual(TEXT("counted"), R.Sim.GetStats().ItemsGathered, 3);
+
+	// Recruits: follow their owner by key; go home to the plot.
+	FSVLifeRecord* Rec = R.Sim.Find(Guard);
+	Rec->Owner = TEXT("key-1");
+	Rec->OwnerName = TEXT("Tester");
+	Rec->RecruitMode = ESVRecruitMode::Follow;
+	R.Sim.SetPlayers({ { Rec->Position + FVector(0.0, 2000.0, 0.0), TEXT("Tester"), TEXT("key-1") } });
+	R.Sim.Think(R.Sim.IndexOf(Guard), R.T, NoSight);
+	TestEqual(TEXT("a recruit 20 m from its owner follows"), uint8(R.Sim.Find(Guard)->Mind), uint8(ESVMind::Follow));
+	R.Sim.SetPlayers({ { Rec->Position + FVector(0.0, 200.0, 0.0), TEXT("Tester"), TEXT("key-1") } });
+	R.Sim.Think(R.Sim.IndexOf(Guard), R.T, NoSight);
+	TestEqual(TEXT("close to its owner it waits"), uint8(R.Sim.Find(Guard)->Mind), uint8(ESVMind::Idle));
+	Rec = R.Sim.Find(Guard);
+	Rec->RecruitMode = ESVRecruitMode::Home;
+	Rec->HomeBase = Rec->Position + FVector(4000.0, 0.0, 0.0);
+	R.Sim.Think(R.Sim.IndexOf(Guard), R.T, NoSight);
+	TestEqual(TEXT("sent home, it heads for the plot"), uint8(R.Sim.Find(Guard)->Mind), uint8(ESVMind::Migrate));
+	Rec = R.Sim.Find(Guard);
+	Rec->HealthPoints = 2;
+	Rec->DamagePoints = 1;
+
+	// Saved and loaded: name, items, owner, mode, home and training all come back.
+	const FSVLifeRecord Before = *R.Sim.Find(Guard);
+	const TSharedRef<FJsonObject> Saved = R.Sim.Save(R.Base, R.T);
+	FTestRegion L;
+	L.Load(*this);
+	L.FixedDay = false;
+	L.Build(FZoneCoord(1, 2), 1, 1, 1, 777);
+	L.Sim.Load(*Saved, R.Base, R.T);
+	const FSVLifeRecord* After = L.Sim.Find(Guard);
+	TestTrue(TEXT("the recruit is loaded"), After != nullptr);
+	if (After)
+	{
+		TestEqual(TEXT("name"), After->Name, Before.Name);
+		TestEqual(TEXT("items"), After->Pack.Num(), Before.Pack.Num());
+		TestEqual(TEXT("rounds in the rifle"), After->Pack[0].Loaded, Before.Pack[0].Loaded);
+		TestEqual(TEXT("owner"), After->Owner, FString(TEXT("key-1")));
+		TestEqual(TEXT("mode"), uint8(After->RecruitMode), uint8(ESVRecruitMode::Home));
+		TestTrue(TEXT("home"), After->HomeBase.Equals(Before.HomeBase, 1.0));
+		TestTrue(TEXT("training"), After->HealthPoints == 2 && After->DamagePoints == 1);
+	}
+	return true;
+}
 #endif

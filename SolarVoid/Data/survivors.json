@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "notes": "Survivor NPCs and every unturned person (GAME_SPEC 5.6; owner rulings M6 and M6.6 in docs/DECISIONS.md). People carry items like a player, gather from loot boxes, fight the Echoes they can beat and run from the rest; a person carrying a weapon has health and fights back, an unarmed one is eaten on the spot as before. Only survivors (people who resist the sun) gather and join; what a person carries is lost when they turn, and left on the ground when they die where a player can see. Every stat counts as 1 (no skills, no levels) until a recruiter puts Catalyst into them. Barter: an offer is accepted if the value given is at least the value taken x margin; items the person needs (a weapon when they have none, ammo for the gun they carry, food) count x need_multiplier. An item with value 0 is never traded. Joining: a chance by the asker's alignment (piecewise linear over chance_by_alignment); no cap on recruits. Every number is an [ASSUMPTION].",
+  "name_syllables": ["ar", "bel", "cor", "dan", "el", "fen", "gar", "hal", "ir", "jo", "kel", "lin", "mar", "nor", "os", "pel", "quin", "ros", "sel", "tam", "ul", "ven", "wil", "yar", "zen", "ba", "di", "ka", "lo", "mi", "na", "ri", "su", "te", "vo"],
+  "pockets_table": "person_pockets",
+  "pack_slots": 10,
+  "pack_kg": 20.0,
+  "gather": { "search_radius_m": 60.0, "take_reach_m": 3.0, "rest_s": 60.0, "full_stacks": 8 },
+  "fight": { "sense_m": 30.0, "max_stage": 2, "recruit_max_stage": 3, "melee_reach_m": 1.8, "ranged_keep_m": 8.0, "unarmed_damage": 0.0 },
+  "barter": { "margin": 1.1, "need_multiplier": 1.5, "talk_reach_m": 3.0 },
+  "join": { "chance_by_alignment": [ [-1000, 0.0], [-250, 0.0], [0, 0.4], [250, 0.9], [1000, 1.0] ], "ask_again_s": 120.0 },
+  "recruit": { "follow_distance_m": 4.0, "home_radius_m": 8.0 },
+  "training": [
+    { "stat": "health", "name": "Health", "catalyst": 5, "step": 10.0, "max_points": 10 },
+    { "stat": "damage", "name": "Damage", "catalyst": 5, "step": 0.1, "max_points": 10 }
+  ],
+  "values": {
+    "catalyst": 10, "knife": 6, "heavy_melee": 10, "bow": 14, "arrow": 1, "pistol": 30, "pistol_ammo": 2, "shotgun": 40,
+    "shotgun_shells": 3, "rifle": 60, "rifle_ammo": 4, "heavy_rifle": 90, "heavy_rifle_ammo": 6, "spare_life": 0, "ration": 4,
+    "water": 3, "basic_clothing": 3, "wood": 1, "brick": 1, "concrete": 2, "steel": 3, "military_parts": 12,
+    "explosive_charge": 25, "workbench": 20, "workshop": 60, "chest": 10, "bank": 40, "core": 45, "echo_shard": 30,
+    "echo_sinew": 30, "fuel_can": 5, "hand_pump": 6, "vehicle_plate": 18, "drone": 80
+  }
+}

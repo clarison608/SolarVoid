@@ -8,6 +8,7 @@
 #include "SVLifeSubsystem.generated.h"
 
 class ASVLifeCharacter;
+class APawn;
 class USVZoneManagerSubsystem;
 struct FSVNoiseEvent;
 struct FSVHit;
@@ -82,6 +83,19 @@ public:
 	TFunction<bool(const FVector& At, FVector& OutCore)> FindAnchorCore;
 	/** M6: the game mode supplies the nearest standing structure (for an Apex razing buildings). */
 	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutPoint)> FindNearestStructure;
+	/** M6.6 (set by the game mode): loot boxes for survivors to gather from, player keys, and items left on the ground. */
+	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutBox)> FindLootBox;
+	TFunction<int32(const FVector& At, double ReachCm, FSVInventory& Into, int32 Slots, double Kg)> TakeLootBox;
+	TFunction<FString(const APawn& Pawn)> PlayerKeyOf;
+	TFunction<void(const FVector& Feet, const TArray<FSVItemStack>& Items)> DropItemsAt;
+	/** M6.6: a person record (null if gone or not a person). */
+	FSVLifeRecord* FindPerson(uint64 RecordId);
+	/** M6.6: after changing a record, show it on its actor now. */
+	void RefreshLook(uint64 RecordId);
+	/** M6.6 test: a survivor (or an ordinary person) at At carrying Items; stands still for a while so a test can talk to it. */
+	FString DebugMakeSurvivor(const FVector& At, const TArray<FSVItemStack>& Items, bool bSurvivor, uint64& OutId);
+	/** M6.6: one person's details (name, owner, mode, items, health, training, what they are doing) for sv.Survivor.Info. */
+	FString DebugPersonInfo(uint64 RecordId, const FVector& OwnerAt) const;
 	const FSVLifeLevelStats& GetLevelStats() const { return LevelStats; }
 	ASVLifeCharacter* FindActor(uint64 RecordId) const;
 	/** Server: write the life save now (admin save, clean shutdown). */

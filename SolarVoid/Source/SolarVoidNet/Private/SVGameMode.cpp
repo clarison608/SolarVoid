@@ -140,6 +140,7 @@ void ASVGameMode::BeginPlay()
 	Super::BeginPlay();
 	BuildServices();
 	BindBuild();
+	BindSurvivors();
 	if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
 	{
 		Zones->OnZoneCollapsed.AddUObject(this, &ASVGameMode::HandleZoneCollapsed);

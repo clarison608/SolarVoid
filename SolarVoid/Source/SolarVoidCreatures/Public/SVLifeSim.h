@@ -4,6 +4,7 @@
 #include "Containers/SparseArray.h"
 #include "SVZoneCoord.h"
 #include "SVZoneTypes.h"
+#include "SVInventory.h"
 
 class FSVGameData;
 class FSVRegionNav;
@@ -28,6 +29,20 @@ enum class ESVMind : uint8
 	Feed,
 	Flee,
 	Migrate,
+	Follow,
+	/** M6.6: a person fighting an Echo (TargetId) with the weapon they carry. */
+	Fight,
+	/** M6.6: a person walking to a loot box (LootAt) to take what is in it. */
+	Gather,
+};
+
+/** M6.6: what a recruit does (owner ruling: go to the base, or follow). */
+enum class ESVRecruitMode : uint8
+{
+	None,
+	/** Stays near the owner's plot (HomeBase) and guards it. */
+	Home,
+	/** Follows the owner. */
 	Follow,
 };
 
@@ -96,6 +111,27 @@ struct SOLARVOIDCREATURES_API FSVLifeRecord
 	/** True while an actor stands for this record (Full or Reduced level). */
 	bool bHasActor = false;
 
+	// M6.6 people: every unturned person carries items and may fight, gather, trade and join a player.
+	FString Name;
+	TArray<FSVItemStack> Pack;
+	/** Player key and character name of the player this person joined (empty: a stranger). */
+	FString Owner;
+	FString OwnerName;
+	ESVRecruitMode RecruitMode = ESVRecruitMode::None;
+	/** Where a Home recruit stays (the owner's plot). */
+	FVector HomeBase = FVector::ZeroVector;
+	/** Catalyst put into health and damage (survivors.json training). */
+	int32 HealthPoints = 0;
+	int32 DamagePoints = 0;
+	/** Not saved: the box being walked to, when gathering may start again, and until when a player is talking to them. */
+	FVector LootAt = FVector::ZeroVector;
+	bool bHasLoot = false;
+	double GatherUntil = 0.0;
+	double NextGather = 0.0;
+	double TalkUntil = 0.0;
+
+	bool IsRecruit() const { return RecruitMode != ESVRecruitMode::None; }
+
 	bool IsEcho() const { return Kind == ESVLifeKind::Echo; }
 };
 
@@ -111,6 +147,10 @@ struct SOLARVOIDCREATURES_API FSVLifeWorld
 	TFunction<bool(const FVector& Feet, const FVector& Toward, double ReachCm, double Damage)> AttackStructure;
 	/** M6: the nearest standing structure (a generated building or a built piece) within RadiusCm of At. */
 	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutPoint)> NearestStructure;
+	/** M6.6: the nearest loot box with something in it within RadiusCm of At (feet level). */
+	TFunction<bool(const FVector& At, double RadiusCm, FVector& OutBox)> FindLoot;
+	/** M6.6: moves what fits (Slots, Kg) from the loot box within ReachCm of At into Into. Returns the number of items moved. */
+	TFunction<int32(const FVector& At, double ReachCm, FSVInventory& Into, int32 Slots, double Kg)> TakeLoot;
 };
 
 /** A player as the simulation sees one: position and whether this Echo can see them (actor level only). */
@@ -118,6 +158,8 @@ struct SOLARVOIDCREATURES_API FSVLifePlayer
 {
 	FVector Position = FVector::ZeroVector;
 	FString Name;
+	/** M6.6: the player key (recruits follow their owner by it). */
+	FString Key;
 };
 
 /** Running totals for logs, audits and tests. */
@@ -144,6 +186,13 @@ struct SOLARVOIDCREATURES_API FSVLifeStats
 	int32 BossCapsHeld = 0;
 	int32 Commanded = 0;
 	int32 RazeTargets = 0;
+	/** M6.6: items people took from loot boxes, their hits and kills on Echoes, fights settled by travel logic, and armed
+	 *  people who stood their ground against an Echo instead of being eaten on the spot. */
+	int32 ItemsGathered = 0;
+	int32 SurvivorHits = 0;
+	int32 SurvivorKills = 0;
+	int32 SettledFights = 0;
+	int32 FoughtBack = 0;
 	double LongestTickMs = 0.0;
 	double MaxSpeedRatio = 0.0;
 };
@@ -175,8 +224,11 @@ public:
 	int32 AdvanceNeeds(int32 Index, double Now);
 	/** Chooses what to do: Mind, Goal, TargetId. CanSee (actor level) filters players by line of sight; null = no players. */
 	void Think(int32 Index, double Now, TFunctionRef<bool(const FVector& From, const FVector& To)> CanSee);
-	/** Attacks, feeds or fights if the target is within ReachCm. Returns true if something was resolved. */
-	bool Resolve(int32 Index, double Now, double ReachCm);
+	/**
+	 * Attacks, feeds or fights if the target is within ReachCm. Returns true if something was resolved. SettleS > 0 (travel
+	 * logic): a fight between a person and an Echo is settled over that many seconds at once (M6.6).
+	 */
+	bool Resolve(int32 Index, double Now, double ReachCm, double SettleS = 0.0);
 	/** Moves a record (actor or travel logic) and audits speed and water against what it could really have done. */
 	void MoveTo(int32 Index, const FVector& NewPosition, double AllowedCm);
 	/** Plans (or keeps) a route to the record's Goal. False if it has nowhere to go. */
@@ -213,7 +265,7 @@ public:
 	 * A player hurts a citizen (M4). Health starts at people.person_health on the first hit. A hurt person runs from
 	 * From; at 0 the person dies, leaves a body Echoes can eat, and the record is gone. Animals are not affected.
 	 */
-	bool DamagePerson(int32 Index, double Damage, double Now, const FVector& From);
+	bool DamagePerson(int32 Index, double Damage, double Now, const FVector& From, bool bStand = false);
 
 	/** A body Echoes can eat once (a dead player's, GAME_SPEC 5.2). Not saved: bodies vanish with a restart. */
 	uint64 AddCarcass(const FVector& Position, double Biomass);
@@ -222,6 +274,16 @@ public:
 
 	/** Test hook: add an Echo exactly as turning would, from an existing person or animal. */
 	uint64 TurnNow(int32 Index, double Now);
+	/** M6.6 (tests, admin): a person at Position with Pack; bResists makes a survivor. Returns the record id. */
+	uint64 AddPerson(const FVector& Position, bool bResists, const TArray<FSVItemStack>& Pack, double Now, uint64 Seed);
+	/** M6.6: the index of the player with this key among those given to SetPlayers, or INDEX_NONE. */
+	int32 PlayerIndexOfKey(const FString& Key) const;
+
+	/** M6.6: a person died with items; the world leaves them on the ground (only where a player can see it: actor level). */
+	TFunction<void(const FVector& Position, const TArray<FSVItemStack>& Items)> OnDropPack;
+	/** M6.6: a person killed an Echo of this stage; a survivor took this many items from a loot box. */
+	TFunction<void(uint64 PersonId, int32 Stage)> OnSurvivorKill;
+	TFunction<void(uint64 PersonId, int32 Items)> OnGathered;
 
 	/** Called when a record disappears (eaten, collapse) and when a person turns (old id, new Echo id). */
 	TFunction<void(uint64 Id)> OnRemoved;
@@ -258,6 +320,14 @@ private:
 	int32 Add(FSVLifeRecord&& Record);
 	void Remove(int32 Index);
 	void Rebucket(int32 Index, const FVector& From, const FVector& To);
+	/** M6.6: survivor choices for a calm person; false leaves the ordinary person logic to run. */
+	bool ThinkSurvivor(int32 Index, double Now);
+	/** M6.6: a person's attack, gathering or settled fight. */
+	bool ResolvePerson(int32 Index, double Now, double ReachCm, double SettleS);
+	/** M6.6: a person and an Echo fight for Seconds (travel logic). Returns true if anything happened. */
+	bool SettleFight(int32 PersonIndex, int32 EchoIndex, double Now, double Seconds);
+	/** M6.6: the person dies with their items dropped (used by every death of a person). */
+	void DropPack(const FSVLifeRecord& R) const;
 	static FIntPoint BucketOf(const FVector& At);
 	void TravelUpdate(int32 Index, double Now);
 	/** M5: a walled-in goal (or a Core): walk straight at it as far as the ground is open, then hit the structure in the way. */

@@ -776,8 +776,8 @@ void USVNetCheckSubsystem::TickVehicle(APlayerController* PC, ASVCharacter* Body
 		}
 		if (ArsenalValue == 3.0)
 		{
-			ASVVehicle* Bike = NearestVehicle(World, Body->GetActorLocation(), 900.0);
-			if (!Bike || Bike->GetTypeId() != TEXT("motorbike") || Bike->GetFuel() > 0.0)
+			ASVVehicle* Bike = ArsenalMark.X > 0.0 && Car ? Car : NearestVehicle(World, Body->GetActorLocation(), 900.0);
+			if (!Bike || Bike->GetTypeId() != TEXT("motorbike") || (ArsenalMark.X == 0.0 && Bike->GetFuel() > 0.0))
 			{
 				break;
 			}
@@ -797,6 +797,15 @@ void USVNetCheckSubsystem::TickVehicle(APlayerController* PC, ASVCharacter* Body
 		if (ArsenalValue == 4.0 && Car && JobDone())
 		{
 			const double Tank = Car->GetType()->TankL;
+			if (!FMath::IsNearlyEqual(Car->GetFuel(), Tank, 0.5) && Notice().Contains(TEXT("hurt")) && ArsenalMark.X < 3.0)
+			{
+				// An Echo wandered in and the hit stopped the job (as it should): pump again, up to three times.
+				ArsenalMark.X += 1.0;
+				LoopNotes.Add(FString::Printf(TEXT("pumping stopped by a hit ('%s'); again"), *Notice()));
+				ArsenalValue = 3.0;
+				ArsenalSkill = 0.0;
+				break;
+			}
 			if (!FMath::IsNearlyEqual(Car->GetFuel(), Tank, 0.5))
 			{
 				Fail(FString::Printf(TEXT("pumping: the motorbike has %.1f of %.0f L ('%s')"), Car->GetFuel(), Tank, *Notice()));

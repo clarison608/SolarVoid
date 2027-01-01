@@ -542,6 +542,10 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>&) { return M.VehicleInfo(); });
 			Add(TEXT("sv.Vehicle.ReloadFromSave"), TEXT("sv.Vehicle.ReloadFromSave: save, remove and restore every vehicle (what a restart does; test)."), 0,
 				[](ASVGameMode& M, const TArray<FString>&) { return M.VehicleReload(); });
+			Add(TEXT("sv.Survivor.Make"), TEXT("sv.Survivor.Make <me|player> <forward_m> <survivor|person> [item[:count],...|none] [still_s=60]: a person in front of the player carrying the items, standing still still_s seconds (test)."), 3,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminMakeSurvivor(A[0], FCString::Atod(*A[1]), !A[2].Equals(TEXT("person"), ESearchCase::IgnoreCase), Arg(A, 3), FCString::Atod(*Arg(A, 4, TEXT("60")))); });
+			Add(TEXT("sv.Survivor.Info"), TEXT("sv.Survivor.Info <me|player>: the player's recruits and the people within 30 m, with survivor counters."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSurvivorInfo(A[0]); });
 			Add(TEXT("sv.Admin.GoToLoot"), TEXT("sv.Admin.GoToLoot <me|player>: stand next to the nearest unsearched loot box (test)."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToLoot(A[0]); });
 			Add(TEXT("sv.Admin.Info"), TEXT("sv.Admin.Info <me|player>: stats, attributes, carried items and bank."), 1,

@@ -120,6 +120,8 @@ public:
 	const FSVPlotState* FindPlot(const FZoneCoord& Zone, int32 Index) const;
 	/** Owned plots with their seconds left (very large while built on). */
 	TArray<TTuple<FZoneCoord, int32, double>> PlotsOf(const FString& Owner) const;
+	/** M6.6: where this player's recruits stay: the Core on the player's first plot, else that plot's middle (ground level). */
+	bool HomeOf(const FString& Owner, FVector& OutCm) const;
 	int32 CountPieces(const FZoneCoord& Zone) const;
 	const FSVPlacedPiece* FindPiece(const FZoneCoord& Zone, int32 Id) const;
 	TArray<FSVPlacedPiece> PiecesIn(const FZoneCoord& Zone) const;

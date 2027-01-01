@@ -24,7 +24,7 @@ namespace
 
 	const TCHAR* MindName(uint8 Mind)
 	{
-		static const TCHAR* Names[] = { TEXT("Idle"), TEXT("Wander"), TEXT("Investigate"), TEXT("Hunt"), TEXT("Attack"), TEXT("Feed"), TEXT("Flee"), TEXT("Migrate"), TEXT("Follow") };
+		static const TCHAR* Names[] = { TEXT("Idle"), TEXT("Wander"), TEXT("Investigate"), TEXT("Hunt"), TEXT("Attack"), TEXT("Feed"), TEXT("Flee"), TEXT("Migrate"), TEXT("Follow"), TEXT("Fight"), TEXT("Gather") };
 		return Mind < UE_ARRAY_COUNT(Names) ? Names[Mind] : TEXT("?");
 	}
 }
@@ -106,6 +106,12 @@ void ASVLifeCharacter::ServerSetLook(const FSVLifeRecord& Record)
 	New.Exposure = uint8(FMath::Clamp(FMath::RoundToInt(Record.Exposure), 0, 100));
 	New.Mind = uint8(Record.Mind);
 	New.RecordId = int64(Record.Id);
+	if (Record.Kind == ESVLifeKind::Person)
+	{
+		New.Name = Record.Name;
+		New.bSurvivor = Record.bResists;
+		New.OwnerName = Record.OwnerName;
+	}
 	if (!(New == Look))
 	{
 		const bool bBodyChanged = New.Kind != Look.Kind || New.Stage != Look.Stage || New.RecordId != Look.RecordId;
@@ -181,8 +187,8 @@ void ASVLifeCharacter::ApplyLook()
 		BodyMaterial->SetVectorParameterValue(TEXT("Color"), Colour);
 	}
 	StageLabel->SetRelativeLocation(FVector(0.0, 0.0, HalfHeight + 20.0));
-	StageLabel->SetVisibility(Kind == ESVLifeKind::Echo && Visual->bShowLabel && GetNetMode() != NM_DedicatedServer);
-	StageLabel->SetText(FText::AsNumber(Look.Stage));
+	StageLabel->SetVisibility((Kind == ESVLifeKind::Echo || HasNameLabel()) && Visual->bShowLabel && GetNetMode() != NM_DedicatedServer);
+	StageLabel->SetText(Kind == ESVLifeKind::Echo ? FText::AsNumber(Look.Stage) : FText::FromString(NameLabel()));
 	if (HasAuthority())
 	{
 		GetCharacterMovement()->MaxWalkSpeed = 0.0f; // set every frame by the life subsystem
@@ -220,6 +226,11 @@ void ASVLifeCharacter::Tick(float DeltaSeconds)
 	{
 		StageLabel->SetText(FText::AsNumber(Look.Stage));
 	}
+	else if (HasNameLabel())
+	{
+		StageLabel->SetVisibility(true);
+		StageLabel->SetText(FText::FromString(NameLabel()));
+	}
 	else if (StageLabel->IsVisible())
 	{
 		StageLabel->SetVisibility(false);
@@ -249,6 +260,21 @@ double ASVLifeCharacter::SVWeakPointZ() const
 	}
 	const double Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	return GetActorLocation().Z + Half - 2.0 * Half * FSVGameData::Get().Echoes.WeakPointTopFraction;
+}
+
+FString ASVLifeCharacter::SVTalkName() const
+{
+	return Look.Kind == uint8(ESVLifeKind::Person) ? (Look.Name.IsEmpty() ? FString(TEXT("Stranger")) : Look.Name) : FString();
+}
+
+bool ASVLifeCharacter::HasNameLabel() const
+{
+	return Look.Kind == uint8(ESVLifeKind::Person) && (Look.bSurvivor || !Look.OwnerName.IsEmpty());
+}
+
+FString ASVLifeCharacter::NameLabel() const
+{
+	return Look.OwnerName.IsEmpty() ? Look.Name : FString::Printf(TEXT("%s (%s)"), *Look.Name, *Look.OwnerName);
 }
 
 bool ASVLifeCharacter::SVIsEcho() const

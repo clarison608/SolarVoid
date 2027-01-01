@@ -601,6 +601,7 @@ void ASVCharacter::ServerTick(float DeltaSeconds)
 	}
 	const FSVGameData& Data = FSVGameData::Get();
 	const double Now = ServerNow();
+	CheckTalkReach(); // M6.6
 	const FVector Here = GetActorLocation();
 	const double Moved = FVector::Dist2D(Here, LastServerLocation);
 	LastServerLocation = Here;
@@ -1372,7 +1373,20 @@ AActor* ASVCharacter::FindFocus() const
 	const double Reach = FSVGameData::Get().Player.InteractReachM * CmPerM + 100.0;
 	FHitResult Hit;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVFocus), false, this);
-	if (!GetWorld()->LineTraceSingleByChannel(Hit, Origin, Origin + Rotation.Vector() * Reach, ECC_Visibility, Params))
+	const bool bWorldHit = GetWorld()->LineTraceSingleByChannel(Hit, Origin, Origin + Rotation.Vector() * Reach, ECC_Visibility, Params);
+	// M6.6: people are pawns, which the visibility channel passes through: a person in view before anything else is talked to.
+	FHitResult PawnHit;
+	FCollisionObjectQueryParams Pawns(ECC_Pawn);
+	if (GetWorld()->SweepSingleByObjectType(PawnHit, Origin, Origin + Rotation.Vector() * Reach, FQuat::Identity, Pawns, FCollisionShape::MakeSphere(15.0f), Params)
+		&& (!bWorldHit || PawnHit.Distance <= Hit.Distance))
+	{
+		const ISVHittable* Person = Cast<ISVHittable>(PawnHit.GetActor());
+		if (Person && !Person->SVTalkName().IsEmpty())
+		{
+			return PawnHit.GetActor();
+		}
+	}
+	if (!bWorldHit)
 	{
 		return nullptr;
 	}
@@ -1404,6 +1418,10 @@ FString ASVCharacter::GetFocusText() const
 	{
 		return TEXT("[E] Use bank");
 	}
+	if (const ISVHittable* Person = Cast<ISVHittable>(Focus); Person && !Person->SVTalkName().IsEmpty())
+	{
+		return FString::Printf(TEXT("[E] Talk to %s"), *Person->SVTalkName());
+	}
 	if (const ASVVehicle* Vehicle = Cast<ASVVehicle>(Focus))
 	{
 		const FSVVehicleTypeDef* Type = Vehicle->GetType();
@@ -1433,6 +1451,11 @@ void ASVCharacter::RequestInteract()
 		CloseBank();
 		return;
 	}
+	if (TalkView.bOpen)
+	{
+		CloseTalk(); // M6.6
+		return;
+	}
 	if (SeatVehicle)
 	{
 		ServerExitVehicle(); // M6.5
@@ -1443,6 +1466,11 @@ void ASVCharacter::RequestInteract()
 		if (ASVVehicle* Vehicle = Cast<ASVVehicle>(Focus))
 		{
 			ServerEnterVehicle(Vehicle);
+			return;
+		}
+		if (const ISVHittable* Person = Cast<ISVHittable>(Focus); Person && !Person->SVTalkName().IsEmpty())
+		{
+			RequestTalk(FSVTalkRequest(), Focus); // M6.6
 			return;
 		}
 		ServerInteract(Focus);

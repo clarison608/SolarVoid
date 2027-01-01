@@ -24,10 +24,15 @@ struct SOLARVOIDCREATURES_API FSVLifeLook
 	/** ESVMind, for debug labels. */
 	UPROPERTY() uint8 Mind = 0;
 	UPROPERTY() int64 RecordId = 0;
+	/** M6.6 people: name, whether they resist the sun (survivors carry a name label), and who they joined. */
+	UPROPERTY() FString Name;
+	UPROPERTY() bool bSurvivor = false;
+	UPROPERTY() FString OwnerName;
 
 	bool operator==(const FSVLifeLook& O) const
 	{
-		return Kind == O.Kind && Stage == O.Stage && Exposure == O.Exposure && Mind == O.Mind && RecordId == O.RecordId;
+		return Kind == O.Kind && Stage == O.Stage && Exposure == O.Exposure && Mind == O.Mind && RecordId == O.RecordId
+			&& Name == O.Name && bSurvivor == O.bSurvivor && OwnerName == O.OwnerName;
 	}
 };
 
@@ -63,6 +68,8 @@ public:
 	virtual double SVWeakPointZ() const override;
 	virtual bool SVIsAlive() const override;
 	virtual bool SVIsEcho() const override;
+	/** M6.6: people can be talked to (E). */
+	virtual FString SVTalkName() const override;
 
 	/** Debug: show kind, id and Mind above each one (sv.Life.Labels). */
 	static bool AreLabelsEnabled();
@@ -71,6 +78,8 @@ private:
 	UFUNCTION()
 	void OnRep_Look();
 	void ApplyLook();
+	bool HasNameLabel() const;
+	FString NameLabel() const;
 
 	UPROPERTY(ReplicatedUsing = OnRep_Look)
 	FSVLifeLook Look;

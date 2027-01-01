@@ -1572,6 +1572,105 @@ namespace
 		}
 	}
 
+	void ParseSurvivors(const FJsonObj& Root, FSVSurvivorData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("survivors"), Errors);
+		auto Positive = [&R](const FJsonObj& Obj, const TCHAR* Key, const FString& Ctx)
+		{
+			const double V = R.Number(Obj, Key, Ctx);
+			if (V <= 0.0) { R.Error(Ctx.IsEmpty() ? FString(Key) : Ctx + TEXT(".") + Key, TEXT("must be above 0")); }
+			return V;
+		};
+		if (const FJsonArr* List = R.Array(Root, TEXT("name_syllables"), FString()))
+		{
+			for (const TSharedPtr<FJsonValue>& V : *List)
+			{
+				FString S;
+				if (V.IsValid() && V->TryGetString(S) && !S.IsEmpty()) { Out.NameSyllables.Add(S); }
+			}
+			if (Out.NameSyllables.Num() < 4) { R.Error(TEXT("name_syllables"), TEXT("needs at least 4 syllables")); }
+		}
+		Out.PocketsTable = FName(*R.String(Root, TEXT("pockets_table"), FString()));
+		Out.PackSlots = R.Int(Root, TEXT("pack_slots"), FString());
+		Out.PackKg = Positive(Root, TEXT("pack_kg"), FString());
+		if (Out.PackSlots < 1) { R.Error(TEXT("pack_slots"), TEXT("must be at least 1")); }
+		if (const FJsonObj G = R.Object(Root, TEXT("gather"), FString()))
+		{
+			Out.GatherSearchRadiusM = Positive(G, TEXT("search_radius_m"), TEXT("gather"));
+			Out.TakeReachM = Positive(G, TEXT("take_reach_m"), TEXT("gather"));
+			Out.GatherRestS = R.Number(G, TEXT("rest_s"), TEXT("gather"));
+			Out.FullStacks = R.Int(G, TEXT("full_stacks"), TEXT("gather"));
+		}
+		if (const FJsonObj F = R.Object(Root, TEXT("fight"), FString()))
+		{
+			Out.SenseM = Positive(F, TEXT("sense_m"), TEXT("fight"));
+			Out.MaxStage = R.Int(F, TEXT("max_stage"), TEXT("fight"));
+			Out.RecruitMaxStage = R.Int(F, TEXT("recruit_max_stage"), TEXT("fight"));
+			Out.MeleeReachM = Positive(F, TEXT("melee_reach_m"), TEXT("fight"));
+			Out.RangedKeepM = Positive(F, TEXT("ranged_keep_m"), TEXT("fight"));
+			Out.UnarmedDamage = R.Number(F, TEXT("unarmed_damage"), TEXT("fight"));
+		}
+		if (const FJsonObj B = R.Object(Root, TEXT("barter"), FString()))
+		{
+			Out.Margin = R.Number(B, TEXT("margin"), TEXT("barter"));
+			Out.NeedMultiplier = Positive(B, TEXT("need_multiplier"), TEXT("barter"));
+			Out.TalkReachM = Positive(B, TEXT("talk_reach_m"), TEXT("barter"));
+			if (Out.Margin < 1.0) { R.Error(TEXT("barter.margin"), TEXT("must be at least 1")); }
+		}
+		if (const FJsonObj J = R.Object(Root, TEXT("join"), FString()))
+		{
+			if (const FJsonArr* Points = R.Array(J, TEXT("chance_by_alignment"), TEXT("join")))
+			{
+				for (const TSharedPtr<FJsonValue>& V : *Points)
+				{
+					const TArray<TSharedPtr<FJsonValue>>* P = nullptr;
+					double A = 0.0, C = 0.0;
+					if (!V.IsValid() || !V->TryGetArray(P) || P->Num() != 2 || !(*P)[0]->TryGetNumber(A) || !(*P)[1]->TryGetNumber(C) || C < 0.0 || C > 1.0)
+					{
+						R.Error(TEXT("join.chance_by_alignment"), TEXT("must be a list of [alignment, chance 0-1]"));
+						continue;
+					}
+					if (!Out.JoinChance.IsEmpty() && A <= Out.JoinChance.Last().X) { R.Error(TEXT("join.chance_by_alignment"), TEXT("alignments must rise")); }
+					Out.JoinChance.Add(FVector2D(A, C));
+				}
+				if (Out.JoinChance.IsEmpty()) { R.Error(TEXT("join.chance_by_alignment"), TEXT("needs at least one point")); }
+			}
+			Out.AskAgainS = R.Number(J, TEXT("ask_again_s"), TEXT("join"));
+		}
+		if (const FJsonObj Rec = R.Object(Root, TEXT("recruit"), FString()))
+		{
+			Out.FollowDistanceM = Positive(Rec, TEXT("follow_distance_m"), TEXT("recruit"));
+			Out.HomeRadiusM = Positive(Rec, TEXT("home_radius_m"), TEXT("recruit"));
+		}
+		if (const FJsonArr* List = R.Array(Root, TEXT("training"), FString()))
+		{
+			for (int32 I = 0; I < List->Num(); ++I)
+			{
+				const TSharedPtr<FJsonObject>* Obj = nullptr;
+				const FString Ctx = FString::Printf(TEXT("training[%d]"), I);
+				if (!(*List)[I].IsValid() || !(*List)[I]->TryGetObject(Obj) || !Obj) { R.Error(Ctx, TEXT("must be an object")); continue; }
+				FSVTrainingDef T;
+				T.Stat = FName(*R.String(*Obj, TEXT("stat"), Ctx));
+				T.Name = R.String(*Obj, TEXT("name"), Ctx);
+				T.Catalyst = R.Int(*Obj, TEXT("catalyst"), Ctx);
+				T.Step = Positive(*Obj, TEXT("step"), Ctx);
+				T.MaxPoints = R.Int(*Obj, TEXT("max_points"), Ctx);
+				if (T.Stat != TEXT("health") && T.Stat != TEXT("damage")) { R.Error(Ctx + TEXT(".stat"), TEXT("must be health or damage")); }
+				if (T.Catalyst < 1 || T.MaxPoints < 1) { R.Error(Ctx, TEXT("catalyst and max_points must be at least 1")); }
+				Out.Training.Add(T);
+			}
+		}
+		if (const FJsonObj V = R.Object(Root, TEXT("values"), FString()))
+		{
+			for (const auto& Pair : V->Values)
+			{
+				double N = -1.0;
+				if (!Pair.Value.IsValid() || !Pair.Value->TryGetNumber(N) || N < 0.0) { R.Error(TEXT("values.") + KeyToString(Pair.Key), TEXT("must be a number 0 or more")); continue; }
+				Out.Values.Add(FName(*KeyToString(Pair.Key)), FMath::RoundToInt32(N));
+			}
+		}
+	}
+
 	void ParseVehicles(const FJsonObj& Root, FSVVehicleData& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("vehicles"), Errors);
@@ -1933,6 +2032,23 @@ namespace
 				Errors.Add(TEXT("loot_tables.json: missing reference: no fuel_station table (the boxes at gas stations, M6.5)"));
 			}
 		}
+		// M6.6: every item has a barter value; the pockets table exists.
+		{
+			const FSVSurvivorData& S = Data.Survivors;
+			for (const FSVItemDef& Item : Data.Items.Items)
+			{
+				if (!S.Values.Contains(Item.Id)) { Errors.Add(FString::Printf(TEXT("survivors.json: values: missing item '%s' (every item needs a barter value; 0 = never traded)"), *Item.Id.ToString())); }
+			}
+			for (const TPair<FName, int32>& V : S.Values)
+			{
+				if (!Data.Items.Find(V.Key)) { Errors.Add(FString::Printf(TEXT("survivors.json: values: missing reference: no item '%s'"), *V.Key.ToString())); }
+			}
+			if (!Data.FindLootTable(S.PocketsTable)) { Errors.Add(FString::Printf(TEXT("survivors.json: pockets_table: missing reference: no loot table '%s'"), *S.PocketsTable.ToString())); }
+			if (S.MaxStage < 1 || S.RecruitMaxStage < S.MaxStage || S.RecruitMaxStage > Data.Echoes.Stages.Num())
+			{
+				Errors.Add(TEXT("survivors.json: fight: max_stage must be at least 1 and recruit_max_stage between it and the last Echo stage"));
+			}
+		}
 		// M6.3: a skill-reduced cost must never be paid back with more than was paid by salvage.
 		if (Data.Progression.Skills.Effect(TEXT("building_cost")) > 1.0 - Data.Building.SalvageFraction + 1e-9)
 		{
@@ -2201,7 +2317,7 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 {
 	static const TArray<FString> Files = {
 		TEXT("server"), TEXT("zones"), TEXT("zone_profiles"), TEXT("echoes"), TEXT("biomass"), TEXT("progression"), TEXT("sun"), TEXT("player"), TEXT("visuals"),
-		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage"), TEXT("recipes"), TEXT("vehicles")
+		TEXT("weapons"), TEXT("items"), TEXT("abilities"), TEXT("loot_tables"), TEXT("alignment"), TEXT("building"), TEXT("sun_damage"), TEXT("recipes"), TEXT("vehicles"), TEXT("survivors")
 	};
 	return Files;
 }
@@ -2287,6 +2403,7 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("sun_damage"))) { ParseSunDamage(J, SunDamage, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("recipes"))) { ParseRecipes(J, Recipes, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("vehicles"))) { ParseVehicles(J, Vehicles, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("survivors"))) { ParseSurvivors(J, Survivors, OutErrors); }
 
 	CrossValidate(*this, OutErrors);
 	return OutErrors.Num() == ErrorsBefore;

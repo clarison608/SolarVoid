@@ -12,6 +12,7 @@
 #include "SVVehicle.h"
 #include "SVGameData.h"
 #include "SVHudText.h"
+#include "SVSurvivorRules.h"
 #include "SVPlayerController.h"
 #include "SVPlayerState.h"
 #include "SVRegionInfo.h"
@@ -528,6 +529,10 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		}
 	}
 	LastBodyHealth = Body.GetVitals().Health;
+	if (Body.IsTalking() && FSVGameData::IsGlobalValid())
+	{
+		DrawTalk(Body);
+	}
 	if (PC && PC->IsCraftOpen() && FSVGameData::IsGlobalValid())
 	{
 		const TArray<FSVCraftEntry> Entries = PC->GetCraftEntries();
@@ -562,6 +567,109 @@ void ASVHUD::DrawCharacter(const ASVCharacter& Body, const ASVPlayerController* 
 		{
 			DrawText(Lines[I], Colours[I], Left + 12.0f, Top + 8.0f + I * LineH, GEngine->GetMediumFont());
 		}
+	}
+}
+
+void ASVHUD::DrawTalk(const ASVCharacter& Body)
+{
+	// M6.6 talk panel: who they are, the trade list (their items, then yours) with the offer, and what the keys do.
+	const FSVGameData& Data = FSVGameData::Get();
+	const FSVTalkView& V = Body.GetTalkView();
+	const TArray<FSVTalkRow> Rows = Body.GetTalkRows();
+	const int32 Cursor = Rows.IsEmpty() ? 0 : FMath::Clamp(Body.GetTalkCursor(), 0, Rows.Num() - 1);
+	const FLinearColor Grey(0.65f, 0.65f, 0.65f);
+	const FLinearColor White(0.95f, 0.95f, 0.95f);
+	TArray<FString> Lines;
+	TArray<FLinearColor> Colours;
+	auto Add = [&](const FString& Line, const FLinearColor& Colour) { Lines.Add(Line); Colours.Add(Colour); };
+
+	static const TCHAR* Modes[] = { TEXT(""), TEXT("guarding your plot"), TEXT("following you") };
+	FString Who = V.Relation == 1 ? FString::Printf(TEXT("your recruit, %s"), Modes[FMath::Clamp(int32(V.Mode), 0, 2)])
+		: V.Relation == 2 ? FString::Printf(TEXT("with %s"), *V.OwnerName)
+		: V.bSurvivor ? FString(TEXT("survivor")) : FString(TEXT("townsperson"));
+	Add(FString::Printf(TEXT("%s  -  %s    health %.0f/%.0f"), *V.Name, *Who, V.Health, V.MaxHealth), Amber);
+	if (V.Relation == 1)
+	{
+		Add(FString::Printf(TEXT("Training: health %d, damage %d"), V.HealthPoints, V.DamagePoints), Grey);
+	}
+	else if (V.Relation == 0)
+	{
+		Add(V.JoinChance < 0.0f ? FString(TEXT("Will not join anyone")) : FString::Printf(TEXT("Chance they join you: %.0f%%"), V.JoinChance * 100.0f), Grey);
+	}
+
+	// The offer, checked the way the server will check it.
+	TArray<FSVItemStack> Pack, Given, Taken;
+	for (const FSVNetItem& I : V.Pack)
+	{
+		FSVItemStack S;
+		S.Item = I.Item;
+		S.Count = I.Count;
+		S.Loaded = I.Loaded;
+		Pack.Add(S);
+	}
+	for (const FSVTalkRow& Row : Rows)
+	{
+		if (Row.Offered > 0)
+		{
+			FSVItemStack S;
+			S.Item = Row.Item;
+			S.Count = Row.Offered;
+			(Row.bTheirs ? Taken : Given).Add(S);
+		}
+	}
+	const int32 Window = 16;
+	const int32 First = FMath::Clamp(Cursor - Window / 2, 0, FMath::Max(0, Rows.Num() - Window));
+	bool bHeaderTheirs = false, bHeaderYours = false;
+	for (int32 I = First; I < FMath::Min(Rows.Num(), First + Window); ++I)
+	{
+		const FSVTalkRow& R = Rows[I];
+		if (R.bTheirs && !bHeaderTheirs)
+		{
+			bHeaderTheirs = true;
+			Add(TEXT("They carry (click: take one more):"), Amber);
+		}
+		if (!R.bTheirs && !bHeaderYours)
+		{
+			bHeaderYours = true;
+			Add(TEXT("You carry (click: give one more):"), Amber);
+		}
+		const FSVItemDef* Def = Data.Items.Find(R.Item);
+		const bool bNeed = !R.bTheirs && SolarVoid::Survivors::Needs(Data, Pack, R.Item);
+		Add(FString::Printf(TEXT("%s %s x%d   value %d%s%s"), I == Cursor ? TEXT(">") : TEXT(" "), Def ? *Def->Name : *R.Item.ToString(), R.Have, R.Value,
+			bNeed ? TEXT("  (they need this)") : TEXT(""), R.Offered > 0 ? *FString::Printf(TEXT("   [%s %d]"), R.bTheirs ? TEXT("take") : TEXT("give"), R.Offered) : TEXT("")),
+			R.Value <= 0 ? Grey : R.Offered > 0 ? FLinearColor(0.4f, 1.0f, 0.5f) : White);
+	}
+	if (Rows.IsEmpty())
+	{
+		Add(TEXT("Nothing to trade"), Grey);
+	}
+	if (!Given.IsEmpty() || !Taken.IsEmpty())
+	{
+		const FSVTradeCheck Check = SolarVoid::Survivors::CheckTrade(Data, Pack, Given, Taken, V.Relation == 1);
+		Add(Check.bAccept ? FString::Printf(TEXT("Offer: you give %.0f for %.0f  -  they would accept"), Check.Give, Check.Take)
+			: FString::Printf(TEXT("Offer: %s"), *Check.Why), Check.bAccept ? FLinearColor(0.4f, 1.0f, 0.5f) : FLinearColor(1.0f, 0.45f, 0.35f));
+	}
+	if (!V.Message.IsEmpty())
+	{
+		Add(V.Message, Amber);
+	}
+	Add(V.Relation == 1 ? FString::Printf(TEXT("wheel: choose  1: %s  2: offer  3: clear  4: train health  5: train damage  6: dismiss  E: close"), V.Mode == 2 ? TEXT("go to my plot") : TEXT("follow me"))
+		: V.Relation == 2 ? FString(TEXT("wheel: choose  2: offer  3: clear  E: close"))
+		: FString(TEXT("wheel: choose  1: ask to join  2: offer  3: clear  E: close")), Grey);
+
+	float MaxW = 0.0f;
+	for (const FString& Line : Lines)
+	{
+		float W = 0.0f, H = 0.0f;
+		GetTextSize(Line, W, H, GEngine->GetMediumFont());
+		MaxW = FMath::Max(MaxW, W);
+	}
+	const float Left = (Canvas->ClipX - MaxW) * 0.5f - 12.0f;
+	const float Top = Canvas->ClipY * 0.12f;
+	DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.75f), Left, Top, MaxW + 24.0f, Lines.Num() * LineH + 16.0f);
+	for (int32 I = 0; I < Lines.Num(); ++I)
+	{
+		DrawText(Lines[I], Colours[I], Left + 12.0f, Top + 8.0f + I * LineH, GEngine->GetMediumFont());
 	}
 }
 

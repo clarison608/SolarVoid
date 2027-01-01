@@ -203,6 +203,24 @@ public:
 	bool GetTimesense(double& OutSecondsLeft, FString& OutZone) const;
 	/** The thing in front of the camera that E would use ("Loot box", "Bank"...), or empty. */
 	FString GetFocusText() const;
+	/** M6.6: the talk panel (owning client). */
+	const FSVTalkView& GetTalkView() const { return TalkView; }
+	bool IsTalking() const { return TalkView.bOpen; }
+	/** Owning client: ask the person being talked to (or Person, to start talking). */
+	void RequestTalk(const FSVTalkRequest& Request, AActor* Person = nullptr);
+	/** Owning client: close the talk panel. */
+	void CloseTalk();
+	/** Owning client: the trade list (their items, then the player's) with the offer so far, and the cursor on it. */
+	TArray<FSVTalkRow> GetTalkRows() const;
+	int32 GetTalkCursor() const { return TalkCursor; }
+	void MoveTalkCursor(int32 Step);
+	/** Adds one of the row under the cursor to the offer (up to what is carried). */
+	void AddToOffer();
+	void ClearOffer() { OfferGive.Reset(); OfferTake.Reset(); }
+	/** Sends the offer as a trade. */
+	void SendOffer();
+	/** Server: what this body can carry, kg (items to the player from trades). */
+	double ServerCarryKg() const;
 	/** Movement noise radius right now, metres (HUD noise indicator). */
 	double GetNoiseRadiusM() const;
 	/** Short feedback after a hit ("Hit", "Weak point", "Kill"), with the server time it happened. */
@@ -262,6 +280,11 @@ private:
 	UFUNCTION(Server, Reliable) void ServerVehicleJob(uint8 Job, class ASVVehicle* Vehicle, int32 Slot);
 	UFUNCTION(Server, Reliable) void ServerLaunchDrone();
 	UFUNCTION(Server, Reliable) void ServerLandDrone();
+	UFUNCTION(Server, Reliable) void ServerTalk(AActor* Person, const FSVTalkRequest& Request);
+	UFUNCTION(Client, Reliable) void ClientTalk(const FSVTalkView& View);
+	/** Server: closes the talk panel once the person is gone or out of reach. */
+	void CheckTalkReach();
+	bool InTalkReach(const AActor& Person) const;
 	UFUNCTION() void OnRep_Seat();
 	UFUNCTION(Client, Reliable) void ClientPlaceAt(FVector_NetQuantize At);
 	UFUNCTION() void OnRep_Drone();
@@ -408,6 +431,13 @@ private:
 	bool bChestOpen = false;
 	/** Server: the chest whose contents the storage panel shows (instead of the Bank). */
 	TWeakObjectPtr<class ASVLootContainer> OpenChest;
+	/** M6.6: the talk panel (client copy), the person it is with on the client and on the server. */
+	FSVTalkView TalkView;
+	TWeakObjectPtr<AActor> TalkActor;
+	TWeakObjectPtr<AActor> ServerTalkActor;
+	TMap<FName, int32> OfferGive;
+	TMap<FName, int32> OfferTake;
+	int32 TalkCursor = 0;
 	double TimesenseUntil = 0.0;
 	double TimesenseSecondsAt = 0.0;
 	double TimesenseReceivedAt = 0.0;

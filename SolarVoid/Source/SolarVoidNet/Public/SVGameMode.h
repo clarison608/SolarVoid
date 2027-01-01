@@ -107,6 +107,9 @@ public:
 	FString AdminSetLoaded(const FString& Target, FName Item, int32 Value);
 	FString AdminHitDrone(const FString& Target, double Damage);
 	FString AdminGoToFuelStation(const FString& Target);
+	/** M6.6 (tests): a survivor (or townsperson) in front of the player carrying Items (item[:count],...); people near the player and their recruits. */
+	FString AdminMakeSurvivor(const FString& Target, double ForwardM, bool bSurvivor, const FString& Items, double StillS);
+	FString AdminSurvivorInfo(const FString& Target);
 	FString VehicleInfo() const;
 	FString VehicleReload();
 	FString AdminInfo(const FString& Target);
@@ -202,6 +205,9 @@ private:
 	bool CanOpenChest(ASVCharacter& Body, AActor& Chest) const;
 	/** M6: a spare life taken from a drop (GAME_SPEC 6.3). */
 	bool HandleGainLife(ASVCharacter& Body, FString& OutWhy);
+	/** M6.6: survivors (talk, barter, joining, orders) and their world hooks. */
+	void BindSurvivors();
+	void HandleTalk(ASVCharacter& Body, AActor& Person, const FSVTalkRequest& Request, FSVTalkView& Out);
 	void HandlePieceAdded(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
 	void HandlePieceRemoved(const FZoneCoord& Zone, const FSVPlacedPiece& Piece, const FSVPieceDef& Def, ESVPieceGone Why);
 	void HandlePlotTimer(const FZoneCoord& Zone, int32 Plot, const FString& Owner, double SecondsLeft);
@@ -216,6 +222,8 @@ private:
 	/** Owner ruling (M5): an explosion hurts every living thing in its radius that it can reach (walls give cover). Returns bodies hit. */
 	int32 ExplodeOnBodies(const FVector& Center, const FVector& Normal, const FSVExplosiveDef& Def, const FString& OwnerKey);
 	TMap<FString, TPair<FZoneCoord, int32>> CoreMoves;
+	/** M6.6: when each player last asked each person to join and was refused ("record|key"). */
+	TMap<FString, double> JoinAskedAt;
 	/** Bank and chest actors standing for built pieces. */
 	TMap<TPair<FZoneCoord, int32>, TWeakObjectPtr<AActor>> PieceActors;
 	/** Owner ruling 2026-12-29: players inside a collapsing zone die and respawn at a random ground point in a Fresh zone. */

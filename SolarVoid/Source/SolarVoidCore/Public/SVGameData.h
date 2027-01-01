@@ -901,6 +901,49 @@ struct SOLARVOIDCORE_API FSVVehicleData
 	const FSVVehicleTypeDef* Find(FName Id) const { return Types.FindByPredicate([Id](const FSVVehicleTypeDef& T) { return T.Id == Id; }); }
 };
 
+/** M6.6: one stat a recruiter can raise with Catalyst (survivors.json training). */
+struct SOLARVOIDCORE_API FSVTrainingDef
+{
+	/** health (adds Step health per point) or damage (adds Step to the damage multiplier per point). */
+	FName Stat;
+	FString Name;
+	int32 Catalyst = 0;
+	double Step = 0.0;
+	int32 MaxPoints = 0;
+};
+
+/** M6.6: survivors and every unturned person (survivors.json). */
+struct SOLARVOIDCORE_API FSVSurvivorData
+{
+	TArray<FString> NameSyllables;
+	FName PocketsTable;
+	int32 PackSlots = 0;
+	double PackKg = 0.0;
+	double GatherSearchRadiusM = 0.0;
+	double TakeReachM = 0.0;
+	double GatherRestS = 0.0;
+	int32 FullStacks = 0;
+	double SenseM = 0.0;
+	int32 MaxStage = 0;
+	int32 RecruitMaxStage = 0;
+	double MeleeReachM = 0.0;
+	double RangedKeepM = 0.0;
+	double UnarmedDamage = 0.0;
+	double Margin = 1.0;
+	double NeedMultiplier = 1.0;
+	double TalkReachM = 0.0;
+	/** [alignment, chance] points, alignment rising. */
+	TArray<FVector2D> JoinChance;
+	double AskAgainS = 0.0;
+	double FollowDistanceM = 0.0;
+	double HomeRadiusM = 0.0;
+	TArray<FSVTrainingDef> Training;
+	/** Barter value of each item (0: never traded). */
+	TMap<FName, int32> Values;
+
+	const FSVTrainingDef* FindTraining(FName Stat) const { return Training.FindByPredicate([Stat](const FSVTrainingDef& T) { return T.Stat == Stat; }); }
+};
+
 struct SOLARVOIDCORE_API FSVSunDamageData
 {
 	double BaseHours = 0.0;
@@ -975,6 +1018,7 @@ public:
 	FSVRecipeData Recipes;
 	FSVSunDamageData SunDamage;
 	FSVVehicleData Vehicles;
+	FSVSurvivorData Survivors;
 
 	/** Files that must exist (without the .json extension). */
 	static const TArray<FString>& RequiredFiles();

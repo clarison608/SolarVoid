@@ -1372,6 +1372,39 @@ const FSVPlotState* USVBuildSubsystem::FindPlot(const FZoneCoord& Zone, int32 In
 	return Z ? Z->Plots.Find(Index) : nullptr;
 }
 
+bool USVBuildSubsystem::HomeOf(const FString& Owner, FVector& OutCm) const
+{
+	if (Owner.IsEmpty())
+	{
+		return false;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	for (const TPair<FZoneCoord, FZoneBuild>& Z : ZoneBuilds)
+	{
+		const ASVZoneActor* Actor = ZoneActor(Z.Key);
+		for (const TPair<int32, FSVPlotState>& P : Z.Value.Plots)
+		{
+			if (P.Value.Owner != Owner || !Actor)
+			{
+				continue;
+			}
+			for (const TPair<int32, FSVPlacedPiece>& Piece : Z.Value.Pieces)
+			{
+				const FSVPieceDef* Def = Data.Building.FindPiece(Piece.Value.Piece);
+				if (Def && Def->Kind == ESVPieceKind::Core && Piece.Value.Plot == P.Key)
+				{
+					OutCm = Piece.Value.Transform.GetLocation();
+					return true;
+				}
+			}
+			const FBox2D Bounds = SolarVoid::BuildRules::PlotBoundsM(Data.Building, Data.Server.ZoneSizeMeters, P.Key);
+			OutCm = Actor->GetActorLocation() + FVector(Bounds.GetCenter() * 100.0, 0.0);
+			return true;
+		}
+	}
+	return false;
+}
+
 TArray<TTuple<FZoneCoord, int32, double>> USVBuildSubsystem::PlotsOf(const FString& Owner) const
 {
 	TArray<TTuple<FZoneCoord, int32, double>> Out;

@@ -275,6 +275,11 @@ void ASVPlayerController::ToggleCoreMove()
 
 void ASVPlayerController::CycleBuild(int32 Step)
 {
+	if (ASVCharacter* Talker = GetSVCharacter(); Talker && Talker->IsTalking())
+	{
+		Talker->MoveTalkCursor(Step); // M6.6
+		return;
+	}
 	if (bCraftOpen)
 	{
 		const int32 Num = GetCraftEntries().Num();
@@ -477,6 +482,17 @@ void ASVPlayerController::Fire()
 		return;
 	}
 	const FSVGameData& Data = FSVGameData::Get();
+	if (C->IsTalking())
+	{
+		// M6.6: left mouse adds one of the item under the cursor to the offer.
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (Now - LastFireAt >= 0.2)
+		{
+			LastFireAt = Now;
+			C->AddToOffer();
+		}
+		return;
+	}
 	if (!bCraftOpen && (C->IsDriving() || C->GetDrone()))
 	{
 		return; // M6.5: drivers and drone pilots cannot fight
@@ -572,6 +588,44 @@ void ASVPlayerController::NumberKey(int32 Number)
 		case 4: C->RequestBank(ESVBankOp::Withdraw, Data.Items.CatalystItem, -1); break;
 		default: break;
 		}
+		return;
+	}
+	if (C->IsTalking())
+	{
+		// M6.6 talk panel: 1 join / follow-home, 2 offer, 3 clear; own recruit: 4 train health, 5 train damage, 6 dismiss.
+		const FSVTalkView& View = C->GetTalkView();
+		const bool bMine = View.Relation == 1;
+		FSVTalkRequest Request;
+		switch (Number)
+		{
+		case 1:
+			if (View.Relation == 2)
+			{
+				return;
+			}
+			Request.Op = !bMine ? ESVTalkOp::Join : View.Mode == 2 ? ESVTalkOp::GoHome : ESVTalkOp::Follow;
+			break;
+		case 2: C->SendOffer(); return;
+		case 3: C->ClearOffer(); return;
+		case 4:
+		case 5:
+			if (!bMine)
+			{
+				return;
+			}
+			Request.Op = ESVTalkOp::Train;
+			Request.Stat = Number == 4 ? FName(TEXT("health")) : FName(TEXT("damage"));
+			break;
+		case 6:
+			if (!bMine)
+			{
+				return;
+			}
+			Request.Op = ESVTalkOp::Dismiss;
+			break;
+		default: return;
+		}
+		C->RequestTalk(Request);
 		return;
 	}
 	if (bSheetOpen)

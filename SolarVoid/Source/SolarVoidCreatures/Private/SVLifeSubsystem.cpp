@@ -23,6 +23,7 @@
 #include "SVNoiseSubsystem.h"
 #include "SVRegionInfo.h"
 #include "SVSeed.h"
+#include "SVSurvivorRules.h"
 #include "SVZoneActor.h"
 #include "SVZoneManagerSubsystem.h"
 #include "SolarVoidCreaturesLog.h"
@@ -217,7 +218,34 @@ void USVLifeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		++WeakSelf->StructureHits;
 		return true;
 	};
+	// M6.6: survivors gather from real loot boxes (the game mode supplies them: Creatures does not depend on Player).
+	LifeWorld.FindLoot = [WeakSelf](const FVector& At, double RadiusCm, FVector& OutBox)
+	{
+		return WeakSelf.IsValid() && WeakSelf->FindLootBox && WeakSelf->FindLootBox(At, RadiusCm, OutBox);
+	};
+	LifeWorld.TakeLoot = [WeakSelf](const FVector& At, double ReachCm, FSVInventory& Into, int32 Slots, double Kg)
+	{
+		return (WeakSelf.IsValid() && WeakSelf->TakeLootBox) ? WeakSelf->TakeLootBox(At, ReachCm, Into, Slots, Kg) : 0;
+	};
 	Sim.Init(Data, Nav, MoveTemp(LifeWorld));
+	Sim.OnDropPack = [this](const FVector& At, const TArray<FSVItemStack>& Items)
+	{
+		if (DropItemsAt)
+		{
+			DropItemsAt(At, Items);
+		}
+	};
+	Sim.OnSurvivorKill = [this](uint64 Id, int32 Stage)
+	{
+		const FSVLifeRecord* R = Sim.Find(Id);
+		UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVSurvivors: %s (%llu%s) killed a stage %d Echo"), R ? *R->Name : TEXT("?"), Id,
+			R && R->IsRecruit() ? *FString::Printf(TEXT(", recruit of %s"), *R->OwnerName) : TEXT(""), Stage);
+	};
+	Sim.OnGathered = [this](uint64 Id, int32 Items)
+	{
+		const FSVLifeRecord* R = Sim.Find(Id);
+		UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVSurvivors: %s (%llu) took %d item(s) from a loot box, now carries %d stack(s)"), R ? *R->Name : TEXT("?"), Id, Items, R ? R->Pack.Num() : 0);
+	};
 	Sim.OnRemoved = [this](uint64 Id) { OnRecordRemoved(Id); };
 	Sim.OnTurned = [this](uint64 OldId, uint64 NewId) { OnRecordTurned(OldId, NewId); };
 	Sim.OnPlayerHit = [this](int32 PlayerIndex, uint64 EchoId, int32 Stage, double Damage) { OnPlayerHit(PlayerIndex, EchoId, Stage, Damage); };
@@ -386,7 +414,7 @@ void USVLifeSubsystem::GatherPlayers()
 		const FVector Feet = Pawn->GetActorLocation() - FVector(0.0, 0.0, Half);
 		PlayerPawns.Add(Pawn);
 		PlayerFeet.Add(Feet);
-		Players.Add({ Feet, Pc->PlayerState ? Pc->PlayerState->GetPlayerName() : Pawn->GetName() });
+		Players.Add({ Feet, Pc->PlayerState ? Pc->PlayerState->GetPlayerName() : Pawn->GetName(), PlayerKeyOf ? PlayerKeyOf(*Pawn) : FString() });
 	}
 	Sim.SetPlayers(MoveTemp(Players));
 }
@@ -654,12 +682,27 @@ void USVLifeSubsystem::DriveActors(float DeltaTime)
 		Move->MaxWalkSpeed = float(Sim.SpeedMps(R) * CmPerM);
 		const FVector Feet = Actor->GetFeet();
 		FVector Direction = FVector::ZeroVector;
-		const bool bMoving = R.Mind != ESVMind::Idle && R.Mind != ESVMind::Feed && R.Mind != ESVMind::Attack && !(R.Mind == ESVMind::Follow && FVector::Dist2D(R.Goal, Feet) < 100.0);
+		const bool bMoving = R.Mind != ESVMind::Idle && R.Mind != ESVMind::Feed && R.Mind != ESVMind::Attack && !(R.Mind == ESVMind::Follow && FVector::Dist2D(R.Goal, Feet) < 100.0)
+			&& !(R.Mind == ESVMind::Fight && FVector::Dist2D(R.Goal, Feet) < 50.0);
 		if (bMoving)
 		{
 			FVector ChaseTarget;
 			bool bChase = false;
-			if (R.Mind == ESVMind::Hunt)
+			if (R.Kind == ESVLifeKind::Person && (R.Mind == ESVMind::Fight || R.Mind == ESVMind::Follow))
+			{
+				// M6.6: a person closing on the Echo they fight, or a recruit on its owner.
+				if (R.Mind == ESVMind::Follow)
+				{
+					ChaseTarget = R.Goal;
+					bChase = true;
+				}
+				else if (const FSVLifeRecord* Target = Sim.Find(R.TargetId); Target && FVector::Dist2D(R.Goal, Feet) > 50.0)
+				{
+					ChaseTarget = Target->Position;
+					bChase = true;
+				}
+			}
+			else if (R.Mind == ESVMind::Hunt)
 			{
 				if (R.TargetPlayer != INDEX_NONE && PlayerFeet.IsValidIndex(R.TargetPlayer))
 				{
@@ -994,6 +1037,54 @@ FString USVLifeSubsystem::DebugTurnNearest(const FVector& At)
 	const uint64 Old = Sim.At(Best).Id;
 	const uint64 New = Sim.TurnNow(Best, Now());
 	return FString::Printf(TEXT("Record %llu turned into Echo %llu, %.0f m from the point."), Old, New, FMath::Sqrt(BestD) / CmPerM);
+}
+
+FSVLifeRecord* USVLifeSubsystem::FindPerson(uint64 RecordId)
+{
+	FSVLifeRecord* R = Sim.Find(RecordId);
+	return R && R->Kind == ESVLifeKind::Person ? R : nullptr;
+}
+
+void USVLifeSubsystem::RefreshLook(uint64 RecordId)
+{
+	const FSVLifeRecord* R = Sim.Find(RecordId);
+	if (ASVLifeCharacter* Actor = R ? FindActor(RecordId) : nullptr)
+	{
+		Actor->ServerSetLook(*R);
+	}
+}
+
+FString USVLifeSubsystem::DebugMakeSurvivor(const FVector& At, const TArray<FSVItemStack>& Items, bool bSurvivor, uint64& OutId)
+{
+	OutId = Sim.AddPerson(At, bSurvivor, Items, Now(), SolarVoid::Seed::Combine(uint64(FPlatformTime::Cycles64()), uint64(Sim.Num())));
+	FSVLifeRecord* R = Sim.Find(OutId);
+	if (!R)
+	{
+		return TEXT("no person made");
+	}
+	R->TalkUntil = Now() + 60.0; // stands still for a minute so a test can reach it
+	return FString::Printf(TEXT("made %s %s (%llu) at %s with %d stack(s)"), bSurvivor ? TEXT("survivor") : TEXT("person"), *R->Name, OutId, *R->Position.ToCompactString(), R->Pack.Num());
+}
+
+FString USVLifeSubsystem::DebugPersonInfo(uint64 RecordId, const FVector& OwnerAt) const
+{
+	const FSVLifeRecord* R = Sim.Find(RecordId);
+	if (!R || R->Kind != ESVLifeKind::Person)
+	{
+		return FString::Printf(TEXT("person %llu: gone"), RecordId);
+	}
+	static const TCHAR* Modes[] = { TEXT("none"), TEXT("home"), TEXT("follow") };
+	FString Items;
+	for (const FSVItemStack& S : R->Pack)
+	{
+		Items += FString::Printf(TEXT("%s%s x%d"), Items.IsEmpty() ? TEXT("") : TEXT(", "), *S.Item.ToString(), S.Count);
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const double Max = SolarVoid::Survivors::MaxHealth(Data, R->HealthPoints);
+	return FString::Printf(TEXT("person %llu %s survivor=%d owner=%s mode=%s mind=%d health=%.0f/%.0f points=%d/%d dist_owner_m=%.1f dist_home_m=%.1f actor=%d items=[%s]"),
+		R->Id, *R->Name, R->bResists ? 1 : 0, R->OwnerName.IsEmpty() ? TEXT("-") : *R->OwnerName, Modes[FMath::Clamp(int32(R->RecruitMode), 0, 2)],
+		int32(R->Mind), R->Health > 0.0f ? R->Health : Max, Max, R->HealthPoints, R->DamagePoints, FVector::Dist2D(R->Position, OwnerAt) / CmPerM,
+		R->IsRecruit() && R->RecruitMode == ESVRecruitMode::Home ? FVector::Dist2D(R->Position, R->HomeBase) / CmPerM : -1.0, R->bHasActor ? 1 : 0, *Items);
 }
 
 FString USVLifeSubsystem::DebugMakeEcho(const FVector& At, int32 Stage, bool bEscaped)

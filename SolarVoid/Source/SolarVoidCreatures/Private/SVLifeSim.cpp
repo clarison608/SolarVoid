@@ -6,6 +6,7 @@
 #include "SVLifeRules.h"
 #include "SVRegionNav.h"
 #include "SVSeed.h"
+#include "SVSurvivorRules.h"
 #include "SVZoneLayout.h"
 
 namespace
@@ -207,6 +208,15 @@ void FSVLifeSim::SpawnPopulation(const FSVZoneLayout& Layout, const FVector& Zon
 		R.HomeGeneration = Layout.Generation;
 		R.RateScale = float(SolarVoid::Life::PersonRateScale(*Data, Seed));
 		R.bResists = !bAnimal && SolarVoid::Life::ResistsSun(*Data, Seed);
+		if (!bAnimal)
+		{
+			// M6.6: every person has a name and something in their pockets (survivors.json pockets_table).
+			R.Name = SolarVoid::Survivors::MakeName(Data->Survivors, Seed);
+			if (const FSVLootTable* Pockets = Data->FindLootTable(Data->Survivors.PocketsTable))
+			{
+				R.Pack = SolarVoid::Loot::Roll(*Data, *Pockets, Seed ^ 0x706f636bull);
+			}
+		}
 		const double Angle = Unit(Seed ^ 0xbeefull) * UE_TWO_PI;
 		R.Heading = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
 		R.NeedsTime = Now;
@@ -452,6 +462,7 @@ int32 FSVLifeSim::Turn(int32 Index, double Now)
 	Echo.bHasActor = Person.bHasActor;
 	UpdateStage(Echo);
 
+	// [ASSUMPTION] what a person carried is lost when they turn (a pile for every person turning at dawn would litter every zone).
 	if (FOrigin* Origin = Origins.Find(Person.Id))
 	{
 		Origin->Zone = Echo.Home;
@@ -475,6 +486,318 @@ uint64 FSVLifeSim::TurnNow(int32 Index, double Now)
 	}
 	Records[Index].Exposure = float(Data->Sun.ExposureMax);
 	return Records[Turn(Index, Now)].Id;
+}
+
+uint64 FSVLifeSim::AddPerson(const FVector& Position, bool bResists, const TArray<FSVItemStack>& Pack, double Now, uint64 Seed)
+{
+	FSVLifeRecord R;
+	R.Kind = ESVLifeKind::Person;
+	R.Position = Position;
+	FVector Walkable;
+	if ((!Nav->IsPassable(R.Position) || Nav->IsDeepWaterAt(R.Position)) && Nav->NearestPassable(R.Position, 3000.0, Walkable))
+	{
+		R.Position = Walkable;
+	}
+	R.HomeSpot = R.Position;
+	R.Home = Nav->ZoneAt(R.Position);
+	R.HomeGeneration = World.ZoneGeneration ? World.ZoneGeneration(R.Home) : 0;
+	R.RateScale = float(SolarVoid::Life::PersonRateScale(*Data, Seed));
+	R.bResists = bResists;
+	R.Name = SolarVoid::Survivors::MakeName(Data->Survivors, Seed);
+	R.Pack = Pack;
+	R.NeedsTime = Now;
+	R.LastTravel = Now;
+	R.NextTravel = Now + Data->Echoes.Sim.TravelIntervalS;
+	ScheduleTurn(R, Now);
+	const int32 Index = Add(MoveTemp(R));
+	Origins.Add(Records[Index].Id, { ESVLifeKind::Person, Records[Index].Home, Records[Index].HomeGeneration });
+	Stats.PeopleCreated += 1;
+	return Records[Index].Id;
+}
+
+int32 FSVLifeSim::PlayerIndexOfKey(const FString& Key) const
+{
+	return Key.IsEmpty() ? INDEX_NONE : Players.IndexOfByPredicate([&Key](const FSVLifePlayer& P) { return P.Key == Key; });
+}
+
+void FSVLifeSim::DropPack(const FSVLifeRecord& R) const
+{
+	// Only where a player can see it (actor level): travel-logic deaths far from everyone lose what they carried.
+	if (R.Kind == ESVLifeKind::Person && !R.Pack.IsEmpty() && R.bHasActor && OnDropPack)
+	{
+		OnDropPack(R.Position, R.Pack);
+	}
+}
+
+bool FSVLifeSim::ThinkSurvivor(int32 Index, double Now)
+{
+	FSVLifeRecord& R = Records[Index];
+	const FSVSurvivorData& S = Data->Survivors;
+	const FSVPeopleData& P = Data->Echoes.People;
+	const int32 Weapon = SolarVoid::Survivors::BestWeapon(*Data, R.Pack);
+
+	// Echoes near: fight the ones they can beat with the weapon they carry, run from the rest.
+	TArray<int32> Around;
+	Near(R.Position, FMath::Max(S.SenseM, P.FleeRangeM) * CmPerM, Around);
+	int32 Echo = INDEX_NONE;
+	double EchoD = TNumericLimits<double>::Max();
+	for (const int32 Other : Around)
+	{
+		if (Other != Index && Records[Other].IsEcho())
+		{
+			const double D = FVector::Dist2D(Records[Other].Position, R.Position);
+			if (D < EchoD || (D == EchoD && Other < Echo))
+			{
+				EchoD = D;
+				Echo = Other;
+			}
+		}
+	}
+	if (Echo != INDEX_NONE)
+	{
+		const FSVLifeRecord& E = Records[Echo];
+		if (Weapon != INDEX_NONE && EchoD <= S.SenseM * CmPerM && SolarVoid::Survivors::WillFight(S, E.Stage, R.IsRecruit()))
+		{
+			const FSVItemDef* Item = Data->Items.Find(R.Pack[Weapon].Item);
+			const FSVWeaponDef* Def = Item ? Data->Weapons.Find(Item->Weapon) : nullptr;
+			const double ReachCm = Def ? SolarVoid::Survivors::FightReachM(S, *Def) * CmPerM : S.MeleeReachM * CmPerM;
+			R.Mind = ESVMind::Fight;
+			R.TargetId = E.Id;
+			R.Goal = EchoD > ReachCm * 0.8 ? E.Position : R.Position;
+			R.bHasLoot = false;
+			return true;
+		}
+		if (EchoD <= P.FleeRangeM * CmPerM)
+		{
+			FVector Away = (R.Position - E.Position).GetSafeNormal2D();
+			if (Away.IsNearlyZero())
+			{
+				Away = R.Heading;
+			}
+			FVector Goal;
+			if (Nav->NearestPassable(R.Position + Away * P.FleeRangeM * CmPerM * 1.5, P.FleeRangeM * CmPerM * 0.75, Goal))
+			{
+				R.Goal = Goal;
+				R.Mind = ESVMind::Flee;
+				R.bHasLoot = false;
+				return true;
+			}
+		}
+	}
+	if (R.Mind == ESVMind::Fight)
+	{
+		R.Mind = ESVMind::Idle;
+		R.TargetId = 0;
+	}
+
+	// Recruits (owner ruling: go to the base, or follow).
+	if (R.RecruitMode == ESVRecruitMode::Follow)
+	{
+		const int32 Owner = PlayerIndexOfKey(R.Owner);
+		if (Owner != INDEX_NONE)
+		{
+			const FVector OwnerAt = Players[Owner].Position;
+			R.HomeSpot = R.Position;
+			if (FVector::Dist2D(OwnerAt, R.Position) > S.FollowDistanceM * CmPerM)
+			{
+				R.Goal = OwnerAt;
+				R.Mind = ESVMind::Follow;
+			}
+			else
+			{
+				R.Goal = R.Position;
+				R.Mind = ESVMind::Idle;
+			}
+			return true;
+		}
+		// The owner is away: wait near where they were left.
+		Wander(R, R.HomeSpot, S.HomeRadiusM * CmPerM);
+		return true;
+	}
+	if (R.RecruitMode == ESVRecruitMode::Home)
+	{
+		if (FVector::Dist2D(R.Position, R.HomeBase) > S.HomeRadiusM * 2.0 * CmPerM)
+		{
+			FVector Goal;
+			if (Nav->NearestPassable(R.HomeBase, S.HomeRadiusM * CmPerM, Goal))
+			{
+				R.Goal = Goal;
+				R.Mind = ESVMind::Migrate;
+				return true;
+			}
+		}
+		Wander(R, R.HomeBase, S.HomeRadiusM * CmPerM);
+		return true;
+	}
+
+	// Survivors gather from loot boxes near where they live ([ASSUMPTION]: ordinary people do not, or boxes would empty).
+	if (R.bResists && World.FindLoot && R.Pack.Num() < S.FullStacks && Now >= R.NextGather)
+	{
+		if (R.bHasLoot && Now < R.GatherUntil)
+		{
+			R.Goal = R.LootAt;
+			R.Mind = ESVMind::Gather;
+			return true;
+		}
+		FVector Box;
+		if (World.FindLoot(R.HomeSpot, S.GatherSearchRadiusM * CmPerM, Box))
+		{
+			R.bHasLoot = true;
+			R.LootAt = Box;
+			R.GatherUntil = Now + FMath::Max(120.0, Data->Echoes.Sim.TravelIntervalS * 4.0);
+			R.Goal = Box;
+			R.Mind = ESVMind::Gather;
+			return true;
+		}
+		R.bHasLoot = false;
+		R.NextGather = Now + S.GatherRestS;
+	}
+	return false;
+}
+
+bool FSVLifeSim::ResolvePerson(int32 Index, double Now, double ReachCm, double SettleS)
+{
+	FSVLifeRecord& R = Records[Index];
+	const FSVSurvivorData& S = Data->Survivors;
+	if (R.Mind == ESVMind::Gather && R.bHasLoot)
+	{
+		const double Reach = FMath::Max(ReachCm, S.TakeReachM * CmPerM);
+		if (Now > R.GatherUntil)
+		{
+			R.bHasLoot = false;
+			R.NextGather = Now + S.GatherRestS;
+			R.Mind = ESVMind::Idle;
+			return false;
+		}
+		if (FVector::Dist2D(R.Position, R.LootAt) > Reach)
+		{
+			return false;
+		}
+		FSVInventory Into;
+		Into.Stacks = MoveTemp(R.Pack);
+		const int32 Moved = World.TakeLoot ? World.TakeLoot(R.LootAt, Reach + 100.0, Into, S.PackSlots, S.PackKg) : 0;
+		R.Pack = MoveTemp(Into.Stacks);
+		R.bHasLoot = false;
+		R.NextGather = Now + S.GatherRestS;
+		R.Mind = ESVMind::Idle;
+		R.Goal = R.Position;
+		Stats.ItemsGathered += Moved;
+		if (Moved > 0 && OnGathered)
+		{
+			OnGathered(R.Id, Moved);
+		}
+		return true;
+	}
+	if (R.Mind != ESVMind::Fight)
+	{
+		return false;
+	}
+	const int32 Target = IndexOf(R.TargetId);
+	if (Target == INDEX_NONE || !Records[Target].IsEcho())
+	{
+		R.Mind = ESVMind::Idle;
+		R.TargetId = 0;
+		return false;
+	}
+	const double D = FVector::Dist2D(Records[Target].Position, R.Position);
+	if (SettleS > 0.0)
+	{
+		return D <= ReachCm && SettleFight(Index, Target, Now, SettleS);
+	}
+	const int32 Weapon = SolarVoid::Survivors::BestWeapon(*Data, R.Pack);
+	const FSVItemDef* Item = Weapon != INDEX_NONE ? Data->Items.Find(R.Pack[Weapon].Item) : nullptr;
+	const FSVWeaponDef* Def = Item ? Data->Weapons.Find(Item->Weapon) : nullptr;
+	if (!Def || Now < R.NextAttack || D > FMath::Max(ReachCm, SolarVoid::Survivors::FightReachM(S, *Def) * CmPerM) + 60.0)
+	{
+		return false;
+	}
+	if (!SolarVoid::Survivors::UseRound(*Data, R.Pack, Weapon))
+	{
+		return false;
+	}
+	R.NextAttack = Now + 1.0 / FMath::Max(Def->RatePerS, 0.1);
+	const double Damage = Def->Damage * FMath::Max(Def->Pellets, 1) * SolarVoid::Survivors::DamageMultiplier(*Data, R.DamagePoints)
+		* (1.0 - Data->Echoes.StageDef(Records[Target].Stage).Armour); // armour counts against people as against players
+	Stats.SurvivorHits += 1;
+	if (Def->NoiseM > 0.0)
+	{
+		ReportNoise(R.Position, Def->NoiseM * CmPerM, Now);
+	}
+	const uint64 Id = R.Id;
+	const FVector Pos = R.Position;
+	const int32 Stage = Records[Target].Stage;
+	if (DamageEcho(Target, Damage, Def->StaggerS, Now, INDEX_NONE))
+	{
+		Stats.SurvivorKills += 1;
+		R.Mind = ESVMind::Idle;
+		R.TargetId = 0;
+		if (OnSurvivorKill)
+		{
+			OnSurvivorKill(Id, Stage);
+		}
+	}
+	else
+	{
+		// It turns on whoever hurt it, unless it is eating.
+		FSVLifeRecord& E = Records[Target];
+		if (E.Mind != ESVMind::Feed)
+		{
+			E.Mind = ESVMind::Hunt;
+			E.TargetId = Id;
+			E.TargetPlayer = INDEX_NONE;
+			E.TargetCarcass = 0;
+			E.Goal = Pos;
+		}
+	}
+	return true;
+}
+
+bool FSVLifeSim::SettleFight(int32 PersonIndex, int32 EchoIndex, double Now, double Seconds)
+{
+	FSVLifeRecord& P = Records[PersonIndex];
+	const FSVLifeRecord& E = Records[EchoIndex];
+	const int32 Weapon = SolarVoid::Survivors::BestWeapon(*Data, P.Pack);
+	const FSVItemDef* Item = Weapon != INDEX_NONE ? Data->Items.Find(P.Pack[Weapon].Item) : nullptr;
+	const FSVWeaponDef* Def = Item ? Data->Weapons.Find(Item->Weapon) : nullptr;
+	double PersonDps = Def ? SolarVoid::Survivors::WeaponDps(*Def, SolarVoid::Survivors::DamageMultiplier(*Data, P.DamagePoints)) : 0.0;
+	if (Def && Def->IsRanged() && Def->RatePerS > 0.0)
+	{
+		// Only as long as the rounds last.
+		const double ShootS = SolarVoid::Survivors::RoundsFor(*Data, P.Pack, Weapon) / Def->RatePerS;
+		PersonDps *= FMath::Clamp(ShootS / FMath::Max(Seconds, 1e-6), 0.0, 1.0);
+	}
+	const FSVEchoStageDef& Stage = Data->Echoes.StageDef(E.Stage);
+	PersonDps *= 1.0 - Stage.Armour;
+	const double EchoDps = Stage.Damage / FMath::Max(Data->Echoes.Sim.AttackIntervalS, 0.1);
+	const double Health = P.Health > 0.0f ? double(P.Health) : SolarVoid::Survivors::MaxHealth(*Data, P.HealthPoints);
+	const FSVFightOutcome Out = SolarVoid::Survivors::Fight(PersonDps, Health, EchoDps, E.Health, Seconds);
+	if (Def && Def->IsRanged())
+	{
+		const int32 Shots = FMath::CeilToInt32(Out.Seconds * Def->RatePerS);
+		for (int32 I = 0; I < Shots && SolarVoid::Survivors::UseRound(*Data, P.Pack, Weapon); ++I)
+		{
+		}
+	}
+	Stats.SettledFights += 1;
+	const uint64 PersonId = P.Id;
+	const FVector EchoAt = E.Position;
+	const int32 EchoStage = E.Stage;
+	P.Health = float(FMath::Max(Health - Out.PersonDamage, 0.01));
+	if (Out.EchoDamage > 0.0 && DamageEcho(EchoIndex, Out.bEchoDies ? TNumericLimits<float>::Max() : Out.EchoDamage, 0.0, Now, INDEX_NONE))
+	{
+		Stats.SurvivorKills += 1;
+		P.Mind = ESVMind::Idle;
+		P.TargetId = 0;
+		if (OnSurvivorKill)
+		{
+			OnSurvivorKill(PersonId, EchoStage);
+		}
+	}
+	if (Out.bPersonDies)
+	{
+		DamagePerson(PersonIndex, TNumericLimits<float>::Max(), Now, EchoAt, true);
+	}
+	return true;
 }
 
 void FSVLifeSim::Wander(FSVLifeRecord& R, const FVector& Centre, double RadiusCm)
@@ -515,6 +838,17 @@ void FSVLifeSim::ThinkPerson(int32 Index, double Now)
 	FSVLifeRecord& R = Records[Index];
 	const FSVPeopleData& P = Data->Echoes.People;
 	if (Now < R.ScaredUntil && R.Mind == ESVMind::Flee)
+	{
+		return;
+	}
+	if (Now < R.TalkUntil)
+	{
+		// M6.6: stands still while a player talks to them.
+		R.Mind = ESVMind::Idle;
+		R.Goal = R.Position;
+		return;
+	}
+	if ((R.bResists || R.Exposure < P.UneasyAt) && ThinkSurvivor(Index, Now))
 	{
 		return;
 	}
@@ -935,9 +1269,13 @@ void FSVLifeSim::ThinkEcho(int32 Index, double Now, TFunctionRef<bool(const FVec
 	Wander(R, R.Position + R.Heading.GetSafeNormal2D() * S.WanderRadiusM * 0.5 * CmPerM, S.WanderRadiusM * CmPerM);
 }
 
-bool FSVLifeSim::Resolve(int32 Index, double Now, double ReachCm)
+bool FSVLifeSim::Resolve(int32 Index, double Now, double ReachCm, double SettleS)
 {
 	FSVLifeRecord& R = Records[Index];
+	if (R.Kind == ESVLifeKind::Person)
+	{
+		return ResolvePerson(Index, Now, ReachCm, SettleS);
+	}
 	if (!R.IsEcho() || R.Mind != ESVMind::Hunt || R.BusyUntil > Now)
 	{
 		return false;
@@ -974,6 +1312,30 @@ bool FSVLifeSim::Resolve(int32 Index, double Now, double ReachCm)
 	}
 	if (!Records[Target].IsEcho())
 	{
+		FSVLifeRecord& Prey = Records[Target];
+		if (Prey.Kind == ESVLifeKind::Person && SolarVoid::Survivors::BestWeapon(*Data, Prey.Pack) != INDEX_NONE)
+		{
+			// M6.6: an armed person is not eaten on the spot: they have health and fight back.
+			if (SettleS > 0.0)
+			{
+				return SettleFight(Target, Index, Now, SettleS);
+			}
+			if (Now < R.NextAttack)
+			{
+				return false;
+			}
+			R.NextAttack = Now + Data->Echoes.Sim.AttackIntervalS;
+			R.Mind = ESVMind::Attack;
+			Stats.FoughtBack += 1;
+			const bool bStand = SolarVoid::Survivors::WillFight(Data->Survivors, R.Stage, Prey.IsRecruit());
+			if (bStand)
+			{
+				Prey.Mind = ESVMind::Fight;
+				Prey.TargetId = R.Id;
+			}
+			DamagePerson(Target, Data->Echoes.StageDef(R.Stage).Damage, Now, R.Position, bStand);
+			return true;
+		}
 		Eat(Index, Target, Now);
 		return true;
 	}
@@ -1012,6 +1374,10 @@ void FSVLifeSim::Eat(int32 EaterIndex, int32 VictimIndex, double Now)
 		Stats.Eaten += 1;
 	}
 	const uint64 VictimId = V.Id;
+	if (!V.IsEcho())
+	{
+		DropPack(V);
+	}
 	Origins.Remove(V.IsEcho() ? V.OriginId : V.Id);
 	Remove(VictimIndex);
 	if (OnRemoved)
@@ -1075,7 +1441,7 @@ bool FSVLifeSim::DamageEcho(int32 Index, double Damage, double StaggerS, double 
 	return false;
 }
 
-bool FSVLifeSim::DamagePerson(int32 Index, double Damage, double Now, const FVector& From)
+bool FSVLifeSim::DamagePerson(int32 Index, double Damage, double Now, const FVector& From, bool bStand)
 {
 	if (!Records.IsValidIndex(Index) || Records[Index].Kind != ESVLifeKind::Person || Damage <= 0.0)
 	{
@@ -1085,13 +1451,14 @@ bool FSVLifeSim::DamagePerson(int32 Index, double Damage, double Now, const FVec
 	const FSVPeopleData& P = Data->Echoes.People;
 	if (R.Health <= 0.0f)
 	{
-		R.Health = float(P.PersonHealth);
+		R.Health = float(SolarVoid::Survivors::MaxHealth(*Data, R.HealthPoints));
 	}
 	R.Health = float(R.Health - Damage);
 	if (R.Health <= 0.0f)
 	{
 		const uint64 Id = R.Id;
 		const FVector Where = R.Position;
+		DropPack(R);
 		Origins.Remove(R.Id);
 		Remove(Index);
 		Stats.PeopleKilled += 1;
@@ -1102,6 +1469,10 @@ bool FSVLifeSim::DamagePerson(int32 Index, double Damage, double Now, const FVec
 			OnRemoved(Id);
 		}
 		return true;
+	}
+	if (bStand)
+	{
+		return false; // M6.6: an armed person fighting an Echo they can beat keeps fighting
 	}
 	FVector Away = (R.Position - From).GetSafeNormal2D();
 	if (Away.IsNearlyZero())
@@ -1290,8 +1661,8 @@ void FSVLifeSim::TravelUpdate(int32 Index, double Now)
 			PushThrough(Index, Now, Budget, Elapsed);
 		}
 	}
-	// Step 6: resolve what it met on the way.
-	Resolve(Index, Now, S.EncounterRadiusM * CmPerM);
+	// Step 6: resolve what it met on the way (M6.6: a person's fight is settled over the time that passed).
+	Resolve(Index, Now, S.EncounterRadiusM * CmPerM, FMath::Max(Elapsed, 0.001));
 
 	if (Records.IsValidIndex(Index))
 	{
@@ -1463,6 +1834,34 @@ TSharedRef<FJsonObject> FSVLifeSim::Save(const FDateTime& NowUtc, double NowServ
 		O->SetNumberField(TEXT("health"), R.Health);
 		O->SetNumberField(TEXT("hunger"), R.Hunger);
 		O->SetBoolField(TEXT("leaving_fade"), R.bLeavingFade);
+		if (R.Kind == ESVLifeKind::Person)
+		{
+			// M6.6: name, items, owner and training.
+			O->SetStringField(TEXT("name"), R.Name);
+			TArray<TSharedPtr<FJsonValue>> Pack;
+			for (const FSVItemStack& S : R.Pack)
+			{
+				TSharedRef<FJsonObject> I = MakeShared<FJsonObject>();
+				I->SetStringField(TEXT("item"), S.Item.ToString());
+				I->SetNumberField(TEXT("count"), S.Count);
+				I->SetNumberField(TEXT("loaded"), S.Loaded);
+				I->SetNumberField(TEXT("wear"), S.Wear);
+				I->SetNumberField(TEXT("repairs"), S.Repairs);
+				I->SetNumberField(TEXT("reinforced"), S.Reinforced);
+				I->SetNumberField(TEXT("honed"), S.Honed);
+				Pack.Add(MakeShared<FJsonValueObject>(I));
+			}
+			O->SetArrayField(TEXT("pack"), Pack);
+			if (R.IsRecruit())
+			{
+				O->SetStringField(TEXT("owner"), R.Owner);
+				O->SetStringField(TEXT("owner_name"), R.OwnerName);
+				O->SetNumberField(TEXT("recruit_mode"), int32(R.RecruitMode));
+				O->SetArrayField(TEXT("home_base"), VecJson(R.HomeBase));
+			}
+			O->SetNumberField(TEXT("health_points"), R.HealthPoints);
+			O->SetNumberField(TEXT("damage_points"), R.DamagePoints);
+		}
 		List.Add(MakeShared<FJsonValueObject>(O));
 	}
 	Root->SetArrayField(TEXT("records"), List);
@@ -1520,6 +1919,40 @@ void FSVLifeSim::Load(const FJsonObject& Json, const FDateTime& NowUtc, double N
 			R.Health = float(O->GetNumberField(TEXT("health")));
 			R.Hunger = float(O->GetNumberField(TEXT("hunger")));
 			R.bLeavingFade = O->GetBoolField(TEXT("leaving_fade"));
+			if (R.Kind == ESVLifeKind::Person)
+			{
+				O->TryGetStringField(TEXT("name"), R.Name);
+				const TArray<TSharedPtr<FJsonValue>>* Pack = nullptr;
+				if (O->TryGetArrayField(TEXT("pack"), Pack))
+				{
+					for (const TSharedPtr<FJsonValue>& IV : *Pack)
+					{
+						const TSharedPtr<FJsonObject> I = IV->AsObject();
+						FSVItemStack S;
+						S.Item = FName(*I->GetStringField(TEXT("item")));
+						S.Count = int32(I->GetIntegerField(TEXT("count")));
+						S.Loaded = int32(I->GetIntegerField(TEXT("loaded")));
+						S.Wear = int32(I->GetIntegerField(TEXT("wear")));
+						S.Repairs = int32(I->GetIntegerField(TEXT("repairs")));
+						S.Reinforced = int32(I->GetIntegerField(TEXT("reinforced")));
+						S.Honed = int32(I->GetIntegerField(TEXT("honed")));
+						if (Data->Items.Find(S.Item) && S.Count > 0)
+						{
+							R.Pack.Add(S);
+						}
+					}
+				}
+				int32 Mode = 0;
+				if (O->TryGetNumberField(TEXT("recruit_mode"), Mode))
+				{
+					R.RecruitMode = ESVRecruitMode(FMath::Clamp(Mode, 0, 2));
+					O->TryGetStringField(TEXT("owner"), R.Owner);
+					O->TryGetStringField(TEXT("owner_name"), R.OwnerName);
+					R.HomeBase = JsonVec(*O, TEXT("home_base"));
+				}
+				O->TryGetNumberField(TEXT("health_points"), R.HealthPoints);
+				O->TryGetNumberField(TEXT("damage_points"), R.DamagePoints);
+			}
 			uint64 SavedId = 0;
 			LexFromString(SavedId, *O->GetStringField(TEXT("id")));
 			// A record inside a zone that has collapsed or reset since the save is gone (GAME_SPEC 5.5).
