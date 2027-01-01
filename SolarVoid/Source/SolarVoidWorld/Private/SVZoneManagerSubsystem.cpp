@@ -1141,7 +1141,7 @@ FString USVZoneManagerSubsystem::DebugForceFail(const FZoneCoord& Coord, ESVForc
 void USVZoneManagerSubsystem::LoadState(TMap<FZoneCoord, FSVZoneRuntimeState>& OutZones)
 {
 	FString Text;
-	if (!FFileHelper::LoadFileToString(Text, *SavePath))
+	if (!SolarVoid::SaveFile::LoadText(SavePath, Text))
 	{
 		return;
 	}

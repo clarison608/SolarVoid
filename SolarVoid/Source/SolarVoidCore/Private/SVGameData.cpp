@@ -241,6 +241,19 @@ namespace
 		Out.PlotExpiryDays = R.Number(Root, TEXT("plot_expiry_days"), FString());
 		Out.MaxPlayers = R.Int(Root, TEXT("max_players"), FString());
 		Out.Port = R.Int(Root, TEXT("port"), FString());
+		if (const FJsonObj World = R.Object(Root, TEXT("world_service"), FString()))
+		{
+			const FString C = TEXT("world_service");
+			Out.WorldServicePort = R.Int(World, TEXT("port"), C);
+			Out.WorldLockSeconds = R.Number(World, TEXT("lock_s"), C);
+			Out.WorldRenewSeconds = R.Number(World, TEXT("renew_s"), C);
+			Out.WorldRetrySeconds = R.Number(World, TEXT("retry_s"), C);
+			Out.WorldRequestTimeoutSeconds = R.Number(World, TEXT("request_timeout_s"), C);
+			Out.WorldStartupWaitSeconds = R.Number(World, TEXT("startup_wait_s"), C);
+			if (Out.WorldServicePort < 1 || Out.WorldServicePort > 65535) { R.Error(TEXT("world_service.port"), TEXT("must be 1-65535")); }
+			if (Out.WorldRenewSeconds <= 0.0 || Out.WorldLockSeconds < Out.WorldRenewSeconds * 2.0) { R.Error(TEXT("world_service.lock_s"), TEXT("thresholds out of order: need 0 < renew_s and lock_s >= 2 x renew_s")); }
+			if (Out.WorldRetrySeconds <= 0.0 || Out.WorldRequestTimeoutSeconds <= 0.0 || Out.WorldStartupWaitSeconds <= 0.0) { R.Error(TEXT("world_service"), TEXT("retry_s, request_timeout_s and startup_wait_s must be above 0")); }
+		}
 
 		if (Out.TimeScale <= 0.0) { R.Error(TEXT("time_scale"), TEXT("must be greater than 0")); }
 		if (Out.ZoneSizeMeters <= 0.0) { R.Error(TEXT("zone_size_m"), TEXT("must be greater than 0")); }
@@ -1247,6 +1260,12 @@ namespace
 			return;
 		}
 		Out.Name = FName(*R.String(Region, TEXT("name"), TEXT("region")));
+		// M7.3: -SVRegion=<name> runs this server as another Region (a second region server on the same data).
+		FString RegionOverride;
+		if (FParse::Value(FCommandLine::Get(), TEXT("SVRegion="), RegionOverride) && !RegionOverride.IsEmpty())
+		{
+			Out.Name = FName(*RegionOverride);
+		}
 		Out.MapPath = R.String(Region, TEXT("map"), TEXT("region"));
 		if (const FJsonArr* Origin = R.Array(Region, TEXT("origin"), TEXT("region")))
 		{

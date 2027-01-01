@@ -27,5 +27,14 @@
   "save_interval_seconds": 30.0,
   "plot_expiry_days": 3.0,
   "max_players": 8,
-  "port": 7777
+  "port": 7777,
+  "world_service": {
+    "_note": "M7.3: the SQLite world service (Scripts/RunWorldService.ps1). Servers use it only when started with -SVWorldService=host:port. A character's account is locked to one server; the lock is renewed every renew_s and lapses lock_s after its server stops renewing (a crash). Writes that fail are kept and retried every retry_s. A server waits up to startup_wait_s for the service before giving up.",
+    "port": 7790,
+    "lock_s": 60.0,
+    "renew_s": 15.0,
+    "retry_s": 2.0,
+    "request_timeout_s": 5.0,
+    "startup_wait_s": 60.0
+  }
 }

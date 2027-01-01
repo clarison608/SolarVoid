@@ -10,6 +10,7 @@
 #include "Serialization/JsonWriter.h"
 #include "SVGameData.h"
 #include "SolarVoidNetLog.h"
+#include "SVWorldService.h"
 
 FSVAccountStore::FSVAccountStore()
 {
@@ -43,6 +44,29 @@ bool FSVAccountStore::Load(const FString& Name, FSVAccount& OutAccount) const
 {
 	const FString Path = PathFor(Name);
 	FString Text;
+	if (FSVWorldService* Service = FSVWorldService::Get())
+	{
+		// M7.3: the world service holds accounts (it remembers the revision, so the next save cannot overwrite a newer one).
+		FString Error;
+		const SolarVoid::SaveFile::EReadResult Result = Service->ReadAccount(Name, Text, Error);
+		if (Result != SolarVoid::SaveFile::EReadResult::Ok)
+		{
+			if (Result == SolarVoid::SaveFile::EReadResult::Bad)
+			{
+				UE_LOG(LogSolarVoidNet, Error, TEXT("Account %s could not be read from the world service: %s"), *Name, *Error);
+			}
+			return false;
+		}
+		TSharedPtr<FJsonObject> Root;
+		FString ParseError;
+		if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid() && OutAccount.FromJson(*Root, FSVGameData::Get(), ParseError))
+		{
+			return true;
+		}
+		UE_LOG(LogSolarVoidNet, Error, TEXT("Account %s in the world service is unusable (%s); its earlier revisions are kept there"), *Name, *ParseError);
+		OutAccount = FSVAccount();
+		return false;
+	}
 	if (!FFileHelper::LoadFileToString(Text, *Path))
 	{
 		return false;
@@ -73,6 +97,11 @@ bool FSVAccountStore::Save(const FSVAccount& Account) const
 	{
 		UE_LOG(LogSolarVoidNet, Error, TEXT("Could not write account %s to JSON"), *Account.Name);
 		return false;
+	}
+	if (FSVWorldService* Service = FSVWorldService::Get())
+	{
+		Service->WriteAccount(Account.Name, MoveTemp(Text));
+		return true;
 	}
 	const FString Path = PathFor(Account.Name);
 	const FString Temp = Path + TEXT(".tmp");

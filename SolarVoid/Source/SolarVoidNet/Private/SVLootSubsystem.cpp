@@ -155,7 +155,7 @@ void USVLootSubsystem::Load()
 		return;
 	}
 	FString Text;
-	if (!FFileHelper::LoadFileToString(Text, *SavePath()))
+	if (!SolarVoid::SaveFile::LoadText(SavePath(), Text))
 	{
 		return;
 	}

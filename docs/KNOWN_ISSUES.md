@@ -79,3 +79,13 @@ Open problems that are worked around or intermittent. Add an entry when a proble
   types of its own.
 - **Check:** the packaged client (M7.5) should not log it. If it does, or a polymorphic type shows corrupt values,
   load the late modules at start.
+
+## 7. The Survivor test can credit another survivor's kill to the recruit
+
+- **Seen:** once in 7 full regressions (M7.3, file mode): `server log has no 'recruit kill'`. The client reported "the
+  Faint came and is gone (the recruit shot it)", but the server shows the recruit never fired; Anchor survivors (Voos,
+  Bana) killed stage 1 Echoes at that moment. A rerun passed.
+- **Why:** the client only waits for the Faint to die; the Anchor's own survivors fight Echoes too.
+- **Effect:** the test only (the game behaved correctly).
+- **Fix if it repeats:** spawn the Faint where only the recruit can reach it first, or have the client wait for the
+  server's `recruit of` kill line instead of the Faint's death.

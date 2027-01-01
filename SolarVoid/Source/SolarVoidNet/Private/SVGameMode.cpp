@@ -20,6 +20,10 @@
 #include "SVZoneManagerSubsystem.h"
 #include "TimerManager.h"
 #include "SolarVoidNetLog.h"
+#include "GameFramework/GameSession.h"
+#include "SVSaveFile.h"
+#include "SVWorldService.h"
+#include "SVWorldStoreRules.h"
 
 namespace
 {
@@ -72,8 +76,9 @@ void ASVGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		return;
 	}
 
-	UE_LOG(LogSolarVoidNet, Display, TEXT("SolarVoid server ready: map=%s netmode=%d max_players=%d accounts=%s"),
-		*MapName, static_cast<int32>(GetNetMode()), FSVGameData::Get().Server.MaxPlayers, *Store.GetDirectory());
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SolarVoid server ready: map=%s netmode=%d max_players=%d accounts=%s saves=%s"),
+		*MapName, static_cast<int32>(GetNetMode()), FSVGameData::Get().Server.MaxPlayers,
+		FSVWorldService::Get() ? TEXT("world service") : *Store.GetDirectory(), *SolarVoid::SaveFile::Describe());
 }
 
 void ASVGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
@@ -100,6 +105,97 @@ void ASVGameMode::PreLogin(const FString& Options, const FString& Address, const
 			UE_LOG(LogSolarVoidNet, Warning, TEXT("Refused %s: %s"), *Address, *ErrorMessage);
 			return;
 		}
+	}
+	// M7.3: with the world service, a character plays on one server at a time (its account's lock).
+	if (FSVWorldService* Service = FSVWorldService::Get())
+	{
+		if (Account.IsEmpty())
+		{
+			ErrorMessage = TEXT("An account name is required on this server.");
+		}
+		else if (!Service->IsReachable())
+		{
+			// Do not wait on a service that is away (it would stall every player); the queue keeps retrying in the background.
+			ErrorMessage = TEXT("The world store is not answering right now; try again in a minute.");
+		}
+		else
+		{
+			FString Holder;
+			double SecondsLeft = 0.0;
+			const FSVWorldService::ELockResult Result = Service->LockAccount(Account, Holder, SecondsLeft);
+			if (Result == FSVWorldService::ELockResult::Unreachable)
+			{
+				ErrorMessage = TEXT("The world store is not answering right now; try again in a minute.");
+			}
+			else if (Result == FSVWorldService::ELockResult::Held)
+			{
+				ErrorMessage = FString::Printf(TEXT("Account %s is playing on another server (%s); try again in %.0f s."), *Account, *Holder, FMath::Max(1.0, SecondsLeft));
+			}
+			else
+			{
+				// Another server may have changed it since this one last saw it: read it again at login.
+				Accounts.Remove(Account.ToLower());
+				PendingLogins.Add(Account.ToLower(), GetWorld()->GetTimeSeconds());
+			}
+		}
+		if (!ErrorMessage.IsEmpty())
+		{
+			UE_LOG(LogSolarVoidNet, Warning, TEXT("Refused %s: %s"), *Address, *ErrorMessage);
+		}
+	}
+}
+
+void ASVGameMode::SyncWorldLocks()
+{
+	FSVWorldService* Service = FSVWorldService::Get();
+	if (!Service)
+	{
+		return;
+	}
+	const double Now = GetWorld()->GetTimeSeconds();
+	TSet<FString> Wanted;
+	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+	{
+		Wanted.Add(Pair.Value.Account.ToLower());
+		PendingLogins.Remove(Pair.Value.Account.ToLower());
+	}
+	for (const TPair<FString, FSleeper>& Pair : Sleepers)
+	{
+		Wanted.Add(SolarVoid::WorldStore::AccountOfCharacterKey(Pair.Key).ToLower());
+	}
+	for (auto It = PendingLogins.CreateIterator(); It; ++It)
+	{
+		// A client that was let in but never arrived (it loads the map first) keeps its lock for two minutes.
+		if (Now - It.Value() > 120.0)
+		{
+			It.RemoveCurrent();
+			continue;
+		}
+		Wanted.Add(It.Key());
+	}
+	Service->SetWantedAccounts(Wanted);
+	// An account this server no longer needs has had its last save queued; forget it, so a later autosave cannot send this
+	// old copy after another server has stored a newer one (the service would refuse it as stale).
+	for (auto It = Accounts.CreateIterator(); It; ++It)
+	{
+		if (!Wanted.Contains(It.Key()))
+		{
+			It.RemoveCurrent();
+		}
+	}
+	for (const FString& Lost : Service->TakeLostAccounts())
+	{
+		// Another server has this account now: its player leaves here, and this server's copy is forgotten (never saved again).
+		for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
+		{
+			APlayerController* PC = Cast<APlayerController>(Pair.Key.Get());
+			if (PC && Pair.Value.Account.Equals(Lost, ESearchCase::IgnoreCase) && GameSession)
+			{
+				GameSession->KickPlayer(PC, FText::FromString(TEXT("Your character is now playing on another server.")));
+			}
+		}
+		Accounts.Remove(Lost.ToLower());
+		UE_LOG(LogSolarVoidNet, Warning, TEXT("SVWorldService: account %s was taken over by another server; its player left this one"), *Lost);
 	}
 }
 
@@ -734,6 +830,7 @@ double ASVGameMode::EstimateFreshWait() const
 void ASVGameMode::Housekeeping()
 {
 	const double Now = GetWorld()->GetTimeSeconds();
+	SyncWorldLocks();
 	// Logged-out bodies leave the world when their time is up; their record already holds where they lie.
 	for (auto It = Sleepers.CreateIterator(); It; ++It)
 	{

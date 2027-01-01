@@ -1358,7 +1358,7 @@ void USVLifeSubsystem::LoadLife()
 	const FString Path = SavePath();
 	FString Text;
 	bool bLoadedSave = false;
-	if (!FParse::Param(FCommandLine::Get(), TEXT("SVZoneFresh")) && !Path.IsEmpty() && FFileHelper::LoadFileToString(Text, *Path))
+	if (!FParse::Param(FCommandLine::Get(), TEXT("SVZoneFresh")) && !Path.IsEmpty() && SolarVoid::SaveFile::LoadText(Path, Text))
 	{
 		TSharedPtr<FJsonObject> Root;
 		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);

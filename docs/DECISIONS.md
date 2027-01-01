@@ -688,6 +688,60 @@ The owner's rulings for this part are listed under "Vehicle and drone rulings" i
   Streaming trial on this PC's GPU with the cost per player measured. Servers stay the editor in server mode: the
   Launcher engine cannot package a dedicated server (that needs an engine built from source, left for later).
 
+### M7.3 world service: owner rulings (2027-01-01)
+
+- **Scope: everything.** Accounts and characters (with banks), social state, zones, life sim, buildings, loot and
+  vehicles all go into the SQLite world service; region state is keyed by region. Servers keep no save files of
+  their own when they use the service (file saves stay for tests and development without it).
+- **Outage: keep playing and queue.** Players already in keep playing; changes are held in memory and written when
+  the service answers again. New logins are refused with a message meanwhile. A server crash during an outage loses
+  the changes since the last successful write.
+- **Character lock, 60 s.** The server a character is on holds a lock on its account, renewed while it plays. A
+  login on another server is refused until logout, or 60 s after the holder stops renewing. M7.4's border handoff
+  passes the lock directly.
+
+### M7.3 world service: how it is built and my choices ([ASSUMPTION] where marked)
+
+- **The service** is the game binary in commandlet mode, `-run=SVWorldService` (module `SolarVoidService`, editor and
+  server targets only), owning one SQLite file (`-SVWorldDb=`, default `Saved/SolarVoid/World.db`; WAL journal). HTTP on
+  localhost, port `server.json` `world_service.port` (7790). Tables: `docs` (scope, key, revision, body, server, time),
+  `history` (the last 5 bodies each document replaced, for recovery by hand), `locks` (name, server, until).
+  Routes: `/v1/status`, `/v1/doc` GET/PUT, `/v1/lock`, `/v1/unlock`, `/v1/renew`, `/v1/shutdown`.
+- **Documents:** a Region's saves are scope `region/<Region>`, key the old file name (`zones.json`, `zones_life.json`,
+  ...); accounts are scope `accounts`, key the lower-case name. A document is stored whole as the JSON the file held, so
+  the file format, its versions and migrations did not change. [ASSUMPTION] Whole documents rather than one row per
+  record: a Region is saved in 6 documents of at most a few MB; PostgreSQL later takes the same shape.
+- **Writes** are checked by rules in `SolarVoid::WorldStore` (`SVWorldStoreRules.h`, unit tested): a locked document
+  is written only by its lock's holder; an account write carries the revision it was read at and is refused as
+  stale if the stored one moved on (revision 0: must not exist yet). Region writes are guarded by the Region's lock only.
+- **Game server side:** `FSVWorldService` (Net module, started from the module's start-up on a dedicated server with
+  `-SVWorldService=host:port`, optional `-SVServerId=`; default `<Region>:<port>`). It becomes `SaveFile`'s backend
+  (every Region save and read goes through it; `SaveFile::LoadText` for the readers that parse themselves) and the
+  account store's. Writes are queued (newest text per document, one request per document at a time) and sent from
+  the core ticker; the HTTP answers complete on the HTTP thread.
+- **Start-up is strict:** the server waits up to `startup_wait_s` (60 s) for the service, then takes its Region's
+  lock or refuses to start (a second server for one Region exits). A start-up read that gets no answer never counts as
+  "no save": the server exits, and after such a failure it stores nothing, so an empty Region cannot overwrite a real one.
+- **Locks:** renewed every `renew_s` (15 s); they last `lock_s` (60 s). Accounts are locked at PreLogin (refused with
+  the holder's name and the seconds left) and kept while the player plays, is logging in (2 minutes) or has a body
+  asleep in the world; then released once the last write is stored. The game mode forgets its cached copy of an
+  account it no longer holds, so it is never saved again from there. An account whose lock or write was taken by
+  another server (`SVWorldConflict`) is kicked. Losing the Region's lock stops the server.
+- **Outage:** a write with no answer stays queued and is retried every `retry_s` (2 s); PreLogin refuses new players
+  ("The world store is not answering right now") without waiting; players in keep playing. When the service answers
+  again the queue is sent. [ASSUMPTION] A service restart gives every lock one more full period
+  (`WorldStore::GraceUntil`), so servers cut off during the outage can renew before anyone takes over.
+- **Without `-SVWorldService`** nothing changed: saves are files as before (the full regression runs that way).
+- **Tests:** `SolarVoid.Core.M7.WorldLocks`, `...WorldServiceData`; `RunRestartTest.ps1 -WorldService` (the three
+  restart runs with everything in a fresh database and no files written); `RunWorldServiceTest.ps1`: a second server
+  for one Region refused; an account on A refused on B (then A released it 2-3 s after the player left, and it joined
+  B); B killed with a player on it: that lock lapsed 54-59 s later and the account joined A; the service stopped under
+  a player on A: the player stayed, a new login was refused, writes queued, and on return all 6 Region documents were
+  stored and the login joined. No write conflicts.
+- **Found on the way:** the engine's HTTP client refuses a GET with a body and asserts on a POST body without a
+  Content-Type (both fixed in the client); the zone, life, loot and vehicle loads read their files directly and now go
+  through `SaveFile::LoadText`.
+
 ### M7.1 baseline (before any tuning)
 
 `RunNetTest.ps1 -Players N -Lag 100 -Minutes 10` with the new `SVLoad` server lines (tick rate, game-thread work per

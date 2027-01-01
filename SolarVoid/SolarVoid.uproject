@@ -43,6 +43,15 @@
 			"Name": "SolarVoid",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "SolarVoidService",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"TargetAllowList": [
+				"Editor",
+				"Server"
+			]
 		}
 	],
 	"Plugins": [
@@ -71,6 +80,10 @@
 		},
 		{
 			"Name": "Iris",
+			"Enabled": true
+		},
+		{
+			"Name": "SQLiteCore",
 			"Enabled": true
 		},
 		{

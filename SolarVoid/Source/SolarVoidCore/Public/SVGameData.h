@@ -35,6 +35,13 @@ struct SOLARVOIDCORE_API FSVServerSettings
 	double PlotExpiryDays = 0.0;
 	int32 MaxPlayers = 0;
 	int32 Port = 0;
+	/** M7.3 world service (server.json world_service). */
+	int32 WorldServicePort = 7790;
+	double WorldLockSeconds = 60.0;
+	double WorldRenewSeconds = 15.0;
+	double WorldRetrySeconds = 2.0;
+	double WorldRequestTimeoutSeconds = 5.0;
+	double WorldStartupWaitSeconds = 60.0;
 };
 
 /** Inclusive integer range from data, e.g. "buildings": [4, 9]. */

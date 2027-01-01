@@ -8,7 +8,9 @@
 # Zone timers are compared exactly (they are UTC times); a PvP flag's time may only run down while both players are online.
 # Runs on a copy of Data/ where the PvP flag lasts 1000 s (it is 50 s at the development time scale and would end mid-test).
 #   Scripts\RunRestartTest.ps1
-param([switch]$KeepLogs)
+#   -WorldService: M7.3, the same three runs with every save in the SQLite world service (a fresh database) instead of files:
+#                  the database must hold the accounts and the Region's documents, and no save file may be written.
+param([switch]$KeepLogs, [switch]$WorldService)
 . "$PSScriptRoot\Common.ps1"
 
 $TestData = Join-Path $ProjectDir 'Saved\RestartData'
@@ -27,6 +29,16 @@ Remove-Item "$ZoneSave*", (Join-Path $LogDir 'Restart_zones_*') -Force -ErrorAct
 $Port = Get-ServerPort
 $Failures = @()
 $script:Spawned = @()
+$Service = $null
+$ServiceArg = @()
+if ($WorldService) {
+    $WorldDb = Join-Path $LogDir 'Restart_world.db'
+    Remove-Item "$WorldDb*" -Force -ErrorAction SilentlyContinue
+    $Service = Start-WorldService $WorldDb (Join-Path $LogDir 'Restart_Service.log')
+    $script:Spawned += $Service.Proc
+    $ServiceArg = @("-SVWorldService=127.0.0.1:$($Service.Port)")
+    Write-Host "World service on port $($Service.Port): $WorldDb"
+}
 
 function Start-Server([int]$Run, [switch]$Fresh) {
     $Log = Join-Path $LogDir "Restart_Server$Run.log"
@@ -34,6 +46,7 @@ function Start-Server([int]$Run, [switch]$Fresh) {
     $ServerArgs = @($UProject, $WorldMap, '-server', "-port=$Port", '-unattended', '-nosound', '-nullrhi', "-abslog=$Log", $DataArg,
         "-SVAccountsDir=`"$AccountsDir`"", "-SVZoneSave=`"$ZoneSave`"", '-SVSpawnZone=2,2', '-SVLifeStatsSeconds=30', '-LogCmds="LogSolarVoidPlayer Verbose"')
     if ($Fresh) { $ServerArgs += '-SVZoneFresh' }
+    $ServerArgs += $ServiceArg
     $Proc = Start-Process -FilePath $EditorCmd -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
     $script:Spawned += $Proc
     $Deadline = (Get-Date).AddMinutes(4)
@@ -112,6 +125,21 @@ function Compare-Snapshots($Before, $After, [string]$What, [double]$MaxFlagDrop,
 }
 
 function Test-SaveFiles([string]$When) {
+    if ($WorldService) {
+        # Everything must be in the database, and nothing on disk.
+        $Files = @(Get-ChildItem $AccountsDir -Filter *.json -Recurse -ErrorAction SilentlyContinue) + @(Get-Item $ZoneSave -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem $LogDir -Filter 'Restart_zones_*.json' -ErrorAction SilentlyContinue)
+        $Status = Get-WorldStatus $Service 'accounts'
+        $RegionName = (Get-Content (Join-Path $TestData 'zone_profiles.json') -Raw | ConvertFrom-Json).region.name
+        $Region = Get-WorldStatus $Service "region/$RegionName"
+        $AccountDocs = @($Status.scope.PSObject.Properties).Count
+        $RegionDocs = @($Region.scope.PSObject.Properties | ForEach-Object { "$($_.Name) r$($_.Value)" })
+        Write-Host "$When : world service holds $AccountDocs account(s) and $($RegionDocs.Count) Region document(s) [$($RegionDocs -join ', ')]; $($Files.Count) save file(s) on disk"
+        $P = @()
+        if ($AccountDocs -lt 2 -or $RegionDocs.Count -lt 3) { $P += "$When : too little in the world service ($AccountDocs accounts, $($RegionDocs.Count) Region documents)" }
+        if ($Files.Count -gt 0) { $P += "$When : $($Files.Count) save file(s) written to disk with the world service on" }
+        return $P
+    }
     $Files = @(Get-ChildItem $AccountsDir -Filter *.json -Recurse) + @(Get-Item $ZoneSave -ErrorAction SilentlyContinue) +
         @(Get-ChildItem $LogDir -Filter 'Restart_zones_*.json' -ErrorAction SilentlyContinue)
     $Bad = @($Files | Where-Object { try { Get-Content $_.FullName -Raw | ConvertFrom-Json | Out-Null; $false } catch { $true } })
@@ -178,6 +206,12 @@ $KeyA = @($AfterClean.Keys | Where-Object { $_ -like 'char netc0/*' })
 $Failures += Compare-Snapshots $AfterClean $AfterKill 'Forced kill' 120 $KeyA
 foreach ($K in $KeyA) { Write-Host "  A before the kill: $($AfterClean[$K])"; Write-Host "  A after the kill:  $($AfterKill[$K])" }
 if (-not $S3.Proc.HasExited) { Stop-Process -Id $S3.Proc.Id -Force }
+if ($WorldService) {
+    $Conflicts = @(Select-String -Path (Join-Path $LogDir 'Restart_Server*.log') -Pattern 'SVWorldConflict|SVWorldService: .*(will not start|stops)' -ErrorAction SilentlyContinue)
+    if ($Conflicts.Count -gt 0) { $Failures += "world service conflicts: $($Conflicts[0].Line)" }
+    Write-Host "World service conflicts in the server logs: $($Conflicts.Count)"
+    Stop-WorldService $Service
+}
 
 } finally {
     # Whatever happened, stop only the processes this script started.

@@ -247,6 +247,10 @@ private:
 	TMap<FString, FSVAccount> Accounts;
 	TMap<TWeakObjectPtr<AController>, FSession> Sessions;
 	TMap<FString, FSleeper> Sleepers;
+	/** M7.3: accounts whose lock was taken at PreLogin, until their session starts (world time of the lock). */
+	TMap<FString, double> PendingLogins;
+	/** M7.3: tells the world service which accounts to keep locked; removes players whose account another server took. */
+	void SyncWorldLocks();
 	TSharedPtr<FSVPlayerServices> Services;
 	/** Set while a collapse is killing a body, so the death drops nothing (GAME_SPEC 6.3). */
 	bool bCollapseDeathPending = false;

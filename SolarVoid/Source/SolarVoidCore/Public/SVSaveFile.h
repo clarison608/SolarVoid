@@ -11,6 +11,30 @@ class FJsonObject;
  */
 namespace SolarVoid::SaveFile
 {
+	enum class EReadResult : uint8;
+
+	/**
+	 * M7.3: where saves go instead of files (the world service). Keys are the save file's name without its folder (e.g.
+	 * "zones_life.json"); the backend adds the Region. Write only queues: the backend keeps the latest text per key and
+	 * retries while the service is away. Read blocks.
+	 */
+	class SOLARVOIDCORE_API IBackend
+	{
+	public:
+		virtual ~IBackend() = default;
+		virtual void Write(const FString& Key, FString&& Text) = 0;
+		virtual EReadResult Read(const FString& Key, FString& OutText, FString& OutError) = 0;
+		/** Waits (up to the backend's own limit) until every queued write has been stored. */
+		virtual void Flush() = 0;
+		/** Where the saves go, for logs. */
+		virtual FString Describe() const = 0;
+	};
+
+	/** Routes every save through Backend (null: back to files). Set before anything loads (module start-up). */
+	SOLARVOIDCORE_API void SetBackend(TSharedPtr<IBackend> Backend);
+	SOLARVOIDCORE_API bool HasBackend();
+	/** The backend's description, or "files". */
+	SOLARVOIDCORE_API FString Describe();
 	/** Writes Json to Path atomically. False (with a reason) on failure; the old file is then untouched. */
 	SOLARVOIDCORE_API bool Write(const FString& Path, const TSharedRef<FJsonObject>& Json, FString& OutError);
 
@@ -34,6 +58,12 @@ namespace SolarVoid::SaveFile
 
 	/** Reads and parses Path. A bad file is moved aside so the next save cannot destroy the evidence. */
 	SOLARVOIDCORE_API EReadResult Read(const FString& Path, TSharedPtr<FJsonObject>& OutJson, FString& OutError, FString* OutAside = nullptr);
+
+	/**
+	 * The raw text of a save, for readers that parse it themselves: from the backend when one is set (M7.3 world service),
+	 * otherwise FFileHelper::LoadFileToString on Path. False if there is none (or, with a backend, it could not be read).
+	 */
+	SOLARVOIDCORE_API bool LoadText(const FString& Path, FString& OutText);
 
 	/** Moves a file that parsed but failed validation (e.g. an unknown version) aside. Returns the new name. */
 	SOLARVOIDCORE_API FString MoveAside(const FString& Path);
