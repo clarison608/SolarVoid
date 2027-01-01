@@ -53,6 +53,12 @@ public:
 	const FSVZoneGrid& GetGrid() const { return Grid; }
 	FZoneCoord ZoneAt(const FVector& WorldLocation) const { return Grid.WorldToZone(WorldLocation); }
 	ASVZoneActor* FindZoneActor(const FZoneCoord& Coord) const;
+	/**
+	 * How deep into a Fade a point is, 0-1 (GAME_SPEC 3.3, 13): its own zone's Fade progress, or fade_neighbour_drain of a
+	 * neighbour's. The HUD drains colour by it and the cue subsystem dulls the ambient sound by it. OutLeftHere: seconds to
+	 * the point's own zone's collapse, or -1 when that zone is not fading.
+	 */
+	double FadeDepthAt(const FVector& Where, double ServerNow, double* OutLeftHere = nullptr) const;
 
 	/**
 	 * Server: a random ground point in a Fresh zone (GAME_SPEC 6.4); false if none is ready yet.

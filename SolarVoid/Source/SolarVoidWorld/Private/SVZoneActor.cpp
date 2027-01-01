@@ -1,5 +1,6 @@
 #include "SVZoneActor.h"
 
+#include "SVCueSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -600,6 +601,10 @@ void ASVZoneActor::BuildRubbleVisuals(const FSVZoneLayout& L, bool bAllowAnimati
 	Focus = GetActorLocation() + Focus / L.Rubble.Num() * CmPerM;
 	const bool bAlreadyShown = FinalShownGeneration == L.Generation;
 	bRubbleAnimating = bAllowAnimation && !bAlreadyShown && Since < L.CollapseDurationS() && IsCollapseWatched(Focus);
+	if (bRubbleAnimating)
+	{
+		OnCollapseAnimationStarts(L);
+	}
 
 	TMap<FName, int32> VisualIndex;
 	for (const FSVRubblePiece& Piece : L.Rubble)
@@ -885,6 +890,21 @@ void ASVZoneActor::UpdateRubble(double SecondsSinceBuilt)
 	}
 }
 
+void ASVZoneActor::OnCollapseAnimationStarts(const FSVZoneLayout& L)
+{
+	// GAME_SPEC 4.3: a watched collapse has sound and dust (M6.8), played by each watching client for itself.
+	FVector Focus = FVector::ZeroVector;
+	for (const FSVRubblePiece& Piece : L.Rubble)
+	{
+		Focus += Piece.StartCenter;
+	}
+	Focus = GetActorLocation() + Focus / FMath::Max(1, L.Rubble.Num()) * CmPerM;
+	if (USVCueSubsystem* Cues = GetWorld()->GetSubsystem<USVCueSubsystem>())
+	{
+		Cues->Play(SolarVoid::Cues::ZoneCollapse, Focus);
+	}
+}
+
 void ASVZoneActor::PlayCollapseForTest(double StepSeconds)
 {
 	if (!Layout.IsValid() || RubbleSlots.IsEmpty() || StepSeconds <= 0.0)
@@ -893,6 +913,7 @@ void ASVZoneActor::PlayCollapseForTest(double StepSeconds)
 	}
 	bRubbleAnimating = true;
 	bRubbleFinal = false;
+	OnCollapseAnimationStarts(*Layout);
 	for (double T = 0.0; bRubbleAnimating; T += StepSeconds)
 	{
 		UpdateRubble(T);
@@ -1060,6 +1081,10 @@ void ASVZoneActor::SpawnDebris(FName Visual, const FBox& WorldBox)
 	if (GetNetMode() == NM_DedicatedServer || !WorldBox.IsValid)
 	{
 		return;
+	}
+	if (USVCueSubsystem* Cues = GetWorld()->GetSubsystem<USVCueSubsystem>())
+	{
+		Cues->Play(SolarVoid::Cues::BuildingBreak, WorldBox.GetCenter()); // M6.8: sound and dust (min_gap_s keeps a collapse to a few)
 	}
 	const FSVBuildingData& B = FSVGameData::Get().Building;
 	const int32 Chunks = FMath::Max(1, B.DebrisChunksPerCell);

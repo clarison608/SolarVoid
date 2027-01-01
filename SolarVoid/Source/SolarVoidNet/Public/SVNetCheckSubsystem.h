@@ -105,6 +105,12 @@ private:
 	double VReverseS = 0.0;
 	/** Build check: when to clear Echoes around the waiting body next. */
 	double BuildClearAt = 0.0;
+	/** M6.8: -SVNetCheckCues (Scripts/RunCueTest.ps1, SVNetCheckCues.cpp). */
+	bool bCues = false;
+	void TickCues(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
+	/** M6.8 PvP check: when this client first saw PvP on (the pvp_on cue should follow). */
+	double PvpOnSeenAt = -1.0;
+
 	/** M6.7: -SVNetCheckLargeZone (Scripts/RunLargeZoneTest.ps1). */
 	bool bLargeZone = false;
 	FVector LargeMark = FVector::ZeroVector;

@@ -21,6 +21,8 @@ namespace SolarVoid::HudText
 
 	/** Fade countdown, whole seconds rounded up: "FADE - collapse in 0:08". */
 	SOLARVOIDUI_API FString FadeCountdown(double SecondsLeft);
+	/** M6.8 sound subtitle: "[Text] ahead / to the left / to the right / behind you" from where the listener faces (yaw, degrees). */
+	SOLARVOIDUI_API FString SoundSubtitle(const FString& Text, const FVector& Listener, double ListenerYawDeg, const FVector& Source);
 
 	/** "1:05" (minutes:seconds, rounded up); "1:02:03" past an hour. */
 	SOLARVOIDUI_API FString Duration(double Seconds);

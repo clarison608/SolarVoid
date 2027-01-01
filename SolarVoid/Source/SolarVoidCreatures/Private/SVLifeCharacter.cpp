@@ -1,5 +1,6 @@
 #include "SVLifeCharacter.h"
 #include "SVLifeSubsystem.h"
+#include "SVCueSubsystem.h"
 
 #include "AIController.h"
 #include "Components/CapsuleComponent.h"
@@ -235,6 +236,48 @@ void ASVLifeCharacter::Tick(float DeltaSeconds)
 	{
 		StageLabel->SetVisibility(false);
 	}
+	if (Kind == ESVLifeKind::Echo)
+	{
+		TickEchoSound();
+	}
+}
+
+void ASVLifeCharacter::TickEchoSound()
+{
+	// M6.8 (GAME_SPEC 13: players often hear an Echo first): each client plays what it sees in the replicated mind, so
+	// the sound costs no traffic. A call now and then while it idles; a cry when it starts hunting; one when it attacks.
+	USVCueSubsystem* Cues = GetWorld()->GetSubsystem<USVCueSubsystem>();
+	if (!Cues || !FSVGameData::IsGlobalValid())
+	{
+		return;
+	}
+	const FSVAudioData& A = FSVGameData::Get().Audio;
+	const double Now = GetWorld()->GetTimeSeconds();
+	const ESVMind Mind = ESVMind(Look.Mind);
+	const bool bHunting = Mind == ESVMind::Hunt || Mind == ESVMind::Investigate;
+	const ESVMind Was = ESVMind(HeardMind);
+	const bool bWasHunting = Was == ESVMind::Hunt || Was == ESVMind::Investigate;
+	if (NextIdleCallAt <= 0.0)
+	{
+		// Spread out, so a pack does not call in step.
+		NextIdleCallAt = Now + FMath::FRandRange(0.2, 1.0) * A.EchoIdleMaxS;
+	}
+	else if (HeardMind != Look.Mind && Mind == ESVMind::Attack)
+	{
+		Cues->Play(SolarVoid::Cues::Echo(Look.Stage, TEXT("attack")), GetActorLocation());
+	}
+	else if (HeardMind != Look.Mind && bHunting && !bWasHunting && Now - LastAlertAt >= A.EchoIdleMinS)
+	{
+		// Its mind flickers between hunting and searching; one cry per echo_idle_min_s is enough.
+		LastAlertAt = Now;
+		Cues->Play(SolarVoid::Cues::Echo(Look.Stage, TEXT("alert")), GetActorLocation());
+	}
+	else if (Now >= NextIdleCallAt)
+	{
+		Cues->Play(SolarVoid::Cues::Echo(Look.Stage, TEXT("idle")), GetActorLocation());
+		NextIdleCallAt = Now + FMath::FRandRange(A.EchoIdleMinS, A.EchoIdleMaxS);
+	}
+	HeardMind = Look.Mind;
 }
 
 void ASVLifeCharacter::SVApplyHit(const FSVHit& Hit)

@@ -1,5 +1,6 @@
 #include "SVHUD.h"
 
+#include "SVCueSubsystem.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/PostProcessVolume.h"
@@ -119,23 +120,12 @@ void ASVHUD::DrawHUD()
 		// Fade: a countdown inside the zone; the colour drains here and, less, next door (GAME_SPEC 3.3).
 		if (Zones && GameState && bZoneWorld)
 		{
-			const double FadeSeconds = Data.Server.FadeMinutes * 60.0 / FMath::Max(Data.Server.TimeScale, 1e-6);
-			const FZoneCoord Around[5] = { Here, FZoneCoord(Here.X + 1, Here.Y), FZoneCoord(Here.X - 1, Here.Y), FZoneCoord(Here.X, Here.Y + 1), FZoneCoord(Here.X, Here.Y - 1) };
-			for (int32 K = 0; K < 5; ++K)
+			double LeftHere = -1.0;
+			const double Depth = Zones->FadeDepthAt(Pawn->GetActorLocation(), GameState->GetServerWorldTimeSeconds(), &LeftHere);
+			Saturation = 1.0 - Depth * (1.0 - Data.Lighting.FadeMinSaturation);
+			if (LeftHere >= 0.0)
 			{
-				const ASVZoneActor* Near = Zones->FindZoneActor(Around[K]);
-				if (!Near || Near->GetPublicState().State != EZoneState::Fade)
-				{
-					continue;
-				}
-				const double Left = Near->GetPublicState().CollapseAtServerTime - GameState->GetServerWorldTimeSeconds();
-				const double Progress = FMath::Clamp(1.0 - Left / FMath::Max(FadeSeconds, 1e-6), 0.0, 1.0);
-				const double Drain = Progress * (1.0 - Data.Lighting.FadeMinSaturation) * (K == 0 ? 1.0 : Data.Lighting.FadeNeighbourDrain);
-				Saturation = FMath::Min(Saturation, 1.0 - Drain);
-				if (K == 0)
-				{
-					Alerts.Add(SolarVoid::HudText::FadeCountdown(Left));
-				}
+				Alerts.Add(SolarVoid::HudText::FadeCountdown(LeftHere));
 			}
 		}
 	}
@@ -144,12 +134,27 @@ void ASVHUD::DrawHUD()
 		Lines.Add(TEXT("GAME DATA INVALID - see log"));
 	}
 	ApplySaturation(Saturation);
+	const USVCueSubsystem* Cues = GetWorld()->GetSubsystem<USVCueSubsystem>();
 
 	float Y = 20.0f;
 	for (const FString& Line : Lines)
 	{
 		DrawText(Line, Amber, 20.0f, Y, GEngine->GetMediumFont());
 		Y += LineH;
+	}
+
+	// M6.8 sound subtitles (GAME_SPEC 13 accessibility; on by default, sv.Subtitles 0 turns them off), bottom centre.
+	if (Cues && USVCueSubsystem::AreSubtitlesOn() && !Cues->GetSubtitles().IsEmpty() && PlayerOwner)
+	{
+		FVector Eyes;
+		FRotator View;
+		PlayerOwner->GetPlayerViewPoint(Eyes, View);
+		TArray<FString> Said;
+		for (const FSVSubtitle& S : Cues->GetSubtitles())
+		{
+			Said.Add(SolarVoid::HudText::SoundSubtitle(S.Text, Eyes, View.Yaw, S.At));
+		}
+		DrawPanel(Said, 0.0f, Canvas->ClipY - 60.0f - Said.Num() * LineH, FLinearColor::White, true);
 	}
 
 	const ASVPlayerController* PC = Cast<ASVPlayerController>(PlayerOwner);

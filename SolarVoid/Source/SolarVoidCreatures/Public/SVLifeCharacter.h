@@ -78,6 +78,11 @@ private:
 	UFUNCTION()
 	void OnRep_Look();
 	void ApplyLook();
+	/** M6.8: Echo sounds from the replicated mind (client). */
+	void TickEchoSound();
+	uint8 HeardMind = 0;
+	double NextIdleCallAt = 0.0;
+	double LastAlertAt = -1.0e9;
 	bool HasNameLabel() const;
 	FString NameLabel() const;
 

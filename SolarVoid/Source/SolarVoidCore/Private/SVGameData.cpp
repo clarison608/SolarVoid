@@ -1347,6 +1347,145 @@ namespace
 		}
 	}
 
+	/** M6.8: an [r, g, b] or [r, g, b, a] array of non-negative numbers. */
+	FLinearColor ReadColor(const FReader& R, const FJsonObj& Obj, const FString& Ctx)
+	{
+		double C[4] = { 1.0, 1.0, 1.0, 1.0 };
+		if (const FJsonArr* Color = R.Array(Obj, TEXT("color"), Ctx))
+		{
+			if (Color->Num() < 3 || Color->Num() > 4)
+			{
+				R.Error(Ctx + TEXT(".color"), TEXT("needs 3 or 4 numbers"));
+			}
+			for (int32 I = 0; I < FMath::Min(Color->Num(), 4); ++I)
+			{
+				if (!(*Color)[I].IsValid() || !(*Color)[I]->TryGetNumber(C[I]) || C[I] < 0.0)
+				{
+					R.Error(Ctx + TEXT(".color"), TEXT("entries must be non-negative numbers"));
+				}
+			}
+		}
+		return FLinearColor(float(C[0]), float(C[1]), float(C[2]), float(C[3]));
+	}
+
+	/** M6.8 visuals.json: sounds, effects, cues and audio settings. */
+	void ParseAudio(const FJsonObj& Root, FSVGameData& Data, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("visuals"), Errors);
+		if (const FJsonObj A = R.Object(Root, TEXT("audio"), FString()))
+		{
+			const FString C = TEXT("audio");
+			FSVAudioData& Out = Data.Audio;
+			Out.SampleRate = R.Int(A, TEXT("sample_rate"), C);
+			Out.AmbientSound = FName(*R.String(A, TEXT("ambient_sound"), C));
+			Out.AmbientVolume = R.Number(A, TEXT("ambient_volume"), C);
+			Out.FadeAmbientVolume = R.Number(A, TEXT("fade_ambient_volume"), C);
+			Out.FadeLowPassHz = R.Number(A, TEXT("fade_lowpass_hz"), C);
+			Out.SubtitleSeconds = R.Number(A, TEXT("subtitle_seconds"), C);
+			Out.MaxSubtitles = R.Int(A, TEXT("max_subtitles"), C);
+			Out.EchoIdleMinS = R.Number(A, TEXT("echo_idle_min_s"), C);
+			Out.EchoIdleMaxS = R.Number(A, TEXT("echo_idle_max_s"), C);
+			Out.EnginePitchMin = R.Number(A, TEXT("engine_pitch_min"), C);
+			Out.EnginePitchMax = R.Number(A, TEXT("engine_pitch_max"), C);
+			Out.EngineSpeedForMaxMps = R.Number(A, TEXT("engine_speed_for_max_mps"), C);
+			if (Out.SampleRate < 8000 || Out.SampleRate > 48000) { R.Error(C + TEXT(".sample_rate"), TEXT("must be 8000-48000")); }
+			if (Out.FadeAmbientVolume > Out.AmbientVolume) { R.Error(C + TEXT(".fade_ambient_volume"), TEXT("must not be louder than ambient_volume (the Fade dulls it)")); }
+			if (Out.EchoIdleMinS <= 0.0 || Out.EchoIdleMaxS < Out.EchoIdleMinS) { R.Error(C + TEXT(".echo_idle_min_s"), TEXT("must be above 0 and not above echo_idle_max_s")); }
+			if (Out.EnginePitchMin <= 0.0 || Out.EnginePitchMax < Out.EnginePitchMin) { R.Error(C + TEXT(".engine_pitch_min"), TEXT("must be above 0 and not above engine_pitch_max")); }
+			if (Out.EngineSpeedForMaxMps <= 0.0) { R.Error(C + TEXT(".engine_speed_for_max_mps"), TEXT("must be above 0")); }
+		}
+
+		TSet<FName> Seen;
+		if (const FJsonArr* Items = R.Array(Root, TEXT("sounds"), FString()))
+		{
+			for (int32 I = 0; I < Items->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("sounds"), I);
+				const FJsonObj Obj = (*Items)[I].IsValid() ? (*Items)[I]->AsObject() : nullptr;
+				FSVSoundDef Def;
+				Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				if (Obj.IsValid()) { Obj->TryGetStringField(TEXT("asset"), Def.Asset); }
+				FString Wave;
+				if (Obj.IsValid()) { Obj->TryGetStringField(TEXT("wave"), Wave); }
+				if (Wave == TEXT("sine") || Wave.IsEmpty()) { Def.Wave = ESVWave::Sine; }
+				else if (Wave == TEXT("square")) { Def.Wave = ESVWave::Square; }
+				else if (Wave == TEXT("saw")) { Def.Wave = ESVWave::Saw; }
+				else if (Wave == TEXT("noise")) { Def.Wave = ESVWave::Noise; }
+				else { R.Error(Ctx + TEXT(".wave"), FString::Printf(TEXT("unknown wave '%s' (sine, square, saw, noise)"), *Wave)); }
+				Def.PitchHz = R.Number(Obj, TEXT("pitch_hz"), Ctx);
+				Def.PitchEndHz = R.OptionalNumber(Obj, TEXT("pitch_end_hz"), Ctx, Def.PitchHz);
+				Def.DurationS = R.Number(Obj, TEXT("duration_s"), Ctx);
+				Def.Volume = R.Number(Obj, TEXT("volume"), Ctx);
+				Def.AttackS = R.OptionalNumber(Obj, TEXT("attack_s"), Ctx, 0.01);
+				Def.ReleaseS = R.OptionalNumber(Obj, TEXT("release_s"), Ctx, 0.05);
+				Def.TremoloHz = R.OptionalNumber(Obj, TEXT("tremolo_hz"), Ctx, 0.0);
+				Def.TremoloDepth = R.OptionalNumber(Obj, TEXT("tremolo_depth"), Ctx, 0.0);
+				Def.Pulses = int32(R.OptionalNumber(Obj, TEXT("pulses"), Ctx, 1.0));
+				Def.RadiusM = R.Number(Obj, TEXT("radius_m"), Ctx);
+				Def.bLoop = FReader::OptionalBool(Obj, TEXT("loop"), false);
+				if (Def.PitchHz <= 0.0 || Def.PitchEndHz <= 0.0) { R.Error(Ctx + TEXT(".pitch_hz"), TEXT("must be above 0")); }
+				if (Def.DurationS <= 0.0 || Def.DurationS > 10.0) { R.Error(Ctx + TEXT(".duration_s"), TEXT("must be above 0 and at most 10")); }
+				if (Def.Volume > 1.0) { R.Error(Ctx + TEXT(".volume"), TEXT("must be 0-1")); }
+				if (Def.TremoloDepth > 1.0) { R.Error(Ctx + TEXT(".tremolo_depth"), TEXT("must be 0-1")); }
+				if (Def.Pulses < 1) { R.Error(Ctx + TEXT(".pulses"), TEXT("must be at least 1")); }
+				if (Def.RadiusM <= 0.0) { R.Error(Ctx + TEXT(".radius_m"), TEXT("must be above 0")); }
+				if (Def.AttackS + Def.ReleaseS > Def.DurationS / Def.Pulses + 1e-9 && !Def.bLoop) { R.Error(Ctx + TEXT(".attack_s"), TEXT("attack_s + release_s must fit in one pulse (duration_s / pulses)")); }
+				if (Seen.Contains(Def.Id)) { R.Error(Ctx, FString::Printf(TEXT("duplicate id '%s'"), *Def.Id.ToString())); }
+				Seen.Add(Def.Id);
+				Data.Sounds.Add(Def);
+			}
+		}
+
+		Seen.Reset();
+		if (const FJsonArr* Items = R.Array(Root, TEXT("effects"), FString()))
+		{
+			for (int32 I = 0; I < Items->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("effects"), I);
+				const FJsonObj Obj = (*Items)[I].IsValid() ? (*Items)[I]->AsObject() : nullptr;
+				FSVEffectDef Def;
+				Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				Def.Mesh = R.String(Obj, TEXT("mesh"), Ctx);
+				Def.Material = R.String(Obj, TEXT("material"), Ctx);
+				Def.Color = ReadColor(R, Obj, Ctx);
+				Def.Count = R.Int(Obj, TEXT("count"), Ctx);
+				Def.SizeM = R.Number(Obj, TEXT("size_m"), Ctx);
+				Def.EndSizeM = R.OptionalNumber(Obj, TEXT("end_size_m"), Ctx, Def.SizeM);
+				Def.SpreadM = R.OptionalNumber(Obj, TEXT("spread_m"), Ctx, 0.0);
+				Def.RiseMps = R.OptionalNumber(Obj, TEXT("rise_mps"), Ctx, 0.0);
+				Def.DurationS = R.Number(Obj, TEXT("duration_s"), Ctx);
+				if (Def.Count < 1 || Def.Count > 64) { R.Error(Ctx + TEXT(".count"), TEXT("must be 1-64")); }
+				if (Def.SizeM <= 0.0) { R.Error(Ctx + TEXT(".size_m"), TEXT("must be above 0")); }
+				if (Def.DurationS <= 0.0) { R.Error(Ctx + TEXT(".duration_s"), TEXT("must be above 0")); }
+				if (Seen.Contains(Def.Id)) { R.Error(Ctx, FString::Printf(TEXT("duplicate id '%s'"), *Def.Id.ToString())); }
+				Seen.Add(Def.Id);
+				Data.Effects.Add(Def);
+			}
+		}
+
+		Seen.Reset();
+		if (const FJsonArr* Items = R.Array(Root, TEXT("cues"), FString()))
+		{
+			for (int32 I = 0; I < Items->Num(); ++I)
+			{
+				const FString Ctx = Idx(TEXT("cues"), I);
+				const FJsonObj Obj = (*Items)[I].IsValid() ? (*Items)[I]->AsObject() : nullptr;
+				FSVCueDef Def;
+				Def.Id = FName(*R.String(Obj, TEXT("id"), Ctx));
+				FString S;
+				if (Obj.IsValid() && Obj->TryGetStringField(TEXT("sound"), S)) { Def.Sound = FName(*S); }
+				S.Reset();
+				if (Obj.IsValid() && Obj->TryGetStringField(TEXT("effect"), S)) { Def.Effect = FName(*S); }
+				if (Obj.IsValid()) { Obj->TryGetStringField(TEXT("subtitle"), Def.Subtitle); }
+				Def.MinGapS = R.OptionalNumber(Obj, TEXT("min_gap_s"), Ctx, 0.0);
+				if (Def.Sound.IsNone() && Def.Effect.IsNone()) { R.Error(Ctx, TEXT("needs a sound, an effect or both")); }
+				if (Seen.Contains(Def.Id)) { R.Error(Ctx, FString::Printf(TEXT("duplicate id '%s'"), *Def.Id.ToString())); }
+				Seen.Add(Def.Id);
+				Data.Cues.Add(Def);
+			}
+		}
+	}
+
 	void ParseLootTables(const FJsonObj& Root, TArray<FSVLootTable>& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("loot_tables"), Errors);
@@ -1916,6 +2055,43 @@ namespace
 	/** Checks references between files (missing references). */
 	void CrossValidate(const FSVGameData& Data, TArray<FString>& Errors)
 	{
+		// M6.8: cues name real sounds and effects, and every cue gameplay code sends exists (GAME_SPEC 13.1).
+		for (const FSVCueDef& Cue : Data.Cues)
+		{
+			if (!Cue.Sound.IsNone() && !Data.FindSound(Cue.Sound)) { Errors.Add(FString::Printf(TEXT("visuals.json: cue '%s': missing reference: no sound '%s'"), *Cue.Id.ToString(), *Cue.Sound.ToString())); }
+			if (!Cue.Effect.IsNone() && !Data.FindEffect(Cue.Effect)) { Errors.Add(FString::Printf(TEXT("visuals.json: cue '%s': missing reference: no effect '%s'"), *Cue.Id.ToString(), *Cue.Effect.ToString())); }
+			if (const FSVSoundDef* S = Data.FindSound(Cue.Sound); S && S->bLoop) { Errors.Add(FString::Printf(TEXT("visuals.json: cue '%s': sound '%s' loops (a cue plays once)"), *Cue.Id.ToString(), *Cue.Sound.ToString())); }
+		}
+		{
+			using namespace SolarVoid::Cues;
+			TArray<FName> Needed = { FireMelee, FireBow, FireGun, HitEcho, HitBody, HitStructure, Explosion, ZoneCollapse, BuildingBreak, PvpOn };
+			for (int32 Stage = 1; Stage <= Data.Echoes.Stages.Num(); ++Stage)
+			{
+				for (const TCHAR* What : { TEXT("idle"), TEXT("alert"), TEXT("attack") })
+				{
+					Needed.Add(Echo(Stage, What));
+				}
+			}
+			for (const FName Id : Needed)
+			{
+				if (!Data.FindCue(Id)) { Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: no cue '%s' (M6.8)"), *Id.ToString())); }
+			}
+			// GAME_SPEC 13: each Echo stage has its own sound: no two stages share one idle sound.
+			TMap<FName, int32> IdleOwner;
+			for (int32 Stage = 1; Stage <= Data.Echoes.Stages.Num(); ++Stage)
+			{
+				const FSVCueDef* Cue = Data.FindCue(Echo(Stage, TEXT("idle")));
+				if (!Cue || Cue->Sound.IsNone())
+				{
+					continue;
+				}
+				if (const int32* Other = IdleOwner.Find(Cue->Sound)) { Errors.Add(FString::Printf(TEXT("visuals.json: Echo stages %d and %d share the idle sound '%s' (each stage needs its own)"), *Other, Stage, *Cue->Sound.ToString())); }
+				IdleOwner.Add(Cue->Sound, Stage);
+			}
+			const FSVSoundDef* Ambient = Data.FindSound(Data.Audio.AmbientSound);
+			if (!Ambient) { Errors.Add(FString::Printf(TEXT("visuals.json: audio.ambient_sound: missing reference: no sound '%s'"), *Data.Audio.AmbientSound.ToString())); }
+			else if (!Ambient->bLoop) { Errors.Add(TEXT("visuals.json: audio.ambient_sound: the ambient sound must loop")); }
+		}
 		// M5: building costs, materials and explosives name real items; every item tier has a sun-damage time.
 		auto CheckItem = [&](FName Item, const FString& Where)
 		{
@@ -2058,6 +2234,12 @@ namespace
 			for (const TCHAR* Look : { TEXT("vehicle_wreck"), TEXT("prop_fuel_pump"), TEXT("drone") })
 			{
 				if (!Data.FindVisual(FName(Look))) { Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: no visual '%s' (M6.5)"), Look)); }
+			}
+			for (const FSVVehicleTypeDef& T : V.Types)
+			{
+				const FSVSoundDef* Engine = Data.FindSound(SolarVoid::Cues::EngineSound(T.Id));
+				if (!Engine) { Errors.Add(FString::Printf(TEXT("visuals.json: missing reference: no sound '%s' (the engine of vehicle type '%s', M6.8)"), *SolarVoid::Cues::EngineSound(T.Id).ToString(), *T.Id.ToString())); }
+				else if (!Engine->bLoop) { Errors.Add(FString::Printf(TEXT("visuals.json: sound '%s': an engine sound must loop"), *Engine->Id.ToString())); }
 			}
 			if (V.EchoDamageByStage.Num() != Data.Echoes.Stages.Num())
 			{
@@ -2424,7 +2606,7 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 	if (const FJsonObj J = Root(TEXT("server"))) { ParseServer(J, Server, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("zones"))) { ParseZones(J, Zones, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("zone_profiles"))) { ParseRegion(J, Region, OutErrors); }
-	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); ParseLighting(J, Lighting, OutErrors); }
+	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); ParseLighting(J, Lighting, OutErrors); ParseAudio(J, *this, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("echoes"))) { ParseEchoes(J, Echoes, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("biomass"))) { ParseBiomass(J, Biomass, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("progression"))) { ParseProgression(J, Progression, OutErrors); ParseProgressionM3(J, Progression, OutErrors); }
@@ -2551,6 +2733,45 @@ FName FSVEchoData::RareDropFor(int32 Stage, double Roll, double Pick) const
 const FSVVisualDef* FSVGameData::FindVisual(FName Id) const
 {
 	return Visuals.FindByPredicate([Id](const FSVVisualDef& Def) { return Def.Id == Id; });
+}
+
+const FSVSoundDef* FSVGameData::FindSound(FName Id) const
+{
+	return Id.IsNone() ? nullptr : Sounds.FindByPredicate([Id](const FSVSoundDef& Def) { return Def.Id == Id; });
+}
+
+const FSVEffectDef* FSVGameData::FindEffect(FName Id) const
+{
+	return Id.IsNone() ? nullptr : Effects.FindByPredicate([Id](const FSVEffectDef& Def) { return Def.Id == Id; });
+}
+
+const FSVCueDef* FSVGameData::FindCue(FName Id) const
+{
+	return Id.IsNone() ? nullptr : Cues.FindByPredicate([Id](const FSVCueDef& Def) { return Def.Id == Id; });
+}
+
+namespace SolarVoid::Cues
+{
+	const FName FireMelee(TEXT("fire_melee"));
+	const FName FireBow(TEXT("fire_bow"));
+	const FName FireGun(TEXT("fire_gun"));
+	const FName HitEcho(TEXT("hit_echo"));
+	const FName HitBody(TEXT("hit_body"));
+	const FName HitStructure(TEXT("hit_structure"));
+	const FName Explosion(TEXT("explosion"));
+	const FName ZoneCollapse(TEXT("zone_collapse"));
+	const FName BuildingBreak(TEXT("building_break"));
+	const FName PvpOn(TEXT("pvp_on"));
+
+	FName Echo(int32 Stage, const TCHAR* What)
+	{
+		return FName(*FString::Printf(TEXT("echo_%d_%s"), Stage, What));
+	}
+
+	FName EngineSound(FName VehicleType)
+	{
+		return FName(*(TEXT("engine_") + VehicleType.ToString()));
+	}
 }
 
 const FSVEchoStageDef* FSVGameData::FindEchoStage(int32 Stage) const

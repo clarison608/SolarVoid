@@ -1,6 +1,7 @@
 // M4: PvP and Anchor flags (GAME_SPEC 10, 10.1), alignment (owner ruling), groups and shared markers.
 #include "SVGameMode.h"
 
+#include "SVCueSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
@@ -102,6 +103,14 @@ bool ASVGameMode::HandlePlayerHit(ASVCharacter& Attacker, ASVCharacter& Victim, 
 		// GAME_SPEC 10.1: tell both, clearly, the moment PvP turns on.
 		Notify(A, FString::Printf(TEXT("PvP ON with %s"), *NameOf(B)), true, true);
 		Notify(B, FString::Printf(TEXT("PvP ON with %s"), *NameOf(A)), true, true);
+		// ... and by sound (M6.8), heard only by the two of them.
+		for (const FString* Key : { &A, &B })
+		{
+			if (ASVCharacter* Body = FindBody(*Key))
+			{
+				USVCueSubsystem::SendTo(Body->GetController(), SolarVoid::Cues::PvpOn, Body->GetActorLocation());
+			}
+		}
 		return false;
 	case ESVPvpOutcome::Ignored:
 		++Stats.PvpHitsIgnored;

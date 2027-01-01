@@ -169,6 +169,8 @@ private:
 	double ServerTimeNow() const;
 	bool IsCollapseWatched(const FVector& FocusWorld) const;
 	void UpdateRubble(double SecondsSinceBuilt);
+	/** M6.8: the collapse sound and dust, where the rubble falls. */
+	void OnCollapseAnimationStarts(const FSVZoneLayout& L);
 	void UpdateLabel();
 
 	UMaterialInstanceDynamic* MaterialFor(FName VisualId);

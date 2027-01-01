@@ -1,5 +1,7 @@
 #include "SVBuildSubsystem.h"
 
+#include "SVCueSubsystem.h"
+
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/OverlapResult.h"
@@ -1100,6 +1102,7 @@ bool USVBuildSubsystem::PieceInFront(const FVector& EyeCm, const FVector& Dir, d
 
 int32 USVBuildSubsystem::Explode(const FVector& CenterCm, double RadiusCm, double Damage, const FString& AttackerKey)
 {
+	USVCueSubsystem::Send(this, SolarVoid::Cues::Explosion, CenterCm); // M6.8
 	FCollisionObjectQueryParams Objects;
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SVExplode), false);

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "SVCueSubsystem.h"
 #include "SVPlayerController.generated.h"
 
 class ASVCharacter;
@@ -52,11 +53,14 @@ struct SOLARVOIDPLAYER_API FSVCraftEntry
 };
 
 UCLASS()
-class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController
+class SOLARVOIDPLAYER_API ASVPlayerController : public APlayerController, public ISVCueListener
 {
 	GENERATED_BODY()
 
 public:
+	/** M6.8: the server tells this player about a cue in hearing range (USVCueSubsystem::Send). */
+	virtual void SVSendCue(FName Cue, const FVector& At) override { ClientCue(Cue, At); }
+
 	/** M6.5 (net checks): hold movement keys, Space and Ctrl as a player would; bOn false lets go. */
 	void SetTestInput(bool bOn, const FVector2D& Move = FVector2D::ZeroVector, bool bSpace = false, bool bCtrl = false) { bTestInput = bOn; TestMove = Move; bTestSpace = bSpace; bTestCtrl = bCtrl; }
 	ASVPlayerController();
@@ -116,6 +120,10 @@ protected:
 
 	UFUNCTION(Client, Reliable)
 	void ClientAdminReply(const FString& Reply);
+
+	/** M6.8: a sound and effect to play here (lost now and then under load: cosmetic only). */
+	UFUNCTION(Client, Unreliable)
+	void ClientCue(FName Cue, FVector_NetQuantize At);
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestRespawn();

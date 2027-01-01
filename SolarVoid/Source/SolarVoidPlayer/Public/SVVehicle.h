@@ -68,6 +68,8 @@ public:
 	int32 SeatOf(const ASVCharacter* Who) const;
 	int32 FreeSeat() const;
 	ASVCharacter* GetDriver() const { return GetOccupant(0); }
+	/** M6.8 (tests): this client runs the engine loop. */
+	bool IsEngineSounding() const { return bEngineSounding; }
 	/** Half the hull size in cm. */
 	FVector GetHalfExtent() const;
 
@@ -128,6 +130,11 @@ protected:
 	UPROPERTY(Replicated) uint8 TrunkCount = 0;
 	UPROPERTY(ReplicatedUsing = OnRep_Occupants) TArray<TObjectPtr<ASVCharacter>> Occupants;
 	UPROPERTY(Replicated) FSVVehicleNetMove NetMove;
+
+	/** M6.8: the engine loop on this client while someone drives. */
+	void TickEngineSound(const FSVVehicleTypeDef& Type);
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> EngineAudio;
+	bool bEngineSounding = false;
 
 private:
 	/** The driver's own client simulation. */

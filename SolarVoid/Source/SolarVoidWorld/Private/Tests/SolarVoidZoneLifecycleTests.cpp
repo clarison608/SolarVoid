@@ -1,3 +1,4 @@
+#include "SVCueSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -135,7 +136,13 @@ bool FSVZoneRubbleActorTest::RunTest(const FString& Parameters)
 	Unwatched->FinishBuildNow();
 	Watched->ServerApplyLayout(Layout, State);
 	Watched->FinishBuildNow();
+	USVCueSubsystem* Cues = World->GetSubsystem<USVCueSubsystem>();
+	const int32 HeardBefore = Cues ? Cues->TimesPlayed(SolarVoid::Cues::ZoneCollapse) : -1;
 	Watched->PlayCollapseForTest(1.0 / 30.0);
+	// M6.8: a watched collapse has sound and dust (GAME_SPEC 4.3); the one nobody watched made none.
+	TestEqual(TEXT("nobody heard the unwatched collapse"), HeardBefore, 0);
+	TestEqual(TEXT("the watched collapse played its cue once"), Cues ? Cues->TimesPlayed(SolarVoid::Cues::ZoneCollapse) : -1, 1);
+	TestTrue(TEXT("the watched collapse raised dust"), Cues && Cues->GetEffectShapesShown() > 0);
 
 	const TArray<FTransform> A = Unwatched->GetRubbleVisualTransforms();
 	const TArray<FTransform> B = Watched->GetRubbleVisualTransforms();

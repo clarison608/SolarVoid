@@ -26,6 +26,12 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
   - Content: a settlement (town, city, industrial or military site) stays a dense cluster near the middle of the zone, scaled up from the 256 m counts, with roads out to the border crossings and countryside around it (fields, trees, scattered farmhouses and loot).
   - Tests: 256 m stays the development and test default; a separate 1,000 m regression run checks generation, borders, swap hitches, memory and a client playing. Production uses 1,000 m.
   - Streaming: zone layouts (data) stay for every open zone, so timers, the life sim and pathing work everywhere; zone actors (meshes, collision) are built only near players.
+- **Art and audio hookups (owner, at the start of M6.8):**
+  - Placeholder sounds are tones and noise bursts generated at runtime from `visuals.json` (pitch, length, waveform), each
+    sound ID different, so every Echo stage can be told apart by ear. Real assets replace them by path, with no code change.
+  - Hooks now for the spec list: Echo stages 1-6 (idle, alert, attack), weapon fire and hits, explosions, building collapse
+    (sound and dust), vehicle engines, PvP turning on, the Fade dulling ambient sound, muzzle flashes.
+  - Sound subtitles are on by default and can be turned off.
 - **Vehicles:** one car and one motorbike for now.
 - **Crafting:** start with common recipes, including building items for use in an Anchor.
 - **Crafting rulings (owner, at the start of M6.4):**
@@ -205,6 +211,41 @@ The owner's rulings for this part are listed under "Crafting rulings" in the M6 
   - Unit: `SolarVoid.Core.M6.Crafting`, `.CraftedPieces`, `.RepairAndUpgrades`, `.ConditionSaves`.
   - Net: `Scripts\RunCraftTest.ps1`.
 
+### M6.8 art and audio hookups: my choices ([ASSUMPTION] where marked)
+
+The owner's rulings are under "Art and audio hookups" in the M6 section above. Everything below is in `Data/visuals.json`
+(`audio`, `sounds`, `effects`, `cues`); `ART_NEEDED.md` lists every sound and effect for the artist.
+
+- **One gameplay event = one cue:** a cue names a sound, an effect and a subtitle. Code sends cue ids only, so the artist
+  can split a sound into several, add an effect or retime a subtitle without touching code.
+- **Who hears what:**
+  - The server sends a cue only to players whose view is within the sound's `radius_m` (+10 m), unreliably: it is
+    cosmetic, and a lost gunshot sound is better than a queue of late ones.
+  - Clients play what they already see in replicated state themselves, with no traffic: Echo calls (from the mind the
+    server already sends), collapse dust, falling rubble, engines and the Fade.
+  - A client drops any cue with a sound that is out of earshot: not played, counted or subtitled. A subtitle must only
+    report what the player could have heard.
+- **Echo calls** [ASSUMPTION]: an idle Echo calls every 6-14 s (random per Echo, so a pack does not call in step); a cry
+  when it starts hunting, at most one per 6 s (its mind flickers between hunting and searching); one when it attacks.
+  Later stages are lower, heavier and carry farther (40 m for a Faint to 120 m for an Apex, so any stage from 2 up is
+  heard at the spec's 50 m).
+- **Placeholder tones** [ASSUMPTION on the sound design]: a different waveform family per stage (sine, square, saw,
+  noise, saw, square, each lower), rising for alerts, falling for attacks. Noise uses a fixed seed from the id, so every
+  machine hears the same placeholder.
+- **Crowds of the same sound:** `min_gap_s` per cue: rubble at most every 0.4 s, explosions every 0.15 s (a two-pass
+  building blast set off 24 charges at once).
+- **The Fade:** the ambient bed (filtered noise) drops from 0.6 to 0.15 and is muffled down to 600 Hz at full depth.
+  Depth is the Fade's progress in this zone, or 40% of a neighbour's: the same depth that drains the colour
+  (`FadeDepthAt`). The HUD countdown remains the non-colour signal.
+- **Subtitles:** on by default (owner), at most 4 at a time, 4 s each, bottom centre, with a direction relative to where
+  the player faces. Melee swings and hits have no subtitle (too frequent to be useful).
+- **Effects:** a burst of engine basic shapes per effect id, one pooled ISM per effect, with expired shapes parked and
+  reused (removing instances costs more than moving them). No lights or particles until the artist's effects.
+- **PvP on:** the alarm goes only to the two players in the fight (GAME_SPEC 10.1), alongside the existing urgent alert.
+- **Tests:** unit tests `SolarVoid.Core.M6.CuesInData`, `CueValidation`, `PlaceholderTones`, the subtitle direction in
+  `SolarVoid.UI.HudText`, and the collapse cue in `SolarVoid.World.RubbleSameWithAndWithoutAnimation`; `RunCueTest.ps1`
+  end to end, with a muted audio device so real playback is checked (31 sounds started, 0 refused); `RunNetTest.ps1
+  -Pvp` requires the PvP alarm on both fighters.
 ### M6.7 1,000 m zones: my choices ([ASSUMPTION] where marked)
 
 The owner's rulings are under "1,000 m zones" in the M6 section above. Numbers are in `Data/zones.json`

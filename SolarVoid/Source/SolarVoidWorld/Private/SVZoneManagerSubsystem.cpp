@@ -145,6 +145,39 @@ bool USVZoneManagerSubsystem::IsZoneWorld(const UWorld* World)
 	return !MapPath.IsEmpty() && (Package == MapPath || Package.EndsWith(FPaths::GetBaseFilename(MapPath)));
 }
 
+double USVZoneManagerSubsystem::FadeDepthAt(const FVector& Where, double ServerNow, double* OutLeftHere) const
+{
+	if (OutLeftHere)
+	{
+		*OutLeftHere = -1.0;
+	}
+	if (!FSVGameData::IsGlobalValid())
+	{
+		return 0.0;
+	}
+	const FSVGameData& Data = FSVGameData::Get();
+	const FZoneCoord Here = FSVZoneGrid::FromSettings(Data.Server).WorldToZone(Where);
+	const double FadeSeconds = Data.Server.FadeMinutes * 60.0 / FMath::Max(Data.Server.TimeScale, 1e-6);
+	const FZoneCoord Around[5] = { Here, FZoneCoord(Here.X + 1, Here.Y), FZoneCoord(Here.X - 1, Here.Y), FZoneCoord(Here.X, Here.Y + 1), FZoneCoord(Here.X, Here.Y - 1) };
+	double Depth = 0.0;
+	for (int32 K = 0; K < 5; ++K)
+	{
+		const ASVZoneActor* Near = FindZoneActor(Around[K]);
+		if (!Near || Near->GetPublicState().State != EZoneState::Fade)
+		{
+			continue;
+		}
+		const double Left = Near->GetPublicState().CollapseAtServerTime - ServerNow;
+		const double Progress = FMath::Clamp(1.0 - Left / FMath::Max(FadeSeconds, 1e-6), 0.0, 1.0);
+		Depth = FMath::Max(Depth, Progress * (K == 0 ? 1.0 : Data.Lighting.FadeNeighbourDrain));
+		if (K == 0 && OutLeftHere)
+		{
+			*OutLeftHere = FMath::Max(0.0, Left);
+		}
+	}
+	return Depth;
+}
+
 TStatId USVZoneManagerSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(USVZoneManagerSubsystem, STATGROUP_Tickables);

@@ -1,4 +1,4 @@
-﻿using UnrealBuildTool;
+using UnrealBuildTool;
 
 // Zones, generation, borders, streaming. May depend on: Core (GAME_SPEC 11.1).
 public class SolarVoidWorld : ModuleRules
@@ -8,6 +8,6 @@ public class SolarVoidWorld : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "SolarVoidCore" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "ProceduralMeshComponent", "Json" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ProceduralMeshComponent", "Json", "AudioExtensions" });
 	}
 }

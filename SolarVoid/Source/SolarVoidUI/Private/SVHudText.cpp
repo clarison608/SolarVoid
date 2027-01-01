@@ -49,6 +49,19 @@ namespace SolarVoid::HudText
 		return FString::Printf(TEXT("FADE - collapse in %d:%02d"), Whole / 60, Whole % 60);
 	}
 
+	FString SoundSubtitle(const FString& Text, const FVector& Listener, double ListenerYawDeg, const FVector& Source)
+	{
+		const FVector To = (Source - Listener).GetSafeNormal2D();
+		if (To.IsNearlyZero())
+		{
+			return FString::Printf(TEXT("[%s]"), *Text);
+		}
+		// Angle of the sound from straight ahead, -180..180, positive to the right (Unreal yaw turns right).
+		const double Delta = FRotator::NormalizeAxis(FMath::RadiansToDegrees(FMath::Atan2(To.Y, To.X)) - ListenerYawDeg);
+		const TCHAR* Where = FMath::Abs(Delta) <= 45.0 ? TEXT("ahead") : FMath::Abs(Delta) >= 135.0 ? TEXT("behind you") : Delta > 0.0 ? TEXT("to the right") : TEXT("to the left");
+		return FString::Printf(TEXT("[%s] %s"), *Text, Where);
+	}
+
 	FString Duration(double Seconds)
 	{
 		const int64 Whole = FMath::Max<int64>(0, FMath::CeilToInt64(Seconds));

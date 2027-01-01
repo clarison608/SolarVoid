@@ -2,6 +2,7 @@
 // Roles: A (netc0) attacks B (netc1) and later C (netc2); B answers A and kills A; C attacks B once and is never in a fight.
 // Every attack is a real knife swing through the request the left mouse button sends. The script checks the server log too.
 
+#include "SVCueSubsystem.h"
 #include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
@@ -14,6 +15,18 @@
 
 namespace
 {
+	/** M6.8: how often this client heard the pvp_on cue; -1 once PvP has been on for 5 s without it. */
+	int32 PvpCueHeard(UWorld* World, double& SeenAt)
+	{
+		const USVCueSubsystem* Cues = World->GetSubsystem<USVCueSubsystem>();
+		const int32 Heard = Cues ? Cues->TimesPlayed(SolarVoid::Cues::PvpOn) : 0;
+		const double Now = World->GetTimeSeconds();
+		if (SeenAt < 0.0)
+		{
+			SeenAt = Now;
+		}
+		return Heard > 0 ? Heard : (Now - SeenAt > 5.0 ? -1 : 0);
+	}
 	const FString NameA = TEXT("netc0");
 	const FString NameB = TEXT("netc1");
 	const FString NameC = TEXT("netc2");
@@ -164,7 +177,9 @@ void USVNetCheckSubsystem::TickPvp(APlayerController* PC, ASVCharacter* Body, fl
 		case 4: // 3. B answers: PvP on between A and B.
 			if (const FSVNetPvpFlag* F = FlagWith(*Body, NameB); F && F->bCombat)
 			{
-				LoopStep(5, TEXT("B answered: PvP ON with B"));
+				const int32 Heard = PvpCueHeard(World, PvpOnSeenAt);
+				if (Heard > 0) { LoopStep(5, FString::Printf(TEXT("B answered: PvP ON with B (and the PvP alarm cue heard %d time(s))"), Heard)); }
+				else if (Heard < 0) { Fail(TEXT("PvP turned on but the pvp_on cue never arrived (GAME_SPEC 10.1: tell them by sound too)")); }
 			}
 			break;
 		case 5: // A third player is never affected: A's hit on C only flags A to C.
@@ -248,7 +263,9 @@ void USVNetCheckSubsystem::TickPvp(APlayerController* PC, ASVCharacter* Body, fl
 			SwingAt(PC, Body, A, DeltaTime);
 			if (const FSVNetPvpFlag* F = FlagWith(*Body, NameA); F && F->bCombat)
 			{
-				LoopStep(5, TEXT("answered A: PvP ON with A"));
+				const int32 Heard = PvpCueHeard(World, PvpOnSeenAt);
+				if (Heard > 0) { LoopStep(5, FString::Printf(TEXT("answered A: PvP ON with A (and the PvP alarm cue heard %d time(s))"), Heard)); }
+				else if (Heard < 0) { Fail(TEXT("PvP turned on but the pvp_on cue never arrived (GAME_SPEC 10.1: tell them by sound too)")); }
 			}
 			break;
 		case 5: // Later hits do damage: B kills A.

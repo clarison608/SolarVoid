@@ -753,6 +753,14 @@ void ASVPlayerController::ClientAdminReply_Implementation(const FString& Reply)
 	ClientMessage(Reply);
 }
 
+void ASVPlayerController::ClientCue_Implementation(FName Cue, FVector_NetQuantize At)
+{
+	if (USVCueSubsystem* Cues = GetWorld() ? GetWorld()->GetSubsystem<USVCueSubsystem>() : nullptr)
+	{
+		Cues->Play(Cue, At);
+	}
+}
+
 void ASVPlayerController::SVInvite(const FString& Name)
 {
 	if (ASVCharacter* C = GetSVCharacter()) { C->RequestGroup(ESVGroupOp::Invite, Name); }

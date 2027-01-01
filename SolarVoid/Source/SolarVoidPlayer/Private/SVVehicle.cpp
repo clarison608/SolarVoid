@@ -1,5 +1,7 @@
 #include "SVVehicle.h"
 
+#include "SVCueSubsystem.h"
+#include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -402,6 +404,36 @@ void ASVVehicle::Simulate(FState& S, const FSVDriveInput& Input, double Dt) cons
 	}
 }
 
+void ASVVehicle::TickEngineSound(const FSVVehicleTypeDef& Type)
+{
+	// M6.8: the engine runs while someone drives with fuel; its pitch rises with speed (the artist's loop replaces the tone).
+	const bool bRunning = GetDriver() && Fuel > 0.0f && !bWrecked;
+	if (bRunning && !bEngineSounding)
+	{
+		bEngineSounding = true;
+		if (USVCueSubsystem* Cues = GetWorld()->GetSubsystem<USVCueSubsystem>())
+		{
+			EngineAudio = Cues->StartLoop(SolarVoid::Cues::EngineSound(Type.Id), GetRootComponent());
+		}
+	}
+	else if (!bRunning && bEngineSounding)
+	{
+		bEngineSounding = false;
+		if (EngineAudio)
+		{
+			EngineAudio->Stop();
+			EngineAudio->DestroyComponent();
+			EngineAudio = nullptr;
+		}
+	}
+	if (EngineAudio)
+	{
+		const FSVAudioData& A = FSVGameData::Get().Audio;
+		const double T = FMath::Clamp(GetVelocity().Size() / Cm / A.EngineSpeedForMaxMps, 0.0, 1.0);
+		EngineAudio->SetPitchMultiplier(float(FMath::Lerp(A.EnginePitchMin, A.EnginePitchMax, T)));
+	}
+}
+
 void ASVVehicle::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -411,6 +443,10 @@ void ASVVehicle::Tick(float DeltaSeconds)
 		return;
 	}
 	const FSVVehicleData& V = FSVGameData::Get().Vehicles;
+	if (GetNetMode() != NM_DedicatedServer)
+	{
+		TickEngineSound(*Type);
+	}
 	if (HasAuthority())
 	{
 		// Engine noise while someone drives with fuel in the tank (GAME_SPEC 5.4: vehicle 80 m).

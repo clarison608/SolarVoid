@@ -67,3 +67,50 @@ Player pieces reuse the building material looks (`building_wood` ... `building_s
 | `loose_items` | Pile of loose items on the ground | Pale box, tinted as the sun damages it (fresh, fading at 50%, cracking at 80% of its time) | Scales with the pile | Fade, crack, crumble | Needs three visible wear states (GAME_SPEC 9.4). |
 | `explosive` | Placed explosive charge | Red box | 30 x 20 x 15 cm | Blinking fuse light | Goes off after 5 s; must be readable as dangerous. |
 | `build_preview` / `build_preview_bad` | Ghost of the piece about to be placed | Green (or red) box | Piece size | None | Translucent material wanted. |
+
+## Milestone 6.8: sounds and effects
+
+Every sound and effect is mapped by id in `SolarVoid/Data/visuals.json` (`sounds`, `effects`, `cues`). Until the real ones arrive, each sound is a tone or noise burst generated at runtime from the fields next to it (owner ruling), and each effect is a burst of simple shapes. **To replace a sound**, set its `asset` to the sound's object path (for example `/Game/Audio/Echo/SC_Stalker_Idle.SC_Stalker_Idle`); no code changes. `radius_m` stays in use: it is how far the sound carries and who the server sends it to. Subtitles (on by default) are the `subtitle` text of each cue, followed by a direction ("ahead", "to the left", "to the right", "behind you").
+
+### Echo sounds (GAME_SPEC 13: players will often hear them first)
+
+Each stage needs its own voice, recognisable at 50 m even in a group, and lower and heavier as the stage rises. Three sounds per stage, a few variations each would help. Mono, spatialised.
+
+| Id | When | Placeholder now | Length | Heard to | Notes |
+|---|---|---|---|---|---|
+| `echo_1_idle` / `_alert` / `_attack` | Faint: now and then while idle (every 6-14 s) / starts hunting / attacks | High whine / rising shriek / falling snap (sine) | 0.6 / 0.4 / 0.15 s | 40 / 50 / 30 m | Barely more than a person in pain; drawn to sound. |
+| `echo_2_*` | Walker | Clicking double pulse / screech / strike (square) | 0.5 / 0.4 / 0.15 s | 50 / 60 / 35 m | Pack animal: several often call at once. |
+| `echo_3_*` | Stalker | Throaty growl / snarl / pounce (saw) | 0.7 / 0.5 / 0.2 s | 60 / 70 / 40 m | An ambusher: its idle should be quiet and unsettling. |
+| `echo_4_*` | Brute | Heavy breathing / roar / smash (noise) | 0.8 / 0.5 / 0.2 s | 70 / 80 / 45 m | Breaks walls; its roar should carry. |
+| `echo_5_*` | Warden | Low rumble / bellow / slam (saw) | 1.0 / 0.7 / 0.3 s | 90 / 100 / 50 m | Commands others; should sound like a signal. |
+| `echo_6_*` | Apex | Deep drone / howl / crush (square) | 1.4 / 1.0 / 0.4 s | 120 / 140 / 60 m | Zone boss; felt as much as heard. |
+
+### Weapons, hits and destruction
+
+| Id | When | Placeholder now | Length | Heard to | Notes |
+|---|---|---|---|---|---|
+| `swing` | Melee swing | Noise whoosh | 0.18 s | 15 m | Variations per weapon weight would help (knife, heavy). |
+| `bow_release` | Bow shot | Falling sine "twang" | 0.12 s | 20 m | |
+| `gunshot` | Pistol, rifle, shotgun shot | Sharp noise burst | 0.15 s | 300 m | One per firearm later (weapons carry 200-400 m of noise). Tail / echo wanted at distance. |
+| `hit_echo`, `hit_body`, `hit_structure` | A hit lands on an Echo / a player or person / a building piece | Short square, sine and noise ticks | 0.08-0.1 s | 30-40 m | Also the shooter's hit confirmation. |
+| `explosion` | A charge goes off | Long low noise burst | 1.6 s | 300 m | Many charges at once play at most one every 0.15 s. |
+| `collapse_roar` | A zone collapse a player watches (GAME_SPEC 4.3) | Rumbling low noise with a slow wobble | 3 s | 250 m | The land tearing itself apart; the signature sound of the game. |
+| `rubble_fall` | Pieces of a building or structure falling | Mid noise burst | 0.6 s | 120 m | At most one every 0.4 s however many pieces fall. |
+
+### Loops and alerts
+
+| Id | When | Placeholder now | Length | Heard to | Notes |
+|---|---|---|---|---|---|
+| `engine_car`, `engine_sturdy_car`, `engine_motorbike` | While someone drives with fuel | Saw / square hum with a tremble | 1 s seamless loop | 80-90 m | Pitch is raised 0.8x-1.8x with speed (`audio.engine_pitch_*`), so record at idle-to-mid revs. |
+| `ambient_wind` | Always (2D) | Filtered noise, slow swell | 4 s seamless loop | - | In a Fade it drops to `fade_ambient_volume` and is muffled below `fade_lowpass_hz` (GAME_SPEC 13: ambient sound dulls). Several beds per zone type later. |
+| `pvp_alarm` | PvP turns on (GAME_SPEC 10.1), heard only by the two players | Three square beeps | 0.6 s | private | Must be unmistakable and unlike any world sound. |
+
+### Effects
+
+| Id | When | Placeholder now | Size | Length | Notes |
+|---|---|---|---|---|---|
+| `muzzle_flash` | Gunshot | Yellow sphere, shrinking | 25 cm | 0.06 s | Light flash wanted (dim orange days, dark nights). |
+| `hit_spark`, `echo_spatter` | Hits on bodies and structures / on Echoes | 3-4 small spheres | 8-10 cm | 0.12-0.3 s | |
+| `explosion_flash` | A charge goes off | Orange sphere growing | 1 m to 6 m | 0.25 s | Fire, smoke and debris wanted. |
+| `dust_small` | Pieces falling | 8 grey cubes rising and growing | 0.5 m to 1.6 m | 2.5 s | Soft dust puffs. |
+| `dust_large` | A watched zone collapse | 24 grey cubes over 15 m | 2 m to 5 m | 5 s | A cloud that hangs over the rubble. |

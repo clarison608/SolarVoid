@@ -1,4 +1,6 @@
 #include "SVCharacter.h"
+
+#include "SVCueSubsystem.h"
 #include "SVMovementComponent.h"
 #include "SVPlayerState.h"
 
@@ -1069,6 +1071,7 @@ void ASVCharacter::MeleeAttack(const FSVWeaponDef& Weapon, const FVector& Origin
 		}
 	}
 	MakeNoise(Weapon.NoiseM);
+	USVCueSubsystem::Send(this, SolarVoid::Cues::FireMelee, Origin + Direction * 60.0);
 	if (UE_LOG_ACTIVE(LogSolarVoidPlayer, Verbose))
 	{
 		FString Others;
@@ -1165,6 +1168,7 @@ void ASVCharacter::FireAttack(const FSVWeaponDef& Weapon, FSVItemStack& Stack, c
 		Same->Damage += Weapon.Damage * Data.DamageMultiplier(Stack); // M6.4 damage upgrades
 	}
 	MakeNoise(Weapon.NoiseM);
+	USVCueSubsystem::Send(this, Weapon.Kind == ESVWeaponKind::Bow ? SolarVoid::Cues::FireBow : SolarVoid::Cues::FireGun, Origin + Direction * 60.0);
 	PublishInventory();
 	const bool bMoving = GetVelocity().Size2D() > Data.Weapons.MovingShotSpeedMps * CmPerM;
 	const ESVHitMethod Method = Weapon.Kind == ESVWeaponKind::Bow ? ESVHitMethod::Bow : bMoving ? ESVHitMethod::FirearmMoving : ESVHitMethod::FirearmStanding;
@@ -1210,6 +1214,7 @@ void ASVCharacter::LandHit(AActor* Target, const FVector& Where, double Damage, 
 	const bool bFirearm = Method == ESVHitMethod::FirearmMoving || Method == ESVHitMethod::FirearmStanding || Method == ESVHitMethod::Bow;
 	Hit.StructureSource = bFirearm ? FName(TEXT("firearm")) : FName(TEXT("melee"));
 	const bool bEcho = Hittable->SVIsEcho();
+	USVCueSubsystem::Send(this, bEcho ? SolarVoid::Cues::HitEcho : Target->IsA<APawn>() ? SolarVoid::Cues::HitBody : SolarVoid::Cues::HitStructure, Where);
 	Hittable->SVApplyHit(Hit);
 	// Skills grow through use on Echoes only (players and people cannot be farmed), GAME_SPEC 7.4. Bows train Firearms.
 	if (bEcho)

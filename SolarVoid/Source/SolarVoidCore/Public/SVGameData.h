@@ -674,6 +674,106 @@ struct SOLARVOIDCORE_API FSVVisualDef
 	bool bShowLabel = false;
 };
 
+/** M6.8: how a placeholder sound is generated when no asset is named (owner ruling: runtime tones, one per ID). */
+enum class ESVWave : uint8
+{
+	Sine,
+	Square,
+	Saw,
+	Noise,
+};
+
+/** M6.8 visuals.json sounds: an asset path, or a generated placeholder. Gameplay code only ever names the id. */
+struct SOLARVOIDCORE_API FSVSoundDef
+{
+	FName Id;
+	/** A USoundBase object path; empty = generate from the fields below. */
+	FString Asset;
+	ESVWave Wave = ESVWave::Sine;
+	/** Start and end pitch (a glide); for noise, the low-pass cutoff. */
+	double PitchHz = 440.0;
+	double PitchEndHz = 440.0;
+	double DurationS = 0.2;
+	double Volume = 0.5;
+	double AttackS = 0.01;
+	double ReleaseS = 0.05;
+	/** Volume wobble (0 = none): the rate in Hz and its depth 0-1. */
+	double TremoloHz = 0.0;
+	double TremoloDepth = 0.0;
+	/** Repeats this many times inside DurationS (a growl of pulses, a burst of shots). */
+	int32 Pulses = 1;
+	/** Heard up to this far (metres); it fades to nothing there. */
+	double RadiusM = 50.0;
+	bool bLoop = false;
+};
+
+/** M6.8 visuals.json effects: a placeholder burst of simple shapes (muzzle flash, dust). */
+struct SOLARVOIDCORE_API FSVEffectDef
+{
+	FName Id;
+	FString Mesh;
+	FString Material;
+	FLinearColor Color = FLinearColor::White;
+	int32 Count = 1;
+	/** Each shape's size at the start and end (metres), and how far apart they start. */
+	double SizeM = 0.2;
+	double EndSizeM = 0.2;
+	double SpreadM = 0.0;
+	double RiseMps = 0.0;
+	double DurationS = 0.1;
+};
+
+/** M6.8 visuals.json cues: one gameplay event = a sound, an effect and a subtitle. Code sends and plays cue ids only. */
+struct SOLARVOIDCORE_API FSVCueDef
+{
+	FName Id;
+	FName Sound;
+	FName Effect;
+	/** Shown when subtitles are on (GAME_SPEC 13 accessibility); empty = none. */
+	FString Subtitle;
+	/** The same cue is not played again sooner than this on one machine (a collapse throws many pieces at once). */
+	double MinGapS = 0.0;
+};
+
+/** M6.8 visuals.json audio: ambient bed, the Fade's dulling, subtitles and Echo and engine sound timing. */
+struct SOLARVOIDCORE_API FSVAudioData
+{
+	int32 SampleRate = 22050;
+	FName AmbientSound;
+	double AmbientVolume = 0.0;
+	/** At the Fade's deepest (GAME_SPEC 13: ambient sound dulls): the ambient volume left and its low-pass cutoff. */
+	double FadeAmbientVolume = 0.0;
+	double FadeLowPassHz = 0.0;
+	double SubtitleSeconds = 0.0;
+	int32 MaxSubtitles = 0;
+	/** An idle Echo calls every EchoIdleMinS-EchoIdleMaxS seconds, so it can be heard before it is seen. */
+	double EchoIdleMinS = 0.0;
+	double EchoIdleMaxS = 0.0;
+	/** Engine loops: pitch multiplier from idle to EngineSpeedForMaxMps. */
+	double EnginePitchMin = 0.0;
+	double EnginePitchMax = 0.0;
+	double EngineSpeedForMaxMps = 0.0;
+};
+
+/** M6.8: the cue ids gameplay code sends. Validation requires every one of them in visuals.json. */
+namespace SolarVoid::Cues
+{
+	SOLARVOIDCORE_API extern const FName FireMelee;
+	SOLARVOIDCORE_API extern const FName FireBow;
+	SOLARVOIDCORE_API extern const FName FireGun;
+	SOLARVOIDCORE_API extern const FName HitEcho;
+	SOLARVOIDCORE_API extern const FName HitBody;
+	SOLARVOIDCORE_API extern const FName HitStructure;
+	SOLARVOIDCORE_API extern const FName Explosion;
+	SOLARVOIDCORE_API extern const FName ZoneCollapse;
+	SOLARVOIDCORE_API extern const FName BuildingBreak;
+	SOLARVOIDCORE_API extern const FName PvpOn;
+	/** echo_<stage>_idle, _alert, _attack. */
+	SOLARVOIDCORE_API FName Echo(int32 Stage, const TCHAR* What);
+	/** The engine loop sound of a vehicle type: engine_<type>. */
+	SOLARVOIDCORE_API FName EngineSound(FName VehicleType);
+}
+
 /** visuals.json lighting: day/night sun and Fade colour drain. */
 struct SOLARVOIDCORE_API FSVLightingData
 {
@@ -1043,6 +1143,10 @@ public:
 	FSVRegionData Region;
 	TArray<FSVVisualDef> Visuals;
 	FSVLightingData Lighting;
+	TArray<FSVSoundDef> Sounds;
+	TArray<FSVEffectDef> Effects;
+	TArray<FSVCueDef> Cues;
+	FSVAudioData Audio;
 	TArray<FSVLootTable> LootTables;
 	FSVWeaponData Weapons;
 	FSVItemData Items;
@@ -1069,6 +1173,9 @@ public:
 	bool LoadFromStrings(const TMap<FString, FString>& FileContents, TArray<FString>& OutErrors);
 
 	const FSVVisualDef* FindVisual(FName Id) const;
+	const FSVSoundDef* FindSound(FName Id) const;
+	const FSVEffectDef* FindEffect(FName Id) const;
+	const FSVCueDef* FindCue(FName Id) const;
 	/** Uses an item has before it breaks, 0 if it has no durability (M6.3). */
 	int32 MaxUses(FName Item) const;
 	/** M6.4: this weapon's uses after its repairs (each - repair_max_loss of the base) and durability upgrades. */
