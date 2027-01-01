@@ -86,6 +86,15 @@ public:
 	/** Saves every character now (positions, stats, banks). */
 	void SaveAll();
 
+	/**
+	 * M7.4 region borders: hands this player to the next Region's server (docs/DECISIONS.md M7.4). Saves the character where
+	 * it stands (in the next Region's zone, at the generation its ghost shows), holds the body still, passes the account's
+	 * lock once that save is stored, then sends the client to TargetAddress, where it wakes at the saved spot. False if a
+	 * handoff cannot start now (no world service, no living character, seated, already handing off, or a recent failure).
+	 */
+	bool BeginHandoff(APlayerController* PC, FName TargetRegion, const FString& TargetServerId, const FString& TargetAddress);
+	int32 GetHandoffsOut() const { return HandoffsOut; }
+
 	// Admin commands (sv.Admin.*, GAME_SPEC 11.4). Target is "me", a character name or an account name. Return a message.
 	FString AdminGrantCharacter(const FString& Target, const FString& Name);
 	FString AdminSetLives(const FString& Target, int32 Lives);
@@ -96,6 +105,8 @@ public:
 	/** M6.7 test: stand InsideM inside the player's zone at the middle of a border crossing on that edge (n, s, e, w), facing out. */
 	FString AdminGoToCrossing(const FString& Target, const FString& EdgeName, double InsideM);
 	FString AdminProbe(const FString& Target, double YawDeg);
+	/** M7.4 test: hits the nearest ghost (another Region's Echo, person or animal) as a knife would; the owner applies it. */
+	FString AdminHitGhost(const FString& Target, double Damage);
 	FString AdminSetStat(const FString& Target, FName Stat, double Value);
 	/** M6.3 (tests): give an ability at a rank, set a skill, set a carried item's wear, deal damage. */
 	FString AdminGrantAbility(const FString& Target, FName Ability, int32 Rank);
@@ -150,12 +161,18 @@ public:
 	void SaveSocial() const;
 
 private:
+	enum class EHandoff : uint8 { None, Giving, Gone };
 	struct FSession
 	{
 		FString Account;
 		FString WantedCharacter;
 		FGuid CharacterId;
+		/** M7.4: being handed to another Region's server (Giving: saved, held still, lock being passed; Gone: sent on). */
+		EHandoff Handoff = EHandoff::None;
+		double HandoffRetryAt = 0.0;
 	};
+	void FinishHandoff(TWeakObjectPtr<APlayerController> WeakPC, const FString& AccountName, const FString& Key, const FString& CharacterName,
+		const FString& TargetAddress, FName TargetRegion, bool bGiven);
 	struct FSleeper
 	{
 		TWeakObjectPtr<ASVCharacter> Body;
@@ -251,6 +268,7 @@ private:
 	TMap<FString, double> PendingLogins;
 	/** M7.3: tells the world service which accounts to keep locked; removes players whose account another server took. */
 	void SyncWorldLocks();
+	int32 HandoffsOut = 0;
 	TSharedPtr<FSVPlayerServices> Services;
 	/** Set while a collapse is killing a body, so the death drops nothing (GAME_SPEC 6.3). */
 	bool bCollapseDeathPending = false;

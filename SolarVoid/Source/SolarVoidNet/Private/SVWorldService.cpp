@@ -358,7 +358,93 @@ bool FSVWorldService::Tick(float DeltaTime)
 		Renew(Now);
 	}
 	ReleaseDone();
+	GiveDone(Now);
 	return true;
+}
+
+void FSVWorldService::GiveAccount(const FString& Account, const FString& ToServer, TFunction<void(bool bGiven)> OnDone)
+{
+	check(IsInGameThread());
+	FGiving& G = Giving.FindOrAdd(Account.ToLower());
+	G.To = ToServer;
+	G.OnDone = MoveTemp(OnDone);
+	G.GiveUpAt = Clock() + double(TimeoutSeconds) * 2.0;
+	G.bInFlight = false;
+}
+
+void FSVWorldService::GiveDone(double Now)
+{
+	TArray<FString> Ready;
+	TArray<FString> TimedOut;
+	{
+		FScopeLock Guard(&Lock);
+		for (const TPair<FString, FGiving>& Pair : Giving)
+		{
+			if (Pair.Value.bInFlight)
+			{
+				continue;
+			}
+			if (Now >= Pair.Value.GiveUpAt)
+			{
+				TimedOut.Add(Pair.Key);
+			}
+			else if (bReachable && !Pending.Contains(Id(WorldStore::AccountScope(), Pair.Key)))
+			{
+				Ready.Add(Pair.Key); // its last save is stored: the next server reads exactly that
+			}
+		}
+	}
+	for (const FString& Account : TimedOut)
+	{
+		FGiving G;
+		Giving.RemoveAndCopyValue(Account, G);
+		UE_LOG(LogSolarVoidNet, Warning, TEXT("SVWorldService: could not pass account %s to %s in time (its save is not stored yet)"), *Account, *G.To);
+		if (G.OnDone)
+		{
+			G.OnDone(false);
+		}
+	}
+	for (const FString& Account : Ready)
+	{
+		FGiving& G = Giving[Account];
+		G.bInFlight = true;
+		const TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
+		Request->SetURL(BaseUrl + Query(TEXT("/v1/give"), { { TEXT("name"), WorldStore::AccountLock(Account) }, { TEXT("server"), ServerId }, { TEXT("to"), G.To } }));
+		Request->SetVerb(TEXT("POST"));
+		Request->SetTimeout(TimeoutSeconds);
+		Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+		Request->SetContentAsString(TEXT("{}"));
+		// Completes on the game thread (the default), where Giving and the game's callback live.
+		const TWeakPtr<FSVWorldService> Weak = AsShared();
+		Request->OnProcessRequestComplete().BindLambda([Weak, Account](FHttpRequestPtr, FHttpResponsePtr Response, bool bConnected)
+		{
+			const TSharedPtr<FSVWorldService> Self = Weak.Pin();
+			if (!Self.IsValid())
+			{
+				return;
+			}
+			FGiving G;
+			if (!Self->Giving.RemoveAndCopyValue(Account, G))
+			{
+				return;
+			}
+			const bool bGiven = bConnected && Response.IsValid() && Response->GetResponseCode() == 200;
+			if (bGiven)
+			{
+				FScopeLock Guard(&Self->Lock);
+				Self->HeldAccounts.Remove(Account);
+				Self->Releasing.Remove(Account);
+				Self->Revisions.Remove(Account);
+				Self->Pending.Remove(Id(WorldStore::AccountScope(), Account));
+			}
+			UE_LOG(LogSolarVoidNet, Display, TEXT("SVWorldService: %s account %s to %s"), bGiven ? TEXT("passed") : TEXT("could not pass"), *Account, *G.To);
+			if (G.OnDone)
+			{
+				G.OnDone(bGiven);
+			}
+		});
+		Request->ProcessRequest();
+	}
 }
 
 void FSVWorldService::Pump(double Now)

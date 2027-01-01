@@ -36,6 +36,8 @@ public:
 	SolarVoid::WorldStore::ELockResult Lock(const FString& Name, const FString& Server, double Seconds, double NowS, FString& OutHolder, double& OutUntilS);
 	/** Drops Name if Server holds it. */
 	bool Unlock(const FString& Name, const FString& Server);
+	/** M7.4 handoff: passes the lock from Server (which must hold it) straight to To, with a fresh term. False if Server does not hold it. */
+	bool Give(const FString& Name, const FString& Server, const FString& To, double Seconds, double NowS, FString& OutHolder);
 	/** Renews every name for Server; returns the names it no longer holds (taken by another server). */
 	TArray<FString> Renew(const FString& Server, const TArray<FString>& Names, double Seconds, double NowS);
 	/** Gives every lock at least Seconds from StartS (the service just started; see WorldStore::GraceUntil). */

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "notes": "M7.4 region servers side by side (docs/DECISIONS.md M7.4). Used only by a server started with -SVRegion=<name> naming an entry here; without that a server runs its zone_profiles.json Region alone. An entry without rows is the zone_profiles.json Region. Regions must not overlap; each needs an Anchor. game_address is where players connect; link_port is the server-to-server border link (localhost).",
+  "border": {
+    "snapshot_hz": 10.0,
+    "depth_zones": 1,
+    "handoff_margin_m": 2.0,
+    "link_timeout_s": 2.0,
+    "ghost_timeout_s": 3.0
+  },
+  "regions": [
+    { "name": "Prototype", "game_address": "127.0.0.1:7777", "link_port": 7801 },
+    {
+      "name": "Borderland",
+      "game_address": "127.0.0.1:7778",
+      "link_port": 7802,
+      "origin": [5, 0],
+      "rows": [
+        ["rural",      "wilderness", "town",       "wilderness", "industrial"],
+        ["town",       "rural",      "wilderness", "town",       "wilderness"],
+        ["wilderness", "town",       "anchor",     "rural",      "town"],
+        ["rural",      "wilderness", "town",       "industrial", "wilderness"],
+        ["wilderness", "town",       "wilderness", "rural",      "city"]
+      ]
+    }
+  ]
+}

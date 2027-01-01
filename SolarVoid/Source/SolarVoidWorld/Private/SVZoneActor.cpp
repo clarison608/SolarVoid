@@ -996,7 +996,7 @@ int32 ASVZoneActor::CellAt(const UPrimitiveComponent* Component, int32 Item) con
 void ASVZoneActor::SVApplyHit(const FSVHit& Hit)
 {
 	const int32 Packed = CellAt(Hit.Component.Get(), Hit.Item);
-	if (HasAuthority() && Packed != INDEX_NONE && OnCellHit)
+	if (HasAuthority() && Packed != INDEX_NONE && OnCellHit && !bGhost)
 	{
 		OnCellHit(*this, Packed, Hit);
 	}

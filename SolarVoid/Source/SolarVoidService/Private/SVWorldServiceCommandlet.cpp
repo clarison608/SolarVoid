@@ -224,6 +224,28 @@ int32 USVWorldServiceCommandlet::Main(const FString& Params)
 		return true;
 	}));
 
+	// M7.4 region handoff: the server a player is leaving passes the account's lock to the server it is going to.
+	Router->BindRoute(FHttpPath(TEXT("/v1/give")), EHttpServerRequestVerbs::VERB_POST,
+		FHttpRequestHandler::CreateLambda([&](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+	{
+		++Requests;
+		const FString Name = Param(Request, TEXT("name"));
+		const FString Server = Param(Request, TEXT("server"));
+		const FString To = Param(Request, TEXT("to"));
+		if (Name.IsEmpty() || Server.IsEmpty() || To.IsEmpty())
+		{
+			OnComplete(Fail(EHttpServerResponseCodes::BadRequest, TEXT("name, server and to are required")));
+			return true;
+		}
+		FString Holder;
+		const bool bGiven = Db.Give(Name, Server, To, LockSeconds, NowS(), Holder);
+		UE_LOG(LogSolarVoidService, Display, TEXT("SVWorldLock: %s %s from %s to %s (holder %s)"), bGiven ? TEXT("gave") : TEXT("could not give"), *Name, *Server, *To, *Holder);
+		const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+		O->SetStringField(TEXT("holder"), Holder);
+		OnComplete(Json(bGiven ? EHttpServerResponseCodes::Ok : EHttpServerResponseCodes::Conflict, O));
+		return true;
+	}));
+
 	Router->BindRoute(FHttpPath(TEXT("/v1/renew")), EHttpServerRequestVerbs::VERB_POST,
 		FHttpRequestHandler::CreateLambda([&](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 	{

@@ -17,6 +17,7 @@
 #include "SVPlayerState.h"
 #include "SVPlayerTypes.h"
 #include "SVZoneActor.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "SVZoneManagerSubsystem.h"
 #include "TimerManager.h"
 #include "SolarVoidNetLog.h"
@@ -156,6 +157,10 @@ void ASVGameMode::SyncWorldLocks()
 	TSet<FString> Wanted;
 	for (const TPair<TWeakObjectPtr<AController>, FSession>& Pair : Sessions)
 	{
+		if (Pair.Value.Handoff == EHandoff::Gone)
+		{
+			continue; // passed to another server: no longer this one's
+		}
 		Wanted.Add(Pair.Value.Account.ToLower());
 		PendingLogins.Remove(Pair.Value.Account.ToLower());
 	}
@@ -440,6 +445,17 @@ void ASVGameMode::StorePlacement(FSVCharacterRecord& Record, const ASVCharacter&
 		Record.ZoneGeneration = State ? State->Generation : 0;
 		const FSVZoneTypeDef* Type = State ? Data.Zones.FindType(State->ProfileType) : nullptr;
 		Record.bInAnchor = Type && Type->bPermanent && State->DeadZone == EDeadZone::None;
+		if (!State)
+		{
+			// M7.4: over the border, in a zone another Region owns: its ghost shows the owner's generation.
+			if (const ASVZoneActor* Ghost = Zones->FindGhostZone(Record.Zone))
+			{
+				const FSVZonePublicState& G = Ghost->GetPublicState();
+				const FSVZoneTypeDef* GhostType = Data.Zones.FindType(G.ProfileType);
+				Record.ZoneGeneration = G.Generation;
+				Record.bInAnchor = GhostType && GhostType->bPermanent && G.DeadZone == EDeadZone::None;
+			}
+		}
 	}
 }
 
@@ -723,13 +739,21 @@ bool ASVGameMode::HandleLeavingGame(ASVPlayerController& Controller)
 bool ASVGameMode::HandleLeavingGame(APlayerController* PC)
 {
 	ASVPlayerState* PS = PC ? PC->GetPlayerState<ASVPlayerState>() : nullptr;
-	FSVAccount* Account = nullptr;
-	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey, &Account) : nullptr;
 	ASVCharacter* Body = PC ? Cast<ASVCharacter>(PC->GetPawn()) : nullptr;
 	if (!Body)
 	{
 		return false;
 	}
+	if (const FSession* Session = SessionOf(PC); Session && Session->Handoff != EHandoff::None)
+	{
+		// M7.4: mid-handoff the character was saved already (and may belong to the next server): no save, no sleeping body.
+		PC->UnPossess();
+		Body->Destroy();
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVHandoff: %s left during its handoff; body removed, nothing saved here"), PS ? *PS->CharacterKey : TEXT("?"));
+		return true;
+	}
+	FSVAccount* Account = nullptr;
+	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey, &Account) : nullptr;
 	if (Record && Body->IsLoaded() && !Body->IsDead())
 	{
 		Body->ServerSave(*Record);
@@ -765,6 +789,104 @@ bool ASVGameMode::HandleLeavingGame(APlayerController* PC)
 		Store.Save(*Account);
 	}
 	return true;
+}
+
+bool ASVGameMode::BeginHandoff(APlayerController* PC, FName TargetRegion, const FString& TargetServerId, const FString& TargetAddress)
+{
+	FSession* Session = SessionOf(PC);
+	FSVWorldService* Service = FSVWorldService::Get();
+	if (!Session || Session->Handoff != EHandoff::None || !Service || !Service->IsReachable() || GetWorld()->GetTimeSeconds() < Session->HandoffRetryAt)
+	{
+		return false;
+	}
+	ASVPlayerState* PS = PC->GetPlayerState<ASVPlayerState>();
+	FSVAccount* Account = nullptr;
+	FSVCharacterRecord* Record = PS ? FindRecord(PS->CharacterKey, &Account) : nullptr;
+	ASVCharacter* Body = Cast<ASVCharacter>(PC->GetPawn());
+	if (!Record || !Account || !Body || !Body->IsLoaded() || Body->IsDead())
+	{
+		return false;
+	}
+	if (Body->GetVehicle() != nullptr)
+	{
+		// [ASSUMPTION] Vehicles do not cross Region borders yet (docs/DECISIONS.md M7.4): the rider stays on this server.
+		return false;
+	}
+	Body->ServerSave(*Record);
+	StorePlacement(*Record, *Body);
+	Record->Region = TargetRegion;
+	Body->GetCharacterMovement()->StopMovementImmediately();
+	Body->GetCharacterMovement()->DisableMovement();
+	Session->Handoff = EHandoff::Giving;
+	Store.Save(*Account);
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SVHandoff: %s crossed into %s (zone %s gen %d at %s); passing it to %s"), *PS->CharacterKey, *TargetRegion.ToString(),
+		*Record->Zone.ToString(), Record->ZoneGeneration, *Record->Position.ToCompactString(), *TargetServerId);
+	const TWeakObjectPtr<ASVGameMode> WeakThis(this);
+	const TWeakObjectPtr<APlayerController> WeakPC(PC);
+	const FString AccountName = Account->Name;
+	const FString Key = PS->CharacterKey;
+	const FString CharacterName = Record->Name;
+	Service->GiveAccount(AccountName, TargetServerId, [WeakThis, WeakPC, AccountName, Key, CharacterName, TargetAddress, TargetRegion](bool bGiven)
+	{
+		if (ASVGameMode* Self = WeakThis.Get())
+		{
+			Self->FinishHandoff(WeakPC, AccountName, Key, CharacterName, TargetAddress, TargetRegion, bGiven);
+		}
+	});
+	return true;
+}
+
+void ASVGameMode::FinishHandoff(TWeakObjectPtr<APlayerController> WeakPC, const FString& AccountName, const FString& Key, const FString& CharacterName,
+	const FString& TargetAddress, FName TargetRegion, bool bGiven)
+{
+	APlayerController* PC = WeakPC.Get();
+	FSession* Session = PC ? SessionOf(PC) : nullptr;
+	ASVCharacter* Body = PC ? Cast<ASVCharacter>(PC->GetPawn()) : nullptr;
+	if (!bGiven)
+	{
+		// The lock stays here: the character plays on where it stands and tries again shortly.
+		if (Session)
+		{
+			Session->Handoff = EHandoff::None;
+			Session->HandoffRetryAt = GetWorld()->GetTimeSeconds() + 5.0;
+		}
+		if (FSVCharacterRecord* Record = FindRecord(Key))
+		{
+			Record->Region = FSVGameData::Get().Region.Name;
+		}
+		if (Body)
+		{
+			Body->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		}
+		UE_LOG(LogSolarVoidNet, Warning, TEXT("SVHandoff: %s could not be passed to %s; it stays here for now"), *Key, *TargetRegion.ToString());
+		return;
+	}
+	// The next server holds the account now: this server forgets it and never saves it again.
+	Accounts.Remove(AccountName.ToLower());
+	Sleepers.Remove(Key);
+	++HandoffsOut;
+	if (!PC || !Session)
+	{
+		UE_LOG(LogSolarVoidNet, Display, TEXT("SVHandoff: %s passed to %s (its player had already left)"), *Key, *TargetRegion.ToString());
+		return;
+	}
+	Session->Handoff = EHandoff::Gone;
+	if (ASVPlayerState* PS = PC->GetPlayerState<ASVPlayerState>())
+	{
+		PS->CharacterKey.Reset();
+	}
+	if (Body)
+	{
+		PC->UnPossess();
+		Body->Destroy();
+	}
+	FString Url = FString::Printf(TEXT("%s?SVAccount=%s"), *TargetAddress, *AccountName);
+	if (!CharacterName.Contains(TEXT(" ")) && !CharacterName.Contains(TEXT("?")))
+	{
+		Url += TEXT("?SVCharacter=") + CharacterName;
+	}
+	PC->ClientTravel(Url, TRAVEL_Absolute);
+	UE_LOG(LogSolarVoidNet, Display, TEXT("SVHandoff: %s passed to %s; client sent to %s"), *Key, *TargetRegion.ToString(), *Url);
 }
 
 void ASVGameMode::Logout(AController* Exiting)
@@ -987,9 +1109,10 @@ void ASVGameMode::HandleBodyDied(ASVCharacter& Body, const FString& Cause, const
 void ASVGameMode::HandleRespawnRequest(ASVPlayerController& Controller)
 {
 	ASVPlayerState* PS = Controller.GetPlayerState<ASVPlayerState>();
-	if (!PS)
+	const FSession* Handing = SessionOf(&Controller);
+	if (!PS || (Handing && Handing->Handoff != EHandoff::None))
 	{
-		return;
+		return; // M7.4: mid-handoff (or passed on) the character is not this server's to spawn
 	}
 	if (PS->bNoCharacter || !FindRecord(PS->CharacterKey))
 	{

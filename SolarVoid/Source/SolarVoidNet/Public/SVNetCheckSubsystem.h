@@ -114,6 +114,15 @@ private:
 	/** M6.8 PvP check: when this client first saw PvP on (the pvp_on cue should follow). */
 	double PvpOnSeenAt = -1.0;
 
+	/** M7.4: -SVNetCheckBorder=cross|watch (Scripts/RunBorderTest.ps1, SVNetCheckBorder.cpp). */
+	FString BorderRole;
+	int32 BorderPortB = 0;
+	bool bBorderCounted = false;
+	int32 BorderVisit = 0;
+	double BorderGhostMovedCm = 0.0;
+	FVector BorderGhostLast = FVector::ZeroVector;
+	int32 BorderSeen = 0;
+	void TickBorder(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.7: -SVNetCheckLargeZone (Scripts/RunLargeZoneTest.ps1). */
 	bool bLargeZone = false;
 	FVector LargeMark = FVector::ZeroVector;

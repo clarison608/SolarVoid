@@ -700,6 +700,74 @@ The owner's rulings for this part are listed under "Vehicle and drone rulings" i
   login on another server is refused until logout, or 60 s after the holder stops renewing. M7.4's border handoff
   passes the lock directly.
 
+### M7.4 region borders: the engine proxy prototype, and the owner's ruling (2027-01-01)
+
+- **Prototype:** the engine's experimental `MultiServerReplication` plugin (a proxy the client connects to, joined to
+  several game servers; non-primary servers give it a no-pawn controller). Two region servers (A at origin 0,0; B at
+  origin 5,0, data copy), a proxy (`net.proxy.Enabled=1`, `-ProxyGameServers=`) running `L_World` with a plain game
+  mode, one client. Scripts and logs were scratch and are not kept.
+- **Under Iris:** the client joined A through the proxy and built A's 25 zones (all hashes matched); B accepted the
+  no-pawn join, its actors started to arrive, then the proxy hit a `check` in Iris's shared object reference cache (the
+  proxy's backend connections share one cache, and the same object came from the two servers with different handles;
+  Iris allocates handles from a per-server counter). The engine is a Launcher build, so that cannot be patched.
+- **Under legacy replication** (the same run with `net.Iris.UseIrisReplication=0`): the proxy failed to read B's
+  `SVRegionInfo` (`ReceiveProperties FAILED`), the connections timed out and the client built no zones. Both servers
+  name their actors the same (`SVRegionInfo_0`, `SVZoneActor_0`, ...), which is the likely cause (not proven).
+- **Owner ruling: our own ghosts.** No engine proxy. Each border zone has one owning server; neighbours exchange
+  compact snapshots of the zones along the border over a local server-to-server link and show read-only ghost copies
+  to their own players; actions aimed across the border go to the owner. Crossing the line hands the character and its
+  account lock to the other server with a fast reconnect (zones are built on the client, so no loading screen).
+
+### M7.4 region borders: how it is built and my choices ([ASSUMPTION] where marked)
+
+- **The cluster** is `Data/regions.json` (optional file): border numbers (`snapshot_hz` 10, `depth_zones` 1,
+  `handoff_margin_m` 2, `link_timeout_s` 2, `ghost_timeout_s` 3) and one entry per Region: name, game address, link port,
+  origin and zone rows. The entry named like `zone_profiles.json`'s Region may leave out its rows (it uses those).
+  Validation: unique names and link ports, no overlap, known and living zone types, an Anchor in each Region.
+  Border mode is on only on a server started with `-SVRegion=<an entry>`; every other run (all earlier tests, a lone
+  Region) behaves as before. Border mode needs `-SVWorldService=` (handoffs pass the account lock through it).
+- **Rules** (`SolarVoid::Border`, Core, unit tested): owner of a zone, neighbours (corners count), the zones one Region
+  sends another (its zones within `depth_zones` of the other's), the ghost zones a Region shows, and the handoff test.
+  A player is handed over once they stand in a zone another Region owns, at least `handoff_margin_m` past the line
+  they crossed (measured only to edges shared with the sender's zones), so walking along the line never bounces them.
+- **The link** (`USVBorderSubsystem`, Net): HTTP on localhost at the Region's `link_port`, routes
+  `/v1/border/snapshot` and `/v1/border/hit`. [ASSUMPTION] HTTP and JSON as for the world service: simple and
+  already proven here; 10 snapshots a second of a few KB each is far below what it carries. A binary link can replace it
+  without changing the rest. Only one snapshot per neighbour is in flight at a time (a slow neighbour gets fewer, not
+  a queue). A Region only accepts zones and bodies that the border rules say the sender owns.
+- **Snapshots** carry, for each sent zone, its public state (seed, generation, attempt, dead-zone result, state,
+  layout hash), its Fade timer as seconds left (server clocks differ), and its broken building cells; and every body
+  standing in those zones: Echoes, people and animals from the life records (kind, stage, exposure, mind, name, feet
+  position, heading) and players (name, feet position, velocity, yaw).
+- **Ghost zones** (`USVZoneManagerSubsystem::ServerShowGhostZone`): a zone actor spawned at the zone's origin and
+  generated here from the owner's state (its attempt and dead-zone result replayed, no server-only content), so it has
+  the same ground and collision; the server logs MATCH when its layout hash equals the owner's. It streams like the
+  Region's own zones and is replicated to clients like any zone. It is never simulated, saved or damaged here (a hit on
+  its buildings changes nothing; `bGhost`), is kept out of `FindZoneActor` on the server (which now only falls back to
+  scanning actors on clients), and appears standing (the owner played its collapse). Fade state and timer and broken
+  cells follow the owner's snapshots. [ASSUMPTION] A ghost zone stays as last seen if its owner goes quiet.
+- **Ghost bodies** are `ASVLifeCharacter`s in ghost mode (flying, no gravity, no record here), moved each frame
+  towards the latest snapshot (closing in about one snapshot interval; a jump over 10 m teleports). A player ghost uses
+  the player's size and body and shows the name. Ghost bodies vanish when they leave the snapshots or the neighbour is
+  silent for `ghost_timeout_s`. Clients cannot tell a ghost from a local body.
+- **Actions across the line:** a hit on a ghost Echo, person or animal goes to the owner (`/v1/border/hit`), which
+  applies it to the real record (`ApplyHitToEcho`). [ASSUMPTION] No kill credit, drops or skill gains for the attacker
+  across the line yet (the owner has no controller for them); no PvP across the line (a hit on a player ghost is
+  dropped and logged, because the owner cannot check the attacker's flags); building damage across the line is not sent
+  (ghost buildings ignore hits); no talking, trading or looting across the line. These wait for a decision on how much
+  of combat should cross.
+- **Handoff:** the server checks its players 10 times a second. One past the margin in a neighbour's zone (and that
+  neighbour heard from within `ghost_timeout_s`) is saved where they stand (zone generation from the ghost, Region
+  changed to the new one), held still, and their account's lock is passed to the neighbour's server (`/v1/give`, a new
+  world-service route; only after the account's save is stored, so the next server reads exactly that). Then the body
+  is removed (no sleeping body, nothing saved again here) and the client is sent to the new server's address with its
+  account and character; it logs in there through the normal path (the lock is already its) and wakes at the saved spot.
+  If the lock cannot be passed (service away, timeout), the player walks on here and it retries after 5 s.
+  [ASSUMPTION] Riders stay on their server (vehicles do not cross yet); a player in a vehicle is not handed over.
+- **Measured** (RunBorderTest, idle machine): a handoff takes about 0.8 s from crossing the line to being in on the
+  other server, with the map already loaded. A rendered client will take longer; M7.5 measures it with the packaged
+  client.
+
 ### M7.3 world service: how it is built and my choices ([ASSUMPTION] where marked)
 
 - **The service** is the game binary in commandlet mode, `-run=SVWorldService` (module `SolarVoidService`, editor and

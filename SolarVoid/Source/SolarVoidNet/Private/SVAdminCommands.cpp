@@ -11,6 +11,7 @@
 #include "SVGameData.h"
 #include "Misc/CoreMisc.h"
 #include "SVLifeSubsystem.h"
+#include "SVLifeCharacter.h"
 #include "SVLootContainer.h"
 #include "SVLootSubsystem.h"
 #include "SVPlayerController.h"
@@ -268,6 +269,43 @@ FString ASVGameMode::AdminGoToCrossing(const FString& Target, const FString& Edg
 		Controller->ClientSetRotation(FRotator(0.0, Yaw, 0.0));
 	}
 	return FString::Printf(TEXT("At the crossing %.0f m along the %s edge of %s, %.0f m inside, facing yaw %.0f"), C, *EdgeName, *Coord.ToString(), InsideM, Yaw);
+}
+
+FString ASVGameMode::AdminHitGhost(const FString& Target, double Damage)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	ASVLifeCharacter* Best = nullptr;
+	double BestDist = TNumericLimits<double>::Max();
+	for (TActorIterator<ASVLifeCharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->IsGhost() && !It->GetLook().bPlayer)
+		{
+			const double D = FVector::Dist(It->GetActorLocation(), Body->GetActorLocation());
+			if (D < BestDist)
+			{
+				BestDist = D;
+				Best = *It;
+			}
+		}
+	}
+	if (!Best)
+	{
+		return TEXT("No ghost here");
+	}
+	FSVHit Hit;
+	Hit.Damage = Damage;
+	Hit.Method = ESVHitMethod::Melee;
+	Hit.Location = Best->GetActorLocation();
+	Hit.Instigator = Body->GetController();
+	Hit.InstigatorKey = Body->GetPlayerKey();
+	Hit.Cause = Body->GetCharacterName();
+	Best->SVApplyHit(Hit);
+	return FString::Printf(TEXT("Hit ghost %s (%.0f m away) for %.0f"), *Best->GetGhostKey(), BestDist / 100.0, Damage);
 }
 
 FString ASVGameMode::AdminProbe(const FString& Target, double YawDeg)
@@ -601,6 +639,8 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToCrossing(A[0], A[1], FCString::Atod(*Arg(A, 2, TEXT("10")))); });
 			Add(TEXT("sv.Admin.Probe"), TEXT("sv.Admin.Probe <me|player> [yaw=0]: where the server has the body, what it stands on and what it would hit walking at yaw (test)."), 1,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminProbe(A[0], FCString::Atod(*Arg(A, 1, TEXT("0")))); });
+			Add(TEXT("sv.Admin.HitGhost"), TEXT("sv.Admin.HitGhost <me|player> [damage=25]: hit the nearest ghost from another Region; its server applies it (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminHitGhost(A[0], FCString::Atod(*Arg(A, 1, TEXT("25")))); });
 			Add(TEXT("sv.Admin.SetStat"), TEXT("sv.Admin.SetStat <me|player> <health|stamina|stability|hunger|thirst> <value>"), 3,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetStat(A[0], FName(*A[1]), FCString::Atod(*A[2])); });
 			Add(TEXT("sv.Admin.GrantAbility"), TEXT("sv.Admin.GrantAbility <me|player> <ability> [rank]: give an ability (a new slot) at a rank (test)."), 2,

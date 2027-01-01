@@ -89,3 +89,13 @@ Open problems that are worked around or intermittent. Add an entry when a proble
 - **Effect:** the test only (the game behaved correctly).
 - **Fix if it repeats:** spawn the Faint where only the recruit can reach it first, or have the client wait for the
   server's `recruit of` kill line instead of the Faint's death.
+
+Seen once more in the M7.4 regression (2027-01-01) in another form: step 14 (dismissing the recruit) timed out after 75 s with no panel or message; the rerun passed. Border mode was off in that run, so the M7.4 changes are not involved as far as I can tell.
+
+## 8. A player handed to another Region must connect to that Region's server next time
+
+After a border handoff the character's account lock and saved position belong to the new Region's server. If the
+player quits there and later connects to the old server's address, the old server refuses them ("playing on another
+server" while the lock lasts) or, once it lapses, logs them in with the position saved in the other Region (they wait
+for a zone this server does not have). There is no login service yet that sends a player to the server running their
+character's Region. Until one exists (M7.5 client work or later), tests connect to the right server by hand.

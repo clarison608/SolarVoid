@@ -221,6 +221,44 @@ struct SOLARVOIDCORE_API FSVRegionData
 	TArray<FZoneCoord> Coords() const;
 };
 
+/** M7.4: one Region of a cluster of region servers (regions.json). */
+struct SOLARVOIDCORE_API FSVClusterRegion
+{
+	FName Name;
+	int32 OriginX = 0;
+	int32 OriginY = 0;
+	int32 Width = 0;
+	int32 Height = 0;
+	TMap<FZoneCoord, FName> Types;
+	/** Where its players connect ("host:port"), for the border handoff. */
+	FString GameAddress;
+	/** Its server-to-server border link (HTTP on localhost). */
+	int32 LinkPort = 0;
+
+	bool Contains(const FZoneCoord& Coord) const { return Types.Contains(Coord); }
+};
+
+/** M7.4: region servers side by side with shared border zones (docs/DECISIONS.md M7.4). Off without regions.json. */
+struct SOLARVOIDCORE_API FSVClusterData
+{
+	TArray<FSVClusterRegion> Regions;
+	/** This server's Region in Regions (chosen by -SVRegion=), or INDEX_NONE: a lone Region, no borders. */
+	int32 Self = INDEX_NONE;
+	/** Border snapshots sent to each neighbour per second. */
+	double SnapshotHz = 10.0;
+	/** How many zones deep a border is shown to the other side (1: the zones touching the line). */
+	int32 DepthZones = 1;
+	/** A player this far inside a zone another Region owns is handed over to it. */
+	double HandoffMarginM = 2.0;
+	/** A request between region servers that gets no answer in this time is dropped (it is retried by the next snapshot). */
+	double LinkTimeoutSeconds = 2.0;
+	/** Ghosts vanish when their Region has sent no snapshot for this long. */
+	double GhostTimeoutSeconds = 3.0;
+
+	bool IsEnabled() const { return Regions.IsValidIndex(Self); }
+	const FSVClusterRegion* SelfRegion() const { return IsEnabled() ? &Regions[Self] : nullptr; }
+};
+
 struct SOLARVOIDCORE_API FSVEchoStageDef
 {
 	int32 Stage = 0;
@@ -1155,6 +1193,8 @@ public:
 	FSVSunData Sun;
 	FSVPlayerData Player;
 	FSVRegionData Region;
+	/** M7.4: optional regions.json. */
+	FSVClusterData Cluster;
 	TArray<FSVVisualDef> Visuals;
 	FSVLightingData Lighting;
 	TArray<FSVSoundDef> Sounds;

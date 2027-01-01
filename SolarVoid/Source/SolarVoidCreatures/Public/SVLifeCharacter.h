@@ -28,11 +28,13 @@ struct SOLARVOIDCREATURES_API FSVLifeLook
 	UPROPERTY() FString Name;
 	UPROPERTY() bool bSurvivor = false;
 	UPROPERTY() FString OwnerName;
+	/** M7.4: a ghost of a player on the neighbouring Region's server (player body and size, Name shown above it). */
+	UPROPERTY() bool bPlayer = false;
 
 	bool operator==(const FSVLifeLook& O) const
 	{
 		return Kind == O.Kind && Stage == O.Stage && Exposure == O.Exposure && Mind == O.Mind && RecordId == O.RecordId
-			&& Name == O.Name && bSurvivor == O.bSurvivor && OwnerName == O.OwnerName;
+			&& Name == O.Name && bSurvivor == O.bSurvivor && OwnerName == O.OwnerName && bPlayer == O.bPlayer;
 	}
 };
 
@@ -54,6 +56,14 @@ public:
 
 	/** Server: show this record. Sets size, speed and look. */
 	void ServerSetLook(const FSVLifeRecord& Record);
+	/**
+	 * M7.4 (server): make this a ghost of a body on the neighbouring Region's server. A ghost has no record here; the
+	 * border code moves it, and hits on it are handed to OnGhostHit (sent to the owner) instead of this server's life sim.
+	 */
+	void ServerMakeGhost(const FSVLifeLook& InLook, const FString& InGhostKey);
+	bool IsGhost() const { return bGhost; }
+	const FString& GetGhostKey() const { return GhostKey; }
+	static TFunction<void(ASVLifeCharacter&, const FSVHit&)> OnGhostHit;
 	const FSVLifeLook& GetLook() const { return Look; }
 	uint64 GetRecordId() const { return uint64(Look.RecordId); }
 
@@ -88,6 +98,8 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Look)
 	FSVLifeLook Look;
+	bool bGhost = false;
+	FString GhostKey;
 
 	UPROPERTY(VisibleAnywhere, Category = "Life")
 	TObjectPtr<UStaticMeshComponent> Body;

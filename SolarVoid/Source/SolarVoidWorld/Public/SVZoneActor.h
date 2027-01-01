@@ -73,6 +73,9 @@ public:
 	void ServerSetState(EZoneState NewState, double CollapseAtServerTime);
 
 	const FSVZonePublicState& GetPublicState() const { return PublicState; }
+	/** M7.4 (server): a ghost of another Region's zone; hits on its buildings change nothing here. */
+	void SetGhost(bool bInGhost) { bGhost = bInGhost; }
+	bool IsGhost() const { return bGhost; }
 	/** The built layout (server: full, with loot and spawns; client: visible part). Null until built. */
 	TSharedPtr<const FSVZoneLayout> GetLayout() const { return Layout; }
 	/** True when this machine's layout of the current generation matches the server's hash (built or not). */
@@ -143,6 +146,8 @@ public:
 	bool HasPendingSteps() const { return !Steps.IsEmpty(); }
 
 private:
+	bool bGhost = false;
+
 	UFUNCTION()
 	void OnRep_PublicState();
 	UFUNCTION()

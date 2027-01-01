@@ -14,7 +14,7 @@ public class SolarVoidNet : ModuleRules
 			"SolarVoidCore", "SolarVoidWorld", "SolarVoidCreatures", "SolarVoidPlayer", "SolarVoidBuild"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "HTTP" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "HTTP", "HTTPServer" });
 		// M7: Iris replication (docs/DECISIONS.md, M7.2).
 		SetupIrisSupport(Target);
 	}

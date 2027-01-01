@@ -198,6 +198,21 @@ bool FSVWorldDb::Unlock(const FString& Name, const FString& Server)
 	return S.Execute();
 }
 
+bool FSVWorldDb::Give(const FString& Name, const FString& Server, const FString& To, double Seconds, double NowS, FString& OutHolder)
+{
+	Exec(TEXT("BEGIN IMMEDIATE;"));
+	FLockState Current;
+	const bool bHas = ReadLock(Name, Current);
+	const bool bHolds = bHas && Current.Server == Server && Current.UntilS > NowS;
+	if (bHolds)
+	{
+		WriteLock(Name, To, NowS + Seconds);
+	}
+	OutHolder = bHolds ? To : (bHas ? Current.Server : FString());
+	Exec(TEXT("COMMIT;"));
+	return bHolds;
+}
+
 TArray<FString> FSVWorldDb::Renew(const FString& Server, const TArray<FString>& Names, double Seconds, double NowS)
 {
 	TArray<FString> Lost;

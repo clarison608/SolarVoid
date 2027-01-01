@@ -133,6 +133,22 @@ void ASVLifeCharacter::ServerSetLook(const FSVLifeRecord& Record)
 	}
 }
 
+TFunction<void(ASVLifeCharacter&, const FSVHit&)> ASVLifeCharacter::OnGhostHit;
+
+void ASVLifeCharacter::ServerMakeGhost(const FSVLifeLook& InLook, const FString& InGhostKey)
+{
+	bGhost = true;
+	GhostKey = InGhostKey;
+	// Moved by the border code from the owner's snapshots: no walking, no gravity (its ground may not be built here).
+	GetCharacterMovement()->GravityScale = 0.0f;
+	GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+	if (!(InLook == Look) || BodyMaterial == nullptr)
+	{
+		Look = InLook;
+		ApplyLook();
+	}
+}
+
 void ASVLifeCharacter::OnRep_Look()
 {
 	ApplyLook();
@@ -145,12 +161,18 @@ void ASVLifeCharacter::ApplyLook()
 	double Radius = 0.0;
 	double HalfHeight = 0.0;
 	BodySize(Look.Kind, Look.Stage, Radius, HalfHeight);
+	if (Look.bPlayer)
+	{
+		Radius = Data.Player.CapsuleRadiusCm;
+		HalfHeight = Data.Player.CapsuleHalfHeightCm;
+	}
 	if (!FMath::IsNearlyEqual(GetCapsuleComponent()->GetUnscaledCapsuleRadius(), float(Radius)) || !FMath::IsNearlyEqual(GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), float(HalfHeight)))
 	{
 		GetCapsuleComponent()->SetCapsuleSize(Radius, HalfHeight);
 	}
 
-	const FName VisualId = Kind == ESVLifeKind::Person ? Data.Echoes.People.PersonVisualId
+	const FName VisualId = Look.bPlayer ? Data.Player.VisualId
+		: Kind == ESVLifeKind::Person ? Data.Echoes.People.PersonVisualId
 		: Kind == ESVLifeKind::Animal ? Data.Echoes.People.AnimalVisualId
 		: Data.Echoes.StageDef(Look.Stage).VisualId;
 	const FSVVisualDef* Visual = Data.FindVisual(VisualId);
@@ -182,7 +204,7 @@ void ASVLifeCharacter::ApplyLook()
 	if (BodyMaterial)
 	{
 		FLinearColor Colour = Visual->Color;
-		if (Kind == ESVLifeKind::Person)
+		if (Kind == ESVLifeKind::Person && !Look.bPlayer)
 		{
 			// White to orange as Exposure rises (GAME_SPEC 13.1).
 			if (const FSVVisualDef* Exposed = Data.FindVisual(TEXT("person_exposed")))
@@ -195,7 +217,7 @@ void ASVLifeCharacter::ApplyLook()
 	StageLabel->SetRelativeLocation(FVector(0.0, 0.0, HalfHeight + 20.0));
 	StageLabel->SetVisibility((Kind == ESVLifeKind::Echo || HasNameLabel()) && Visual->bShowLabel && GetNetMode() != NM_DedicatedServer);
 	StageLabel->SetText(Kind == ESVLifeKind::Echo ? FText::AsNumber(Look.Stage) : FText::FromString(NameLabel()));
-	if (HasAuthority())
+	if (HasAuthority() && !bGhost)
 	{
 		GetCharacterMovement()->MaxWalkSpeed = 0.0f; // set every frame by the life subsystem
 	}
@@ -287,6 +309,14 @@ void ASVLifeCharacter::TickEchoSound()
 
 void ASVLifeCharacter::SVApplyHit(const FSVHit& Hit)
 {
+	if (bGhost)
+	{
+		if (OnGhostHit)
+		{
+			OnGhostHit(*this, Hit);
+		}
+		return;
+	}
 	if (USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr)
 	{
 		Life->ApplyHitToEcho(GetRecordId(), Hit);
@@ -295,6 +325,10 @@ void ASVLifeCharacter::SVApplyHit(const FSVHit& Hit)
 
 bool ASVLifeCharacter::SVIsHunting(const UObject* Attacker) const
 {
+	if (bGhost)
+	{
+		return true; // its mind is on the other server: no stealth bonus across the border
+	}
 	const USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;
 	return Life && Life->IsHunting(GetRecordId(), Attacker);
 }
@@ -312,12 +346,16 @@ double ASVLifeCharacter::SVWeakPointZ() const
 
 FString ASVLifeCharacter::SVTalkName() const
 {
+	if (bGhost || Look.bPlayer)
+	{
+		return FString(); // no talking or trading across the border (M7.4)
+	}
 	return Look.Kind == uint8(ESVLifeKind::Person) ? (Look.Name.IsEmpty() ? FString(TEXT("Stranger")) : Look.Name) : FString();
 }
 
 bool ASVLifeCharacter::HasNameLabel() const
 {
-	return Look.Kind == uint8(ESVLifeKind::Person) && (Look.bSurvivor || !Look.OwnerName.IsEmpty());
+	return Look.bPlayer || (Look.Kind == uint8(ESVLifeKind::Person) && (Look.bSurvivor || !Look.OwnerName.IsEmpty()));
 }
 
 FString ASVLifeCharacter::NameLabel() const
@@ -327,11 +365,15 @@ FString ASVLifeCharacter::NameLabel() const
 
 bool ASVLifeCharacter::SVIsEcho() const
 {
-	return Look.Kind == uint8(ESVLifeKind::Echo);
+	return Look.Kind == uint8(ESVLifeKind::Echo) && !Look.bPlayer;
 }
 
 bool ASVLifeCharacter::SVIsAlive() const
 {
+	if (bGhost)
+	{
+		return true; // removed when the owner's snapshot no longer has it
+	}
 	const USVLifeSubsystem* Life = GetWorld() ? GetWorld()->GetSubsystem<USVLifeSubsystem>() : nullptr;
 	return Life && Life->GetSim().Find(GetRecordId()) != nullptr;
 }

@@ -569,6 +569,7 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
+	TickGhosts();
 	// One finished layout per frame (M6.7: with no shapes to build, all 25 used to arrive in one frame, a 0.9 s hitch).
 	for (int32 K = Pending.Num() - 1; K >= 0; --K)
 	{
@@ -690,8 +691,9 @@ ASVZoneActor* USVZoneManagerSubsystem::FindZoneActor(const FZoneCoord& Coord) co
 	{
 		return Found->Get();
 	}
-	// Clients find the replicated actors by coordinate.
-	if (UWorld* World = GetWorld())
+	// Clients find the replicated actors by coordinate. (Not the server: its other zone actors are M7.4 ghosts of zones
+	// another Region owns, which FindGhostZone returns.)
+	if (UWorld* World = bServerRunning ? nullptr : GetWorld())
 	{
 		for (TActorIterator<ASVZoneActor> It(World); It; ++It)
 		{
@@ -901,9 +903,51 @@ void USVZoneManagerSubsystem::UpdateStreaming()
 		}
 	});
 
+	// M7.4: ghost zones stream like this Region's own (players near the border see across it).
+	for (const TPair<FZoneCoord, FGhostZone>& Pair : Ghosts)
+	{
+		ASVZoneActor* Actor = Pair.Value.Actor.Get();
+		if (!Actor || !Actor->HasLayout())
+		{
+			continue;
+		}
+		const FVector Origin = Actor->GetActorLocation();
+		double Nearest = TNumericLimits<double>::Max();
+		for (const FVector& P : Focus)
+		{
+			const double DX = FMath::Max3(Origin.X - P.X, 0.0, P.X - (Origin.X + SizeCm));
+			const double DY = FMath::Max3(Origin.Y - P.Y, 0.0, P.Y - (Origin.Y + SizeCm));
+			Nearest = FMath::Min(Nearest, FMath::Sqrt(DX * DX + DY * DY));
+		}
+		Actor->SetStepsDrivenByManager(true);
+		if (Nearest <= RadiusCm)
+		{
+			Actor->SetContentWanted(true);
+		}
+		else if (Nearest > KeepCm)
+		{
+			Actor->SetContentWanted(false);
+		}
+		if (Actor->HasPendingSteps())
+		{
+			Order.Add({ Actor->IsContentWanted() ? Nearest : 1.0e12 + Nearest, Actor });
+		}
+	}
+
 	// A player standing in a zone with no shapes here (a teleport, a spawn): build it now rather than let them fall.
 	for (const FVector& P : Bodies)
 	{
+		if (ASVZoneActor* Ghost = FindGhostZone(ZoneAt(P)))
+		{
+			// M7.4: a player just over the line (inside the handoff margin) stands on a ghost zone.
+			if (Ghost->HasLayout() && !Ghost->HasWorld())
+			{
+				Ghost->SetStepsDrivenByManager(true);
+				Ghost->SetContentWanted(true);
+				Ghost->FinishBuildNow();
+			}
+			continue;
+		}
 		ASVZoneActor* Under = FindZoneActor(ZoneAt(P));
 		if (Under && Under->HasLayout() && !Under->HasWorld())
 		{
@@ -1228,5 +1272,125 @@ void USVZoneManagerSubsystem::SaveState() const
 	if (!SolarVoid::SaveFile::Write(SavePath, Root, Error))
 	{
 		UE_LOG(LogSolarVoidWorld, Error, TEXT("SVSave: zones not saved: %s"), *Error);
+	}
+}
+
+void USVZoneManagerSubsystem::ServerShowGhostZone(const FSVZonePublicState& State, double CollapseInSeconds, const FSVBrokenCells& Broken)
+{
+	UWorld* World = GetWorld();
+	if (!bServerRunning || !World || Lifecycle.Find(State.Coord))
+	{
+		return; // never over one of this Region's own zones
+	}
+	FGhostZone& Ghost = Ghosts.FindOrAdd(State.Coord);
+	if (!Ghost.Actor.IsValid())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ASVZoneActor* Actor = World->SpawnActor<ASVZoneActor>(ASVZoneActor::StaticClass(), FTransform(Grid.ZoneOrigin(State.Coord)), Params);
+		Actor->SetGhost(true);
+		Ghost.Actor = Actor;
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVGhostZone shown %s %s gen %d"), *State.Coord.ToString(), *State.ProfileType.ToString(), State.Generation);
+	}
+	Ghost.Wanted = State;
+	Ghost.CollapseIn = CollapseInSeconds;
+	Ghost.Broken = Broken;
+}
+
+void USVZoneManagerSubsystem::ServerHideGhostZone(const FZoneCoord& Coord)
+{
+	FGhostZone Ghost;
+	if (Ghosts.RemoveAndCopyValue(Coord, Ghost))
+	{
+		if (ASVZoneActor* Actor = Ghost.Actor.Get())
+		{
+			Actor->Destroy();
+		}
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVGhostZone hidden %s"), *Coord.ToString());
+	}
+}
+
+ASVZoneActor* USVZoneManagerSubsystem::FindGhostZone(const FZoneCoord& Coord) const
+{
+	const FGhostZone* Ghost = Ghosts.Find(Coord);
+	return Ghost ? Ghost->Actor.Get() : nullptr;
+}
+
+TArray<FZoneCoord> USVZoneManagerSubsystem::GetGhostZoneCoords() const
+{
+	TArray<FZoneCoord> Out;
+	Ghosts.GetKeys(Out);
+	return Out;
+}
+
+void USVZoneManagerSubsystem::TickGhosts()
+{
+	for (TPair<FZoneCoord, FGhostZone>& Pair : Ghosts)
+	{
+		FGhostZone& Ghost = Pair.Value;
+		ASVZoneActor* Actor = Ghost.Actor.Get();
+		if (!Actor)
+		{
+			continue;
+		}
+		const FSVZonePublicState& W = Ghost.Wanted;
+		const bool bActive = SolarVoid::ZoneClock::IsActive(W.State);
+		if (Ghost.bBuilding)
+		{
+			if (!Ghost.Task.IsCompleted())
+			{
+				continue;
+			}
+			Ghost.bBuilding = false;
+			TSharedPtr<FSVZoneLayout> Layout = Ghost.Task.GetResult();
+			if (Layout.IsValid() && Layout->Attempt == W.Attempt && W.Generation > 0)
+			{
+				FSVZonePublicState State = W;
+				// A ghost appears already standing (its collapse animation, if any, played on the owner).
+				State.BuiltAtServerTime = ServerTimeNow() - 3600.0;
+				State.CollapseAtServerTime = 0.0;
+				Actor->ServerApplyLayout(Layout, State);
+				Ghost.ShownGeneration = W.Generation;
+				Ghost.ShownAttempt = W.Attempt;
+				if (W.LayoutHash != 0 && int64(Layout->VisualHash) != W.LayoutHash)
+				{
+					UE_LOG(LogSolarVoidWorld, Warning, TEXT("SVGhostZone %s gen %d: layout hash %016llx, the owner has %016llx"), *Pair.Key.ToString(), W.Generation, Layout->VisualHash, W.LayoutHash);
+				}
+				else
+				{
+					UE_LOG(LogSolarVoidWorld, Log, TEXT("SVGhostZone built %s gen %d hash %016llx MATCH"), *Pair.Key.ToString(), W.Generation, Layout->VisualHash);
+				}
+			}
+		}
+		if (bActive && (Ghost.ShownGeneration != W.Generation || Ghost.ShownAttempt != W.Attempt))
+		{
+			// Rebuild exactly what the owner built: its attempt and dead-zone result, with no server-only content.
+			FSVGenRequest Request;
+			Request.WorldSeed = uint64(W.WorldSeed);
+			Request.Coord = Pair.Key;
+			Request.Generation = W.Generation;
+			Request.ProfileType = W.ProfileType;
+			Request.bServerContent = false;
+			Request.ReplayDead = W.DeadZone;
+			Request.ReplayAttempt = W.DeadZone == EDeadZone::None ? W.Attempt : INDEX_NONE;
+			Ghost.bBuilding = true;
+			Ghost.Task = UE::Tasks::Launch(TEXT("SVGhostZoneGenerate"), [Request]() -> TSharedPtr<FSVZoneLayout>
+			{
+				return MakeShared<FSVZoneLayout>(FSVZoneGenerator::Generate(FSVGameData::Get(), Request));
+			});
+			continue;
+		}
+		if (Ghost.ShownGeneration == W.Generation || !bActive)
+		{
+			const double CollapseAt = (W.State == EZoneState::Fade && Ghost.CollapseIn > 0.0) ? ServerTimeNow() + Ghost.CollapseIn : 0.0;
+			if (Actor->GetPublicState().State != W.State || FMath::Abs(Actor->GetPublicState().CollapseAtServerTime - CollapseAt) > 1.0)
+			{
+				Actor->ServerSetState(W.State, CollapseAt);
+			}
+			if (bActive && Ghost.Broken.Generation == W.Generation && Ghost.Broken.Cells != Actor->GetBrokenCells().Cells)
+			{
+				Actor->ServerRestoreBrokenCells(Ghost.Broken.Generation, Ghost.Broken.Cells);
+			}
+		}
 	}
 }

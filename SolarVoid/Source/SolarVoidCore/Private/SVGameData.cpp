@@ -1251,7 +1251,59 @@ namespace
 		if (Out.CitizenKill > 0.0 || Out.PlayerKillShotFirst > 0.0) { R.Error(TEXT("citizen_kill"), TEXT("killing citizens or murder must not raise alignment")); }
 	}
 
-	void ParseRegion(const FJsonObj& Root, FSVRegionData& Out, TArray<FString>& Errors)
+	/** "origin": [x, y] and "rows" (north first) of one Region; Context names it in errors. */
+	void ParseZoneRows(const FReader& R, const FJsonObj& Region, const FString& Context, int32& OutOriginX, int32& OutOriginY, int32& OutWidth, int32& OutHeight, TMap<FZoneCoord, FName>& OutTypes)
+	{
+		OutOriginX = 0;
+		OutOriginY = 0;
+		OutWidth = 0;
+		OutHeight = 0;
+		OutTypes.Reset();
+		if (const FJsonArr* Origin = R.Array(Region, TEXT("origin"), Context))
+		{
+			double X = 0.0;
+			double Y = 0.0;
+			if (Origin->Num() != 2 || !(*Origin)[0]->TryGetNumber(X) || !(*Origin)[1]->TryGetNumber(Y))
+			{
+				R.Error(Context + TEXT(".origin"), TEXT("must be [x, y]"));
+			}
+			OutOriginX = static_cast<int32>(X);
+			OutOriginY = static_cast<int32>(Y);
+		}
+		const FJsonArr* Rows = R.Array(Region, TEXT("rows"), Context);
+		if (!Rows)
+		{
+			return;
+		}
+		OutHeight = Rows->Num();
+		for (int32 RowIndex = 0; RowIndex < Rows->Num(); ++RowIndex)
+		{
+			const FJsonArr* Row = nullptr;
+			if (!(*Rows)[RowIndex].IsValid() || !(*Rows)[RowIndex]->TryGetArray(Row) || !Row)
+			{
+				R.Error(FString::Printf(TEXT("%s.rows[%d]"), *Context, RowIndex), TEXT("not an array"));
+				continue;
+			}
+			if (RowIndex == 0) { OutWidth = Row->Num(); }
+			if (Row->Num() != OutWidth) { R.Error(FString::Printf(TEXT("%s.rows[%d]"), *Context, RowIndex), TEXT("all rows must be the same length")); }
+			// Rows are written north (top) to south: the first row has the highest Y.
+			const int32 Y = OutOriginY + (Rows->Num() - 1 - RowIndex);
+			for (int32 Col = 0; Col < Row->Num(); ++Col)
+			{
+				FString Type;
+				if (!(*Row)[Col].IsValid() || !(*Row)[Col]->TryGetString(Type) || Type.IsEmpty())
+				{
+					R.Error(FString::Printf(TEXT("%s.rows[%d][%d]"), *Context, RowIndex, Col), TEXT("not a zone type id"));
+					continue;
+				}
+				OutTypes.Add(FZoneCoord(OutOriginX + Col, Y), FName(*Type));
+			}
+		}
+		if (OutWidth < 1 || OutHeight < 1) { R.Error(Context + TEXT(".rows"), TEXT("region is empty")); }
+	}
+
+	/** zone_profiles.json. OutFileName: the Region's name as written (before -SVRegion=). */
+	void ParseRegion(const FJsonObj& Root, FSVRegionData& Out, FName& OutFileName, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("zone_profiles"), Errors);
 		const FJsonObj Region = R.Object(Root, TEXT("region"), FString());
@@ -1260,56 +1312,106 @@ namespace
 			return;
 		}
 		Out.Name = FName(*R.String(Region, TEXT("name"), TEXT("region")));
-		// M7.3: -SVRegion=<name> runs this server as another Region (a second region server on the same data).
+		OutFileName = Out.Name;
+		// M7.3: -SVRegion=<name> runs this server as another Region (a second region server on the same data). M7.4: a name
+		// listed in regions.json runs as that entry, with its zones (ApplyCluster).
 		FString RegionOverride;
 		if (FParse::Value(FCommandLine::Get(), TEXT("SVRegion="), RegionOverride) && !RegionOverride.IsEmpty())
 		{
 			Out.Name = FName(*RegionOverride);
 		}
 		Out.MapPath = R.String(Region, TEXT("map"), TEXT("region"));
-		if (const FJsonArr* Origin = R.Array(Region, TEXT("origin"), TEXT("region")))
+		ParseZoneRows(R, Region, TEXT("region"), Out.OriginX, Out.OriginY, Out.Width, Out.Height, Out.Types);
+	}
+
+	/**
+	 * M7.4 regions.json: the cluster's Regions and border settings. An entry without "rows" is the zone_profiles.json
+	 * Region (it must carry that file's name) and takes its origin and rows. This server is the entry named RunName.
+	 */
+	void ParseCluster(const FJsonObj& Root, const FSVRegionData& Profiles, FName ProfilesName, FName RunName, FSVClusterData& Out, TArray<FString>& Errors)
+	{
+		const FReader R(TEXT("regions"), Errors);
+		if (const FJsonObj B = R.Object(Root, TEXT("border"), FString()))
 		{
-			double X = 0.0;
-			double Y = 0.0;
-			if (Origin->Num() != 2 || !(*Origin)[0]->TryGetNumber(X) || !(*Origin)[1]->TryGetNumber(Y))
-			{
-				R.Error(TEXT("region.origin"), TEXT("must be [x, y]"));
-			}
-			Out.OriginX = static_cast<int32>(X);
-			Out.OriginY = static_cast<int32>(Y);
+			Out.SnapshotHz = R.Number(B, TEXT("snapshot_hz"), TEXT("border"));
+			Out.DepthZones = R.Int(B, TEXT("depth_zones"), TEXT("border"));
+			Out.HandoffMarginM = R.Number(B, TEXT("handoff_margin_m"), TEXT("border"));
+			Out.LinkTimeoutSeconds = R.Number(B, TEXT("link_timeout_s"), TEXT("border"));
+			Out.GhostTimeoutSeconds = R.Number(B, TEXT("ghost_timeout_s"), TEXT("border"));
+			if (Out.SnapshotHz <= 0.0 || Out.SnapshotHz > 60.0) { R.Error(TEXT("border.snapshot_hz"), TEXT("must be above 0 and at most 60")); }
+			if (Out.DepthZones < 1) { R.Error(TEXT("border.depth_zones"), TEXT("must be at least 1")); }
+			if (Out.LinkTimeoutSeconds <= 0.0) { R.Error(TEXT("border.link_timeout_s"), TEXT("must be above 0")); }
+			if (Out.GhostTimeoutSeconds * Out.SnapshotHz < 3.0) { R.Error(TEXT("border.ghost_timeout_s"), TEXT("must cover at least 3 snapshots")); }
 		}
-		const FJsonArr* Rows = R.Array(Region, TEXT("rows"), TEXT("region"));
-		if (!Rows)
+		const FJsonArr* List = R.Array(Root, TEXT("regions"), FString());
+		if (!List)
 		{
 			return;
 		}
-		Out.Height = Rows->Num();
-		for (int32 RowIndex = 0; RowIndex < Rows->Num(); ++RowIndex)
+		for (int32 I = 0; I < List->Num(); ++I)
 		{
-			const FJsonArr* Row = nullptr;
-			if (!(*Rows)[RowIndex].IsValid() || !(*Rows)[RowIndex]->TryGetArray(Row) || !Row)
+			const FString Ctx = FString::Printf(TEXT("regions[%d]"), I);
+			const FJsonObj* E = nullptr;
+			if (!(*List)[I].IsValid() || !(*List)[I]->TryGetObject(E) || !E || !E->IsValid())
 			{
-				R.Error(FString::Printf(TEXT("region.rows[%d]"), RowIndex), TEXT("not an array"));
+				R.Error(Ctx, TEXT("not an object"));
 				continue;
 			}
-			if (RowIndex == 0) { Out.Width = Row->Num(); }
-			if (Row->Num() != Out.Width) { R.Error(FString::Printf(TEXT("region.rows[%d]"), RowIndex), TEXT("all rows must be the same length")); }
-			// Rows are written north (top) to south: the first row has the highest Y.
-			const int32 Y = Out.OriginY + (Rows->Num() - 1 - RowIndex);
-			for (int32 Col = 0; Col < Row->Num(); ++Col)
+			FSVClusterRegion Region;
+			Region.Name = FName(*R.String(*E, TEXT("name"), Ctx));
+			Region.GameAddress = R.String(*E, TEXT("game_address"), Ctx);
+			Region.LinkPort = R.Int(*E, TEXT("link_port"), Ctx);
+			if (Region.LinkPort < 1 || Region.LinkPort > 65535) { R.Error(Ctx + TEXT(".link_port"), TEXT("must be a port (1-65535)")); }
+			if ((*E)->HasField(TEXT("rows")))
 			{
-				FString Type;
-				if (!(*Row)[Col].IsValid() || !(*Row)[Col]->TryGetString(Type) || Type.IsEmpty())
-				{
-					R.Error(FString::Printf(TEXT("region.rows[%d][%d]"), RowIndex, Col), TEXT("not a zone type id"));
-					continue;
-				}
-				Out.Types.Add(FZoneCoord(Out.OriginX + Col, Y), FName(*Type));
+				ParseZoneRows(R, *E, Ctx, Region.OriginX, Region.OriginY, Region.Width, Region.Height, Region.Types);
 			}
+			else if (Region.Name == ProfilesName)
+			{
+				Region.OriginX = Profiles.OriginX;
+				Region.OriginY = Profiles.OriginY;
+				Region.Width = Profiles.Width;
+				Region.Height = Profiles.Height;
+				Region.Types = Profiles.Types;
+			}
+			else
+			{
+				R.Error(Ctx + TEXT(".rows"), FString::Printf(TEXT("missing (only the zone_profiles.json Region '%s' may leave its rows there)"), *ProfilesName.ToString()));
+			}
+			for (const FSVClusterRegion& Other : Out.Regions)
+			{
+				if (Other.Name == Region.Name) { R.Error(Ctx + TEXT(".name"), FString::Printf(TEXT("duplicate Region '%s'"), *Region.Name.ToString())); }
+				if (Other.LinkPort == Region.LinkPort) { R.Error(Ctx + TEXT(".link_port"), FString::Printf(TEXT("%d is also %s's"), Region.LinkPort, *Other.Name.ToString())); }
+				for (const TPair<FZoneCoord, FName>& Pair : Region.Types)
+				{
+					if (Other.Contains(Pair.Key))
+					{
+						R.Error(Ctx, FString::Printf(TEXT("zone %s is also in Region '%s' (Regions must not overlap)"), *Pair.Key.ToString(), *Other.Name.ToString()));
+						break;
+					}
+				}
+			}
+			if (Region.Name == RunName)
+			{
+				Out.Self = Out.Regions.Num();
+			}
+			Out.Regions.Add(MoveTemp(Region));
 		}
-		if (Out.Width < 1 || Out.Height < 1) { R.Error(TEXT("region.rows"), TEXT("region is empty")); }
 	}
 
+	/** M7.4: a server picked into the cluster runs its entry's zones. */
+	void ApplyCluster(const FSVClusterData& Cluster, FSVRegionData& Region)
+	{
+		if (const FSVClusterRegion* Self = Cluster.SelfRegion())
+		{
+			Region.Name = Self->Name;
+			Region.OriginX = Self->OriginX;
+			Region.OriginY = Self->OriginY;
+			Region.Width = Self->Width;
+			Region.Height = Self->Height;
+			Region.Types = Self->Types;
+		}
+	}
 	void ParseLighting(const FJsonObj& Root, FSVLightingData& Out, TArray<FString>& Errors)
 	{
 		const FReader R(TEXT("visuals"), Errors);
@@ -2405,6 +2507,25 @@ namespace
 		{
 			Errors.Add(TEXT("zone_profiles.json: the region needs at least one Anchor (permanent) zone"));
 		}
+		// M7.4: every Region of the cluster is shown to its neighbours, so each must be valid too.
+		for (const FSVClusterRegion& Cluster : Data.Cluster.Regions)
+		{
+			bool bClusterAnchor = false;
+			for (const TPair<FZoneCoord, FName>& Pair : Cluster.Types)
+			{
+				const FSVZoneTypeDef* Type = Data.Zones.FindType(Pair.Value);
+				if (!Type || Type->bDeadZone)
+				{
+					Errors.Add(FString::Printf(TEXT("regions.json: Region '%s' zone %s type '%s': %s"), *Cluster.Name.ToString(), *Pair.Key.ToString(), *Pair.Value.ToString(),
+						Type ? TEXT("a dead zone; profiles must use a living type") : TEXT("missing reference: not in zones.json")));
+				}
+				bClusterAnchor |= Type && Type->bPermanent;
+			}
+			if (!Cluster.Types.IsEmpty() && !bClusterAnchor)
+			{
+				Errors.Add(FString::Printf(TEXT("regions.json: Region '%s' needs at least one Anchor (permanent) zone"), *Cluster.Name.ToString()));
+			}
+		}
 		const FSVGenerationSettings& Gen = Data.Zones.Generation;
 		if (Gen.CellSizeM > 0.0 && FMath::Frac(Data.Server.ZoneSizeMeters / Gen.CellSizeM) != 0.0)
 		{
@@ -2571,7 +2692,8 @@ const TArray<FString>& FSVGameData::RequiredFiles()
 
 const TArray<FString>& FSVGameData::OptionalFiles()
 {
-	static const TArray<FString> Files;
+	// M7.4: regions.json only where region servers run side by side.
+	static const TArray<FString> Files = { TEXT("regions") };
 	return Files;
 }
 
@@ -2634,7 +2756,20 @@ bool FSVGameData::LoadFromStrings(const TMap<FString, FString>& FileContents, TA
 
 	if (const FJsonObj J = Root(TEXT("server"))) { ParseServer(J, Server, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("zones"))) { ParseZones(J, Zones, OutErrors); }
-	if (const FJsonObj J = Root(TEXT("zone_profiles"))) { ParseRegion(J, Region, OutErrors); }
+	FName ProfilesName;
+	if (const FJsonObj J = Root(TEXT("zone_profiles"))) { ParseRegion(J, Region, ProfilesName, OutErrors); }
+	if (FileContents.Contains(TEXT("regions")))
+	{
+		// M7.4: optional; after zone_profiles (an entry without rows is that Region).
+		if (const FJsonObj J = Root(TEXT("regions")))
+		{
+			// Border mode only when asked for by name (-SVRegion=): a server started without it stays a lone Region.
+			FString RunAs;
+			const bool bNamed = FParse::Value(FCommandLine::Get(), TEXT("SVRegion="), RunAs) && !RunAs.IsEmpty();
+			ParseCluster(J, Region, ProfilesName, bNamed ? FName(*RunAs) : NAME_None, Cluster, OutErrors);
+			ApplyCluster(Cluster, Region);
+		}
+	}
 	if (const FJsonObj J = Root(TEXT("visuals"))) { ParseVisuals(J, Visuals, OutErrors); ParseLighting(J, Lighting, OutErrors); ParseAudio(J, *this, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("echoes"))) { ParseEchoes(J, Echoes, OutErrors); }
 	if (const FJsonObj J = Root(TEXT("biomass"))) { ParseBiomass(J, Biomass, OutErrors); }

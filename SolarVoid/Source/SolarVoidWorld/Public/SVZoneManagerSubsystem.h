@@ -5,6 +5,7 @@
 #include "Tasks/Task.h"
 #include "SVRegionLifecycle.h"
 #include "SVZoneGrid.h"
+#include "SVZoneActor.h"
 #include "SVZoneLayout.h"
 #include "SVZoneManagerSubsystem.generated.h"
 
@@ -123,6 +124,16 @@ public:
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnZoneBuilt, const FZoneCoord&, bool);
 	FOnZoneBuilt OnZoneBuilt;
 
+	/**
+	 * M7.4: shows a zone another Region owns as a ghost: generated here from the owner's state (same attempt and dead-zone
+	 * result, no server content) for looks and collision, streamed like the rest, never simulated, saved or damaged.
+	 * CollapseInSeconds: the owner's Fade timer (0: none). Broken: its broken building cells.
+	 */
+	void ServerShowGhostZone(const FSVZonePublicState& State, double CollapseInSeconds, const FSVBrokenCells& Broken);
+	void ServerHideGhostZone(const FZoneCoord& Coord);
+	ASVZoneActor* FindGhostZone(const FZoneCoord& Coord) const;
+	TArray<FZoneCoord> GetGhostZoneCoords() const;
+
 	/** Where zone states are saved (other server saves sit beside it). */
 	const FString& GetSavePath() const { return SavePath; }
 	/** Server-only seed for loot, spawns and people (GAME_SPEC 10). */
@@ -149,6 +160,22 @@ private:
 		double StartedAt = 0.0;
 		UE::Tasks::TTask<TSharedPtr<FSVZoneLayout>> Task;
 	};
+
+	struct FGhostZone
+	{
+		TWeakObjectPtr<ASVZoneActor> Actor;
+		/** The owner's latest state and timers. */
+		FSVZonePublicState Wanted;
+		double CollapseIn = 0.0;
+		FSVBrokenCells Broken;
+		/** What the actor shows (Generation 0: nothing yet). */
+		int32 ShownGeneration = 0;
+		int32 ShownAttempt = INDEX_NONE;
+		bool bBuilding = false;
+		UE::Tasks::TTask<TSharedPtr<FSVZoneLayout>> Task;
+	};
+	TMap<FZoneCoord, FGhostZone> Ghosts;
+	void TickGhosts();
 
 	void StartServer(UWorld& World);
 	void StartGeneration(const FZoneCoord& Coord, bool bReplay);

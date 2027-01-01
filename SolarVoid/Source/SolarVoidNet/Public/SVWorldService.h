@@ -44,6 +44,12 @@ public:
 	 * account are released once that account's queued writes are stored.
 	 */
 	void SetWantedAccounts(const TSet<FString>& Accounts);
+	/**
+	 * M7.4 region handoff: once the account's queued writes are stored, passes its lock to ToServer (the next Region's server)
+	 * and forgets it here. OnDone(true) on the game thread when given; OnDone(false) if the service refused or did not answer
+	 * within HandoffTimeout (the lock stays here).
+	 */
+	void GiveAccount(const FString& Account, const FString& ToServer, TFunction<void(bool bGiven)> OnDone);
 	/** Accounts whose lock or document was taken over by another server since the last call (their players must leave). */
 	TArray<FString> TakeLostAccounts();
 
@@ -96,6 +102,16 @@ private:
 	TSet<FString> HeldAccounts;
 	TSet<FString> Releasing;
 	TArray<FString> Lost;
+	struct FGiving
+	{
+		FString To;
+		TFunction<void(bool)> OnDone;
+		double GiveUpAt = 0.0;
+		bool bInFlight = false;
+	};
+	/** Accounts being passed to another server (game thread only). */
+	TMap<FString, FGiving> Giving;
+	void GiveDone(double Now);
 	bool bRenewInFlight = false;
 	/** The first write refused for want of an answer in this outage has been logged (under Lock). */
 	bool bQueueLogged = false;
