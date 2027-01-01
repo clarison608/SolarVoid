@@ -1,5 +1,6 @@
 #include "SVLootSubsystem.h"
 
+#include "SVSaveFile.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
@@ -117,7 +118,7 @@ void USVLootSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		BuiltHandle = Zones->OnZoneBuilt.AddUObject(this, &USVLootSubsystem::OnZoneBuilt);
 		CollapsedHandle = Zones->OnZoneCollapsed.AddUObject(this, &USVLootSubsystem::OnZoneCollapsed);
 	}
-	InWorld.GetTimerManager().SetTimer(SaveTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Save(); }), SaveEveryS, true);
+	InWorld.GetTimerManager().SetTimer(SaveTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Save(true); }), SaveEveryS, true);
 	InWorld.GetTimerManager().SetTimer(SunTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { TickSun(); }),
 		float(FMath::Max(0.5, FSVGameData::Get().SunDamage.CheckIntervalS)), true);
 }
@@ -230,17 +231,24 @@ void USVLootSubsystem::Load()
 	}
 }
 
-void USVLootSubsystem::Save() const
+void USVLootSubsystem::Save(bool bPeriodic) const
 {
 	if (!bServer || !bLoaded)
 	{
 		return;
 	}
-	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
 	if (!Zones)
 	{
 		return;
 	}
+	// M6.7: boxes still queued to spawn would be missing from the save. The timer's save waits for the queue (the next one
+	// comes soon enough); any other save finishes the queue first.
+	if (bPeriodic && Zones->HasSwapWork())
+	{
+		return;
+	}
+	Zones->FlushSwapWork();
 	TMap<FZoneCoord, TArray<const ASVLootContainer*>> ByZone;
 	TMap<FZoneCoord, TArray<const ASVLootContainer*>> ChestsByZone;
 	TMap<FZoneCoord, TArray<const ASVLootContainer*>> PilesByZone;
@@ -351,13 +359,17 @@ void USVLootSubsystem::Save() const
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetNumberField(TEXT("version"), 1);
 	Root->SetArrayField(TEXT("zones"), ZoneValues);
-	FString Text;
-	FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Text));
 	const FString Path = SavePath();
-	const FString Temp = Path + TEXT(".tmp");
-	if (!FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) || !IFileManager::Get().Move(*Path, *Temp, true, true))
+	if (bPeriodic)
 	{
-		UE_LOG(LogSolarVoidNet, Warning, TEXT("Could not save loot to %s"), *Path);
+		SolarVoid::SaveFile::WriteAsync(Path, Root);
+		return;
+	}
+	SolarVoid::SaveFile::WaitForWrites();
+	FString Error;
+	if (!SolarVoid::SaveFile::Write(Path, Root, Error))
+	{
+		UE_LOG(LogSolarVoidNet, Warning, TEXT("Could not save loot to %s: %s"), *Path, *Error);
 	}
 }
 
@@ -390,6 +402,7 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 	{
 		Load();
 	}
+	const double StartedAt = FPlatformTime::Seconds();
 	const FSVGameData& Data = FSVGameData::Get();
 	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
 	const FSVZoneRuntimeState* State = Zones ? Zones->GetZoneState(Coord) : nullptr;
@@ -422,7 +435,16 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 	const bool bUseSave = SavedZone && SavedZone->Generation == State->Generation;
 	const uint64 ZoneSeed = SolarVoid::Seed::Combine(Zones->GetSecretSeed(), SolarVoid::Seed::ZoneSeed(Data.Server.WorldSeed, Coord, State->Generation));
 	const FVector Origin = Zones->GetGrid().ZoneOrigin(Coord);
-	int32 Spawned = 0;
+	// M6.7: the contents are rolled now; the boxes are spawned a few per frame (a 1,000 m zone has ~100 of them).
+	struct FPendingBox
+	{
+		FVector Feet;
+		TArray<FSVItemStack> Contents;
+		int32 Index = 0;
+		FName ExtraTable;
+		uint64 ExtraSeed = 0;
+	};
+	TSharedRef<TArray<FPendingBox>> Boxes = MakeShared<TArray<FPendingBox>>();
 	for (int32 Index = 0; Index < Layout->LootContainers.Num(); ++Index)
 	{
 		TArray<FSVItemStack> Contents;
@@ -453,21 +475,53 @@ void USVLootSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 			UE_LOG(LogSolarVoidNet, Error, TEXT("SVLootViolation: a loot box in zone %s held Catalyst; removed (only Echoes drop Catalyst)"), *Coord.ToString());
 			Contents.RemoveAll([&Data](const FSVItemStack& S) { return S.Item == Data.Items.CatalystItem; });
 		}
-		if (ASVLootContainer* Container = SpawnContainer(LootBox, Origin + Layout->LootContainers[Index].Location * CmPerM, Contents, false))
+		FPendingBox& Box = Boxes->AddDefaulted_GetRef();
+		Box.Feet = Origin + Layout->LootContainers[Index].Location * CmPerM;
+		Box.Contents = MoveTemp(Contents);
+		Box.Index = Index;
+		if (!bUseSave)
 		{
-			Container->SaveIndex = Index;
-			Container->SaveZoneKey = Coord.ToString();
-			if (!bUseSave)
-			{
-				Container->ExtraRollTable = BoxTable->Id;
-				Container->ExtraRollSeed = SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x5ca7ull);
-			}
-			++Spawned;
+			Box.ExtraTable = BoxTable->Id;
+			Box.ExtraSeed = SolarVoid::Seed::Combine(ZoneSeed, uint64(Index) + 0x5ca7ull);
 		}
 	}
 	Saved.Remove(Coord);
-	UE_LOG(LogSolarVoidNet, Log, TEXT("SVLoot: zone %s gen %d: %d loot box(es) %s from table %s"), *Coord.ToString(), State->Generation, Spawned,
-		bUseSave ? TEXT("restored") : TEXT("rolled"), *Table->Id.ToString());
+	const int32 Generation = State->Generation;
+	const FString How = bUseSave ? TEXT("restored") : TEXT("rolled");
+	const FName TableId = Table->Id;
+	const double RollMs = (FPlatformTime::Seconds() - StartedAt) * 1000.0;
+	TSharedRef<int32> Next = MakeShared<int32>(0);
+	TSharedRef<int32> Spawned = MakeShared<int32>(0);
+	TWeakObjectPtr<USVLootSubsystem> WeakThis(this);
+	Zones->QueueSwapWork(TEXT("loot boxes"), [WeakThis, Coord, Generation, Boxes, Next, Spawned, How, TableId, RollMs]() -> bool
+	{
+		USVLootSubsystem* Self = WeakThis.Get();
+		const USVZoneManagerSubsystem* Z = Self ? Self->GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr;
+		const FSVZoneRuntimeState* Now = Z ? Z->GetZoneState(Coord) : nullptr;
+		if (!Now || Now->Generation != Generation)
+		{
+			return true; // the zone moved on: these boxes belong to an old generation
+		}
+		for (int32 K = 0; K < 8 && *Next < Boxes->Num(); ++K, ++*Next)
+		{
+			FPendingBox& Box = (*Boxes)[*Next];
+			if (ASVLootContainer* Container = Self->SpawnContainer(LootBox, Box.Feet, Box.Contents, false))
+			{
+				Container->SaveIndex = Box.Index;
+				Container->SaveZoneKey = Coord.ToString();
+				Container->ExtraRollTable = Box.ExtraTable;
+				Container->ExtraRollSeed = Box.ExtraSeed;
+				++*Spawned;
+			}
+		}
+		if (*Next < Boxes->Num())
+		{
+			return false;
+		}
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVLoot: zone %s gen %d: %d loot box(es) %s from table %s (rolled in %.1f ms, spawned a few per frame)"),
+			*Coord.ToString(), Generation, *Spawned, *How, *TableId.ToString(), RollMs);
+		return true;
+	});
 }
 
 void USVLootSubsystem::OnZoneCollapsed(const FZoneCoord& Coord)

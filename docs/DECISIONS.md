@@ -22,6 +22,10 @@ M6.8 art and audio hookups (final art and sound come from the artist; placeholde
     someone who will turn is a risk: when that person turns into an Echo, it simply attacks.
   - **Inventory and trade:** every NPC finds items and has an inventory like a player. Trading is bartering, except
     with your own recruits inside the Anchor.
+- **1,000 m zones (owner, at the start of M6.7):**
+  - Content: a settlement (town, city, industrial or military site) stays a dense cluster near the middle of the zone, scaled up from the 256 m counts, with roads out to the border crossings and countryside around it (fields, trees, scattered farmhouses and loot).
+  - Tests: 256 m stays the development and test default; a separate 1,000 m regression run checks generation, borders, swap hitches, memory and a client playing. Production uses 1,000 m.
+  - Streaming: zone layouts (data) stay for every open zone, so timers, the life sim and pathing work everywhere; zone actors (meshes, collision) are built only near players.
 - **Vehicles:** one car and one motorbike for now.
 - **Crafting:** start with common recipes, including building items for use in an Anchor.
 - **Crafting rulings (owner, at the start of M6.4):**
@@ -200,6 +204,53 @@ The owner's rulings for this part are listed under "Crafting rulings" in the M6 
 - **Tests:**
   - Unit: `SolarVoid.Core.M6.Crafting`, `.CraftedPieces`, `.RepairAndUpgrades`, `.ConditionSaves`.
   - Net: `Scripts\RunCraftTest.ps1`.
+
+### M6.7 1,000 m zones: my choices ([ASSUMPTION] where marked)
+
+The owner's rulings are under "1,000 m zones" in the M6 section above. Numbers are in `Data/zones.json`
+(`generation.large_zones`, `generation.streaming`, each type's `outskirts`) and `Data/echoes.json` (`simulation`).
+- **Layout** [ASSUMPTION]:
+  - Counts of buildings, props, loot and people scale with area, (size / 256 m)². The settlement is a central square up
+    to 480 m across; the rest is countryside. 70% of the people live in the settlement.
+  - Outskirts per km² by type (farmhouses / trees / fields / loot boxes / props): wilderness 4/1200/0/12/4, rural
+    10/250/8/14/8, town 6/200/4/10/6, city 3/120/1/10/8, industrial 3/150/2/10/10, military 0/250/0/8/6.
+  - At 256 m nothing changes: a unit test pins the 25 zone hashes. So the generator version stays 3, and saved 256 m
+    zones are not rebuilt.
+- **Streaming** [ASSUMPTION]:
+  - Shapes are built within 600 m of a player's body (measured to the zone's edge). They are dropped past 800 m after
+    10 s; a player is then in range of 1-4 zones at 1,000 m.
+  - Spawn points and sleeping bodies ask for the area around them for 30 s, so a player never wakes above nothing.
+    A player arriving in a zone without shapes (spawn, teleport) gets it built at once: about 1.2 s, a loading pause.
+  - Clients keep every zone's layout (not measured separately; the client used 2.8 GB in all). A 20×20 Region may need
+    layouts fetched on demand; not done yet.
+  - Far zones show nothing: there is no distant view yet (GAME_SPEC does not ask for one; art pass).
+- **Frame budget** (GAME_SPEC 11.5, 50 ms):
+  - Ground is built in tiles of 32 cells.
+  - Colliding shapes of one look are split into components of at most 400. No more than 400 collision bodies are made
+    or removed in a frame: the physics scene pays for each in its next tick, outside the timed step.
+  - On the server, a zone's coarse nav is rebuilt 12 rows a frame, and loot boxes (8) and vehicles (4) are spawned a few
+    a frame. A save first finishes anything still queued.
+  - The hitch metric leaves out start-up and loading pauses [ASSUMPTION]: an urgent build, a player joining, appearing
+    or teleporting more than 100 m, and the two frames after. These frames are still logged ("not counted").
+- **Life sim at 1,000 m** [ASSUMPTION]: about 7,000 records in a 5×5 Region, against about 450 at 256 m.
+  - Travel updates stop after 3 ms a frame (the 200-a-frame cap stays).
+  - At most 150 people, animals and Echoes have an actor at once, nearest first (max_full 200 still applies within it).
+  - At most 6 actors are spawned and 24 removed per level pass.
+  - The periodic life save copies the sim and builds and writes the file on a background thread. The save on shutdown
+    waits for it and writes directly.
+  - "turned into Echo" lines are Verbose unless a player saw it: a night turns hundreds at once.
+- **Saves** [ASSUMPTION]: the loot and vehicle autosaves skip a turn while a zone's loot boxes or vehicles are still
+  queued to spawn (forcing the queue into one frame cost up to 290 ms), and write their files in the background. The
+  save on shutdown and admin saves finish the queue and write directly.
+- **Fixed on the way:** the server now places a player-built piece at its position rounded to 0.1 cm, as clients
+  receive it. Before, a piece within 0.05 cm of a half centimetre now and then sat 1 cm apart on the server and clients,
+  and the build test's blocking-geometry hash failed.
+- **Measured** (5×5 Region of 1,000 m zones, server and client on one PC): server memory 2.75 GB (4.4 GB with every zone
+  built); longest counted swap frame 35-47 ms on the server and 27-31 ms on the client.
+- **Admin:** `sv.Admin.GoToCrossing`, `sv.Admin.Probe` (the server's view of a body).
+- **Tests:**
+  - Unit: `SolarVoid.World.Generator.LargeZones`, `.BordersLargeZones`, `.ReferenceSizeUnchanged`.
+  - Net: `Scripts\RunLargeZoneTest.ps1`.
 
 ### M6.6 Survivors: my choices ([ASSUMPTION] where marked)
 

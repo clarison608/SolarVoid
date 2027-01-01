@@ -293,7 +293,9 @@ public:
 	/** An Echo finished eating a body. */
 	TFunction<void(uint64 CarcassId)> OnCarcassEaten;
 
-	TSharedRef<FJsonObject> Save(const FDateTime& NowUtc, double NowServer) const;
+	TSharedRef<FJsonObject> Save(const FDateTime& NowUtc, double NowServer, const TMap<FZoneCoord, int32>* ZoneGenerations = nullptr) const;
+	/** M6.7: each zone's generation as Save reads it, gathered on the game thread so a copy of the sim can be saved on another. */
+	TMap<FZoneCoord, int32> GatherZoneGenerations() const;
 	/** Restores records; those inside zones whose generation changed, or that are closed, are dropped. */
 	void Load(const FJsonObject& Json, const FDateTime& NowUtc, double NowServer);
 

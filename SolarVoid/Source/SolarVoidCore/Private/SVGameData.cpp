@@ -356,6 +356,26 @@ namespace
 			S.TimeBudgetS = R.Number(G, TEXT("time_budget_s"), C);
 			S.MemoryBudgetMB = R.Number(G, TEXT("memory_budget_mb"), C);
 			S.DeadZoneShapes = R.Int(G, TEXT("dead_zone_shapes"), C);
+			{
+				const FJsonObj LZ = R.Object(G, TEXT("large_zones"), C);
+				const FString LC = C + TEXT(".large_zones");
+				S.ReferenceZoneM = R.Number(LZ, TEXT("reference_zone_m"), LC);
+				S.SettlementMaxM = R.Number(LZ, TEXT("settlement_max_m"), LC);
+				S.SettlementPopulationShare = R.Number(LZ, TEXT("settlement_population_share"), LC);
+				S.GroundTileCells = R.Int(LZ, TEXT("ground_tile_cells"), LC);
+				if (S.ReferenceZoneM <= 0.0 || S.SettlementMaxM < S.ReferenceZoneM) { R.Error(LC, TEXT("reference_zone_m must be above 0 and settlement_max_m at least reference_zone_m")); }
+				if (S.SettlementPopulationShare > 1.0) { R.Error(LC + TEXT(".settlement_population_share"), TEXT("must be 0-1")); }
+				if (S.GroundTileCells < 8) { R.Error(LC + TEXT(".ground_tile_cells"), TEXT("must be at least 8")); }
+				const FJsonObj ST = R.Object(G, TEXT("streaming"), C);
+				const FString SC = C + TEXT(".streaming");
+				S.StreamRadiusM = R.Number(ST, TEXT("radius_m"), SC);
+				S.StreamDropExtraM = R.Number(ST, TEXT("drop_extra_m"), SC);
+				S.StreamDropDelayS = R.Number(ST, TEXT("drop_delay_s"), SC);
+				S.StreamRequestS = R.Number(ST, TEXT("request_s"), SC);
+				S.MaxBodiesPerComponent = R.Int(ST, TEXT("max_bodies_per_component"), SC);
+				if (S.MaxBodiesPerComponent < 1) { R.Error(SC, TEXT("max_bodies_per_component must be at least 1")); }
+				if (S.StreamRadiusM <= 0.0 || S.StreamRequestS <= 0.0) { R.Error(SC, TEXT("radius_m and request_s must be above 0")); }
+			}
 
 			// GAME_SPEC 4.4 hard rules the data must allow.
 			if (S.CellSizeM <= 0.0) { R.Error(C + TEXT(".cell_size_m"), TEXT("must be greater than 0")); }
@@ -417,6 +437,16 @@ namespace
 						if (F.IsValid() && F->HasField(TEXT("fuel_stations"))) { P.FuelStations = R.Range(F, TEXT("fuel_stations"), FCtx); }
 						P.bPerimeterFence = FReader::OptionalBool(F, TEXT("perimeter_fence"), false);
 						if (P.VehicleShare < 0.0 || P.VehicleShare > 1.0) { R.Error(FCtx + TEXT(".vehicle_share"), TEXT("must be 0-1")); }
+					}
+					if (G.IsValid() && G->HasField(TEXT("outskirts")))
+					{
+						const FJsonObj O = R.Object(G, TEXT("outskirts"), GCtx);
+						const FString OCtx = GCtx + TEXT(".outskirts");
+						P.FarmhousesPerKm2 = R.Number(O, TEXT("farmhouses_per_km2"), OCtx);
+						P.OutskirtTreesPerKm2 = R.Number(O, TEXT("trees_per_km2"), OCtx);
+						P.OutskirtFieldsPerKm2 = R.Number(O, TEXT("fields_per_km2"), OCtx);
+						P.OutskirtLootPerKm2 = R.Number(O, TEXT("loot_per_km2"), OCtx);
+						P.OutskirtPropsPerKm2 = R.Number(O, TEXT("props_per_km2"), OCtx);
 					}
 					if (P.WaterChance > 1.0) { R.Error(GCtx + TEXT(".water_chance"), TEXT("must be 0-1")); }
 					if (P.CutBuildingChance > 1.0) { R.Error(GCtx + TEXT(".cut_building_chance"), TEXT("must be 0-1")); }
@@ -597,11 +627,17 @@ namespace
 			S.MaxFull = R.Int(O, TEXT("max_full"), C);
 			S.MaxPromotionsPerFrame = R.Int(O, TEXT("max_promotions_per_frame"), C);
 			if (S.MaxPromotionsPerFrame < 1) { R.Error(TEXT("simulation.max_promotions_per_frame"), TEXT("must be at least 1")); }
+			S.MaxDemotionsPerFrame = R.Int(O, TEXT("max_demotions_per_frame"), C);
+			if (S.MaxDemotionsPerFrame < 1) { R.Error(TEXT("simulation.max_demotions_per_frame"), TEXT("must be at least 1")); }
 			S.FullThinkS = R.Number(O, TEXT("full_think_s"), C);
 			S.ReducedTickS = R.Number(O, TEXT("reduced_tick_s"), C);
 			S.TravelIntervalS = R.Number(O, TEXT("travel_interval_s"), C);
 			S.TravelSpeedFactor = R.Number(O, TEXT("travel_speed_factor"), C);
 			S.TravelUpdatesPerFrame = R.Int(O, TEXT("travel_updates_per_frame"), C);
+			S.TravelBudgetMs = R.Number(O, TEXT("travel_budget_ms"), C);
+			S.MaxActors = R.Int(O, TEXT("max_actors"), C);
+			if (S.TravelBudgetMs <= 0.0) { R.Error(TEXT("simulation.travel_budget_ms"), TEXT("must be greater than 0")); }
+			if (S.MaxActors < 1) { R.Error(TEXT("simulation.max_actors"), TEXT("must be at least 1")); }
 			S.NoiseMemoryS = R.Number(O, TEXT("noise_memory_s"), C);
 			S.CoarseCellM = R.Number(O, TEXT("coarse_cell_m"), C);
 			S.PathMaxNodes = R.Int(O, TEXT("path_max_nodes"), C);

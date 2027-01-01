@@ -75,10 +75,28 @@ public:
 	const FSVZonePublicState& GetPublicState() const { return PublicState; }
 	/** The built layout (server: full, with loot and spawns; client: visible part). Null until built. */
 	TSharedPtr<const FSVZoneLayout> GetLayout() const { return Layout; }
-	/** True when this machine's rebuild matches the server's hash. */
+	/** True when this machine's layout of the current generation matches the server's hash (built or not). */
 	bool IsBuiltAndVerified() const;
 	/** True when the zone is active and its content (ground, collision, buildings) exists on this machine. */
 	bool HasWorld() const { return Layout.IsValid() && bContentReady && SolarVoid::ZoneClock::IsActive(PublicState.State); }
+	/** True when the zone is active and its layout (data) exists here, whether or not its shapes are built (M6.7 streaming). */
+	bool HasLayout() const { return Layout.IsValid() && SolarVoid::ZoneClock::IsActive(PublicState.State); }
+
+	/**
+	 * M6.7 streaming: whether this machine should have the zone's shapes and collision. Off: they are removed a step at a time and
+	 * the layout stays. On: they are built from the layout. True by default (maps and tests without the zone manager's streaming).
+	 */
+	void SetContentWanted(bool bWanted);
+	bool IsContentWanted() const { return bContentWanted; }
+	/** Shapes built, or build steps queued. */
+	bool HasOrBuildsContent() const { return bContentReady || bBuildQueued; }
+	/** The zone manager runs build steps itself, nearest zone first; the actor then leaves them to it. */
+	void SetStepsDrivenByManager(bool bDriven) { bStepsDrivenByManager = bDriven; }
+	bool IsStepsDrivenByManager() const { return bStepsDrivenByManager; }
+	/** Runs queued steps while the zone manager's per-frame budget allows. */
+	void RunSteps();
+	/** Ground tiles built on this machine (tests and stats). */
+	int32 NumGroundTiles() const { return GroundTiles.Num(); }
 
 	/** Debug: show a floating label with coordinate, type and state (sv.Zone.Labels). */
 	static bool AreLabelsEnabled();
@@ -135,15 +153,17 @@ private:
 
 	void RefreshFromState();
 	void StartClientGeneration();
-	void BuildGround(const FSVZoneLayout& L, bool bRoads);
+	/** One square tile of ground: open ground and skirts in section 0, roads in section 1. Both collide. */
+	void BuildGroundTile(const FSVZoneLayout& L, int32 TileX, int32 TileY, int32 TileCells);
+	void BuildWater(const FSVZoneLayout& L);
 	void BuildRubbleVisuals(const FSVZoneLayout& L, bool bAllowAnimation);
 	/** Queues the steps that build the layout's components, after the steps that remove the old ones. */
 	void BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAllowAnimation);
 	/** Queues removal of every content component; the zone shows nothing new until a build. */
 	void RetireContent(bool bClearGround);
-	/** Runs queued steps while the zone manager's per-frame budget allows. */
-	void RunSteps();
 	void RunOneStep();
+	/** Tells the manager a step made or removed collision bodies (they count against the frame's swap work). */
+	void NoteBodies(int32 Count) const;
 	void OnBuildStepsDone();
 	void SetVoidVisible(bool bVisible);
 	double ServerTimeNow() const;
@@ -187,8 +207,12 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Zone")
 	TObjectPtr<USceneComponent> Root;
 
-	UPROPERTY(VisibleAnywhere, Category = "Zone")
-	TObjectPtr<UProceduralMeshComponent> Terrain;
+	/** M6.7: the ground in tiles, each its own mesh and collision, so one build step stays inside the frame budget. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UProceduralMeshComponent>> GroundTiles;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UProceduralMeshComponent>> RetiredGround;
 
 	UPROPERTY(VisibleAnywhere, Category = "Zone")
 	TObjectPtr<UStaticMeshComponent> Water;
@@ -225,6 +249,10 @@ private:
 	int32 NextStep = 0;
 	bool bContentReady = false;
 	bool bBuildQueued = false;
+	bool bContentWanted = true;
+	bool bStepsDrivenByManager = false;
+	/** Set while FinishBuildNow runs: ground collision is cooked at once instead of on a worker thread. */
+	bool bCookGroundNow = false;
 	double BuildStepMs = 0.0;
 	double LongestStepMs = 0.0;
 	double LastLongestStepMs = 0.0;

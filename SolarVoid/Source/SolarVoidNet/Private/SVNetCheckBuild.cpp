@@ -167,6 +167,15 @@ void USVNetCheckSubsystem::TickBuild(APlayerController* PC, ASVCharacter* Body, 
 	}
 	const int32 Broken = ZoneActor && ZoneActor->GetBrokenCells().Generation == ZoneActor->GetPublicState().Generation ? ZoneActor->GetBrokenCells().Cells.Num() : 0;
 
+	// KNOWN_ISSUES 3: a Faint wandering by killed a waiting body now and then. While they wait (A up to step 5, B before the
+	// tower is down) the ground around each is kept clear; the blast check brings its own Echoes afterwards.
+	if (!Body->IsDead() && Step >= 1 && (bA ? Step <= 5 : Step < 3) && FPlatformTime::Seconds() >= BuildClearAt)
+	{
+		BuildClearAt = FPlatformTime::Seconds() + 5.0;
+		const FVector M = Body->GetActorLocation() / 100.0;
+		Admin(PC, FString::Printf(TEXT("sv.Life.ClearEchoes %.1f %.1f 50"), M.X, M.Y));
+	}
+
 	if (!bA)
 	{
 		// B: go where A builds (A's character is not relevant to B from another zone, but structures always are), and stay

@@ -66,6 +66,23 @@ public:
 	/** Server: true while any zone still has its first generation running. */
 	bool IsWaitingForFirstBuild() const;
 
+	/**
+	 * M6.7 streaming (owner ruling): every open zone keeps its layout, but shapes and collision are built only within
+	 * streaming.radius_m of a player. Server: keeps the zones round this point built for Seconds (default request_s),
+	 * e.g. where a player is about to spawn or a body was left behind.
+	 */
+	void RequestArea(const FVector& WorldLocation, double Seconds = -1.0);
+	/** True when the zone at this point has its shapes and collision on this machine. */
+	bool IsAreaReady(const FVector& WorldLocation) const;
+	/** Builds the zone's shapes at once (a player is being moved there). False if the zone has no layout. */
+	bool BuildZoneNow(const FZoneCoord& Coord);
+	/** Zones whose shapes are built or building on this machine. */
+	int32 NumZonesShown() const;
+	/** Zones built at once because a player stood in one that was not built (teleports, a spawn). */
+	int32 NumUrgentBuilds() const { return UrgentBuilds; }
+	/** Zones whose shapes were dropped because every player moved away. */
+	int32 NumStreamDrops() const { return StreamDrops; }
+
 	/** Server: the zone's lifecycle state (nullptr on clients). */
 	const FSVZoneRuntimeState* GetZoneState(const FZoneCoord& Coord) const;
 	const FSVRegionLifecycle& GetLifecycle() const { return Lifecycle; }
@@ -77,6 +94,20 @@ public:
 	bool CanDoSwapWork() const;
 	/** A zone actor finished building its content on this machine. */
 	void OnZoneContentBuilt(const ASVZoneActor& Actor);
+
+	/**
+	 * M6.7: work run a piece per frame inside the swap budget, in order (what a new 1,000 m zone sets up on the server: its nav,
+	 * loot boxes, vehicles). Step returns true when the job is done. Server.
+	 */
+	void QueueSwapWork(const TCHAR* Label, TFunction<bool()> Step);
+	/**
+	 * A step made or removed this many collision bodies. The physics scene pays for them in its next tick, outside the timed
+	 * step, so no more than max_bodies_per_component are made or removed in one frame (M6.7).
+	 */
+	void NoteBodies(int32 Count);
+	/** Runs every queued job to the end now (before a save, so nothing still queued is left out of it). */
+	void FlushSwapWork();
+	bool HasSwapWork() const { return !SwapJobs.IsEmpty(); }
 
 	/** Fired on the server in the tick the zone collapses (owner ruling: players inside die). */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnZone, const FZoneCoord&);
@@ -121,10 +152,46 @@ private:
 	void LoadState(TMap<FZoneCoord, FSVZoneRuntimeState>& OutZones);
 	void SaveState() const;
 	void LogStats();
+	void LogClientStats();
 	void OnPreGC();
 	void OnPostGC();
 
 	bool SpawnNearCentre(const ASVZoneActor& Actor, const FSVZoneLayout& Layout, FVector& OutLocation) const;
+	/** Decides which zones have shapes on this machine and runs their build steps, nearest first. */
+	void UpdateStreaming();
+	void ForEachZoneActor(TFunctionRef<void(ASVZoneActor&)> Fn) const;
+
+	struct FSwapJob
+	{
+		const TCHAR* Label = nullptr;
+		TFunction<bool()> Step;
+	};
+	TArray<FSwapJob> SwapJobs;
+	int32 BodiesThisFrame = 0;
+	uint64 BodiesFrame = MAX_uint64;
+	bool bFlushingSwapWork = false;
+
+	struct FAreaRequest
+	{
+		FVector Location = FVector::ZeroVector;
+		double Until = 0.0;
+	};
+	TArray<FAreaRequest> AreaRequests;
+	/** When a built zone first had every player beyond radius + drop_extra_m. */
+	TMap<FZoneCoord, double> FarSince;
+	int32 UrgentBuilds = 0;
+	/** While an urgent build runs its steps do not count as swap work (it is a loading pause, not streaming in play). */
+	bool bInUrgentBuild = false;
+	uint64 LastUrgentFrame = MAX_uint64;
+	/** Swap hitches are counted only in play: on the server once the zones are ready, on a client 5 s after it first had a body. */
+	bool bPlaying = false;
+	double FirstBodyAt = 0.0;
+	/** Where each player's body was last frame (a new or jumped body marks a loading pause). */
+	TMap<TWeakObjectPtr<const APawn>, FVector> LastBodyAt;
+	TMap<TWeakObjectPtr<const APawn>, FVector> SeenBodies;
+	TSet<TWeakObjectPtr<const APlayerController>> LastControllers;
+	TSet<TWeakObjectPtr<const APlayerController>> SeenControllers;
+	int32 StreamDrops = 0;
 	bool IsSpawnBlocked(const FVector& Location, double ClearanceCm) const;
 
 	FSVZoneGrid Grid = FSVZoneGrid(256.0);

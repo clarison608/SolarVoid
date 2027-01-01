@@ -482,8 +482,23 @@ void USVNetCheckSubsystem::TickVehicle(APlayerController* PC, ASVCharacter* Body
 		{
 			const FVector Local = Car->GetActorTransform().InverseTransformPositionNoScale(Echo->GetActorLocation());
 			const double Angle = FMath::RadiansToDegrees(FMath::Atan2(Local.Y, Local.X));
-			// Charge it; when it is behind, turn round going forward (full lock) first.
-			SVPC->SetTestInput(true, FVector2D(FMath::Abs(Angle) > 35.0 ? FMath::Sign(Angle) : FMath::Clamp(Angle / 20.0, -1.0, 1.0), 1.0));
+			// Charge it; when it is behind, turn round going forward (full lock) first. Pinned against something (a crash
+			// into a parked car or a wall), back off for 1.5 s with the wheel the other way, then try again.
+			VStuckS = FMath::Abs(Car->GetSpeed()) < 0.5 && VReverseS <= 0.0 ? VStuckS + DeltaTime : 0.0;
+			if (VStuckS > 2.0)
+			{
+				VStuckS = 0.0;
+				VReverseS = 1.5;
+			}
+			if (VReverseS > 0.0)
+			{
+				VReverseS -= DeltaTime;
+				SVPC->SetTestInput(true, FVector2D(-FMath::Sign(Angle), -1.0));
+			}
+			else
+			{
+				SVPC->SetTestInput(true, FVector2D(FMath::Abs(Angle) > 35.0 ? FMath::Sign(Angle) : FMath::Clamp(Angle / 20.0, -1.0, 1.0), 1.0));
+			}
 			if (FMath::FloorToInt32(StepSeconds) != FMath::FloorToInt32(StepSeconds - DeltaTime))
 			{
 				UE_LOG(LogSolarVoidNet, Display, TEXT("SVNetCheck: ram: car %s speed %.1f, Faint %.1f m at %.0f deg (%s)"), *(Car->GetActorLocation() / 100.0).ToCompactString(), Car->GetSpeed(),

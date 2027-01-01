@@ -54,9 +54,24 @@ const FSVRegionNav::FZoneSlot* FSVRegionNav::Slot(int32 ZX, int32 ZY) const
 
 void FSVRegionNav::SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayout> Layout, bool bOpen)
 {
+	const FIntRect Range = SetZoneDeferred(Coord, Layout, bOpen);
+	if (Range.Max.X >= Range.Min.X)
+	{
+		RebuildCoarseRows(Range, Range.Min.Y, Range.Max.Y);
+	}
+}
+
+void FSVRegionNav::RebuildCoarseRows(const FIntRect& Range, int32 FromRow, int32 ToRow)
+{
+	RebuildCoarse(Range.Min.X, FMath::Max(FromRow, Range.Min.Y), Range.Max.X, FMath::Min(ToRow, Range.Max.Y));
+	++Version;
+}
+
+FIntRect FSVRegionNav::SetZoneDeferred(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayout> Layout, bool bOpen)
+{
 	if (!InRegion(Coord))
 	{
-		return;
+		return FIntRect(0, 0, -1, -1);
 	}
 	const int32 ZX = Coord.X - MinZone.X;
 	const int32 ZY = Coord.Y - MinZone.Y;
@@ -90,8 +105,8 @@ void FSVRegionNav::SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayo
 	}
 	// Coarse nodes of this zone and one ring around it (its borders are shared).
 	const int32 PerZone = (N - 1) / K;
-	RebuildCoarse(ZX * PerZone - 1, ZY * PerZone - 1, (ZX + 1) * PerZone + 1, (ZY + 1) * PerZone + 1);
 	++Version;
+	return FIntRect(ZX * PerZone - 1, ZY * PerZone - 1, (ZX + 1) * PerZone + 1, (ZY + 1) * PerZone + 1);
 }
 
 void FSVRegionNav::ApplyObstacles(FZoneSlot& S) const

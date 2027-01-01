@@ -5,6 +5,9 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMemory.h"
 #include "Misc/CommandLine.h"
@@ -186,7 +189,22 @@ void USVZoneManagerSubsystem::OnPostGC()
 
 bool USVZoneManagerSubsystem::CanDoSwapWork() const
 {
-	return LastSwapFrame != GFrameCounter || SwapWorkMs < FSVGameData::Get().Zones.Generation.SwapFrameBudgetMs;
+	const FSVGenerationSettings& G = FSVGameData::Get().Zones.Generation;
+	if (BodiesFrame == GFrameCounter && BodiesThisFrame >= G.MaxBodiesPerComponent)
+	{
+		return false;
+	}
+	return LastSwapFrame != GFrameCounter || SwapWorkMs < G.SwapFrameBudgetMs;
+}
+
+void USVZoneManagerSubsystem::NoteBodies(int32 Count)
+{
+	if (BodiesFrame != GFrameCounter)
+	{
+		BodiesFrame = GFrameCounter;
+		BodiesThisFrame = 0;
+	}
+	BodiesThisFrame += Count;
 }
 
 void USVZoneManagerSubsystem::OnZoneContentBuilt(const ASVZoneActor& Actor)
@@ -204,8 +222,34 @@ void USVZoneManagerSubsystem::OnZoneContentBuilt(const ASVZoneActor& Actor)
 		*Actor.GetPublicState().Coord.ToString(), Actor.GetLastBuildMs(), Actor.GetLastLongestStepMs());
 }
 
+void USVZoneManagerSubsystem::QueueSwapWork(const TCHAR* Label, TFunction<bool()> Step)
+{
+	SwapJobs.Add({ Label, MoveTemp(Step) });
+}
+
+void USVZoneManagerSubsystem::FlushSwapWork()
+{
+	if (bFlushingSwapWork)
+	{
+		return;
+	}
+	bFlushingSwapWork = true;
+	for (int32 Guard = 0; !SwapJobs.IsEmpty() && Guard < 100000; ++Guard)
+	{
+		if (SwapJobs[0].Step())
+		{
+			SwapJobs.RemoveAt(0);
+		}
+	}
+	bFlushingSwapWork = false;
+}
+
 void USVZoneManagerSubsystem::MarkSwapFrame(double WorkMs)
 {
+	if (bInUrgentBuild)
+	{
+		return;
+	}
 	if (LastSwapFrame != GFrameCounter)
 	{
 		SwapItems = 0;
@@ -227,8 +271,13 @@ void USVZoneManagerSubsystem::Deinitialize()
 	Pending.Reset();
 	if (bServerRunning)
 	{
+		LogStats(); // the part minute (short test runs end before a full one)
 		SaveState();
 		bServerRunning = false;
+	}
+	else if (bPlaying)
+	{
+		LogClientStats();
 	}
 	Super::Deinitialize();
 }
@@ -362,7 +411,9 @@ void USVZoneManagerSubsystem::FinishBuild(FPendingBuild& Build)
 	State.State = Zone->State;
 	// A restored zone keeps an old collapse animation finished; a new one starts it now.
 	State.BuiltAtServerTime = Build.bReplay ? ServerTimeNow() - 3600.0 : ServerTimeNow();
+	const double ApplyStart = FPlatformTime::Seconds();
 	Actor->ServerApplyLayout(Layout, State);
+	const double ApplyMs = (FPlatformTime::Seconds() - ApplyStart) * 1000.0;
 	SyncActor(Build.Coord);
 
 	Stats.Builds += 1;
@@ -401,8 +452,12 @@ void USVZoneManagerSubsystem::FinishBuild(FPendingBuild& Build)
 			}
 		}
 	}
+	const double SaveStart = FPlatformTime::Seconds();
 	SaveState();
+	const double HooksStart = FPlatformTime::Seconds();
 	OnZoneBuilt.Broadcast(Build.Coord, Build.bReplay);
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone applied %s: layout %.1f ms, save %.1f ms, zone-built hooks %.1f ms"), *Build.Coord.ToString(),
+		ApplyMs, (HooksStart - SaveStart) * 1000.0, (FPlatformTime::Seconds() - HooksStart) * 1000.0);
 }
 
 void USVZoneManagerSubsystem::SyncActor(const FZoneCoord& Coord)
@@ -436,7 +491,10 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 	// DeltaTime is the length of the previous frame: charge it to what that frame did.
 	const double FrameMs = DeltaTime * 1000.0;
 	const uint64 PreviousFrame = GFrameCounter - 1;
-	const bool bSwapFrame = LastSwapFrame == PreviousFrame;
+	// A frame with an urgent build (a player arrived in an unbuilt zone) and the two after it are a loading pause, and so is
+	// start-up: none of them counts as a swap hitch (they are still logged below).
+	const bool bAfterUrgent = LastUrgentFrame != MAX_uint64 && PreviousFrame >= LastUrgentFrame && PreviousFrame - LastUrgentFrame <= 2;
+	const bool bSwapFrame = LastSwapFrame == PreviousFrame && !bAfterUrgent && bPlaying;
 	const bool bGCFrame = LastGCFrame == PreviousFrame;
 	PrevSwapItems = bSwapFrame ? SwapItems : 0;
 	PrevSwapWorkMs = bSwapFrame ? SwapWorkMs : 0.0;
@@ -452,11 +510,17 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 			}
 		}
 	}
+	if (FrameMs > 50.0 && LastSwapFrame == PreviousFrame && !bSwapFrame)
+	{
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVHitch frame %.1f ms during start-up or a loading pause (urgent build, or a player joined, appeared or teleported): not counted"), FrameMs);
+	}
 	if (FrameMs > 50.0 && (bSwapFrame || bGCFrame))
 	{
 		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVHitch frame %.1f ms: zone swap %s (%d items, %.1f ms timed), garbage collection %s"),
 			FrameMs, bSwapFrame ? TEXT("yes") : TEXT("no"), PrevSwapItems, PrevSwapWorkMs, bGCFrame ? *FString::Printf(TEXT("%.1f ms"), LastGCMs) : TEXT("no"));
 	}
+
+	UpdateStreaming();
 
 	if (!bServerRunning)
 	{
@@ -465,15 +529,14 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 		{
 			if (NextStatsAt > 0.0)
 			{
-				UE_LOG(LogSolarVoidWorld, Log, TEXT("SVClientSoak zone_builds=%d longest_frame_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f"),
-					ClientBuilds, MinuteStats.LongestFrameMs, MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs);
-				MinuteStats = FSVZoneStats();
+				LogClientStats();
 			}
 			NextStatsAt = Wall + 60.0;
 		}
 		return;
 	}
 
+	// One finished layout per frame (M6.7: with no shapes to build, all 25 used to arrive in one frame, a 0.9 s hitch).
 	for (int32 K = Pending.Num() - 1; K >= 0; --K)
 	{
 		if (Pending[K].Task.IsCompleted())
@@ -483,6 +546,18 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 			const double FinishStart = FPlatformTime::Seconds();
 			FinishBuild(Build);
 			MarkSwapFrame((FPlatformTime::Seconds() - FinishStart) * 1000.0);
+			break;
+		}
+	}
+	// Queued zone set-up, a piece at a time within the budget (at least one piece a frame).
+	while (!SwapJobs.IsEmpty() && CanDoSwapWork())
+	{
+		const double JobStart = FPlatformTime::Seconds();
+		const bool bDone = SwapJobs[0].Step();
+		MarkSwapFrame((FPlatformTime::Seconds() - JobStart) * 1000.0);
+		if (bDone)
+		{
+			SwapJobs.RemoveAt(0);
 		}
 	}
 	if (bAnyFirstBuildPending)
@@ -490,11 +565,15 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 		bAnyFirstBuildPending = false;
 		for (const TPair<FZoneCoord, TWeakObjectPtr<ASVZoneActor>>& Pair : Actors)
 		{
-			bAnyFirstBuildPending |= !Pair.Value.IsValid() || !Pair.Value->HasWorld();
+			// M6.7: a zone counts once its layout exists; shapes are built only near players.
+			bAnyFirstBuildPending |= !Pair.Value.IsValid() || !Pair.Value->HasLayout();
 		}
 		bAnyFirstBuildPending &= !Pending.IsEmpty();
+		bAnyFirstBuildPending |= !SwapJobs.IsEmpty();
 		if (!bAnyFirstBuildPending)
 		{
+			bPlaying = true;
+			MinuteStats = FSVZoneStats();
 			UE_LOG(LogSolarVoidWorld, Log, TEXT("SolarVoid zones ready: %d zones built"), Stats.Builds);
 		}
 	}
@@ -546,6 +625,14 @@ void USVZoneManagerSubsystem::Tick(float DeltaTime)
 	}
 }
 
+void USVZoneManagerSubsystem::LogClientStats()
+{
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVClientSoak zone_builds=%d longest_frame_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f shown=%d stream_drops=%d urgent=%d mem_mb=%.1f"),
+		ClientBuilds, MinuteStats.LongestFrameMs, MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs,
+		NumZonesShown(), StreamDrops, UrgentBuilds, FPlatformMemory::GetStats().UsedPhysical / (1024.0 * 1024.0));
+	MinuteStats = FSVZoneStats();
+}
+
 void USVZoneManagerSubsystem::LogStats()
 {
 	const FPlatformMemoryStats Memory = FPlatformMemory::GetStats();
@@ -556,10 +643,11 @@ void USVZoneManagerSubsystem::LogStats()
 		Active += SolarVoid::ZoneClock::IsActive(Pair.Value.State) ? 1 : 0;
 		Dead += Pair.Value.DeadZone != EDeadZone::None ? 1 : 0;
 	}
-	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVSoak mem_mb=%.1f builds=%d collapses=%d active=%d dead=%d longest_frame_ms=%.1f longest_generation_ms=%.1f longest_build_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f"),
+	UE_LOG(LogSolarVoidWorld, Log, TEXT("SVSoak mem_mb=%.1f builds=%d collapses=%d active=%d dead=%d longest_frame_ms=%.1f longest_generation_ms=%.1f longest_build_ms=%.1f longest_gc_ms=%.1f longest_swap_frame_ms=%.1f longest_swap_frame_nogc_ms=%.1f shown=%d stream_drops=%d urgent=%d"),
 		Memory.UsedPhysical / (1024.0 * 1024.0), Stats.Builds, Stats.Collapses, Active, Dead,
 		MinuteStats.LongestFrameMs, MinuteStats.LongestGenerationMs, MinuteStats.LongestBuildMs,
-		MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs);
+		MinuteStats.LongestGCMs, MinuteStats.LongestSwapFrameMs, MinuteStats.LongestSwapFrameNoGCMs,
+		NumZonesShown(), StreamDrops, UrgentBuilds);
 	MinuteStats = FSVZoneStats();
 }
 
@@ -591,6 +679,214 @@ const FSVZoneRuntimeState* USVZoneManagerSubsystem::GetZoneState(const FZoneCoor
 bool USVZoneManagerSubsystem::IsWaitingForFirstBuild() const
 {
 	return bServerRunning && bAnyFirstBuildPending;
+}
+
+void USVZoneManagerSubsystem::ForEachZoneActor(TFunctionRef<void(ASVZoneActor&)> Fn) const
+{
+	if (bServerRunning)
+	{
+		for (const TPair<FZoneCoord, TWeakObjectPtr<ASVZoneActor>>& Pair : Actors)
+		{
+			if (ASVZoneActor* Actor = Pair.Value.Get())
+			{
+				Fn(*Actor);
+			}
+		}
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ASVZoneActor> It(World); It; ++It)
+		{
+			if (IsValid(*It) && It->GetPublicState().Generation > 0)
+			{
+				Fn(**It);
+			}
+		}
+	}
+}
+
+void USVZoneManagerSubsystem::RequestArea(const FVector& WorldLocation, double Seconds)
+{
+	const double For = Seconds > 0.0 ? Seconds : FSVGameData::Get().Zones.Generation.StreamRequestS;
+	const double Until = FPlatformTime::Seconds() + For;
+	for (FAreaRequest& R : AreaRequests)
+	{
+		if (FVector::DistSquared(R.Location, WorldLocation) < 100.0 * 100.0)
+		{
+			R.Until = FMath::Max(R.Until, Until);
+			return;
+		}
+	}
+	AreaRequests.Add({ WorldLocation, Until });
+}
+
+bool USVZoneManagerSubsystem::IsAreaReady(const FVector& WorldLocation) const
+{
+	const ASVZoneActor* Actor = FindZoneActor(ZoneAt(WorldLocation));
+	return Actor && Actor->HasWorld();
+}
+
+bool USVZoneManagerSubsystem::BuildZoneNow(const FZoneCoord& Coord)
+{
+	ASVZoneActor* Actor = FindZoneActor(Coord);
+	if (!Actor || !Actor->HasLayout())
+	{
+		return false;
+	}
+	FarSince.Remove(Coord);
+	if (!Actor->HasWorld())
+	{
+		const double Start = FPlatformTime::Seconds();
+		Actor->SetStepsDrivenByManager(true);
+		Actor->SetContentWanted(true);
+		bInUrgentBuild = true;
+		Actor->FinishBuildNow();
+		bInUrgentBuild = false;
+		LastUrgentFrame = GFrameCounter;
+		++UrgentBuilds;
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVStream urgent build %s: %.1f ms"), *Coord.ToString(), (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
+	return Actor->HasWorld();
+}
+
+int32 USVZoneManagerSubsystem::NumZonesShown() const
+{
+	int32 Shown = 0;
+	ForEachZoneActor([&Shown](ASVZoneActor& Actor) { Shown += Actor.HasOrBuildsContent() ? 1 : 0; });
+	return Shown;
+}
+
+void USVZoneManagerSubsystem::UpdateStreaming()
+{
+	UWorld* World = GetWorld();
+	if (!World || !FSVGameData::IsGlobalValid())
+	{
+		return;
+	}
+	const FSVGenerationSettings& G = FSVGameData::Get().Zones.Generation;
+	const double Wall = FPlatformTime::Seconds();
+
+	// Where players are: on the server every player's body; on a client only its own (or its camera while it has no body).
+	TArray<FVector> Focus;
+	TArray<FVector> Bodies;
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		if (!PC || (!bServerRunning && !PC->IsLocalController()))
+		{
+			continue;
+		}
+		if (!LastControllers.Contains(PC))
+		{
+			LastUrgentFrame = GFrameCounter; // a player joining is a loading pause too
+		}
+		SeenControllers.Add(PC);
+		if (const APawn* Pawn = PC->GetPawn())
+		{
+			Focus.Add(Pawn->GetActorLocation());
+			Bodies.Add(Pawn->GetActorLocation());
+			// A body that just appeared (join, respawn) or jumped (teleport) is a loading pause, like an urgent build: this
+			// frame and the next two are logged but not counted as swap hitches.
+			const FVector* Before = LastBodyAt.Find(Pawn);
+			if (!Before || FVector::DistSquared(*Before, Pawn->GetActorLocation()) > FMath::Square(100.0 * CmPerM))
+			{
+				LastUrgentFrame = GFrameCounter;
+			}
+			SeenBodies.Add(Pawn, Pawn->GetActorLocation());
+		}
+		else if (!bServerRunning && PC->PlayerCameraManager && !PC->PlayerCameraManager->GetCameraLocation().IsNearlyZero(1.0))
+		{
+			Focus.Add(PC->PlayerCameraManager->GetCameraLocation());
+		}
+	}
+	LastBodyAt = MoveTemp(SeenBodies);
+	SeenBodies.Reset();
+	LastControllers = MoveTemp(SeenControllers);
+	SeenControllers.Reset();
+	if (!bServerRunning && !Bodies.IsEmpty())
+	{
+		FirstBodyAt = FirstBodyAt > 0.0 ? FirstBodyAt : Wall;
+		if (!bPlaying && Wall - FirstBodyAt >= 5.0)
+		{
+			bPlaying = true;
+			MinuteStats = FSVZoneStats();
+		}
+	}
+	AreaRequests.RemoveAll([Wall](const FAreaRequest& R) { return R.Until < Wall; });
+	for (const FAreaRequest& R : AreaRequests)
+	{
+		Focus.Add(R.Location);
+	}
+
+	const double SizeCm = Grid.ZoneSizeCm();
+	const double RadiusCm = G.StreamRadiusM * 100.0;
+	const double KeepCm = (G.StreamRadiusM + G.StreamDropExtraM) * 100.0;
+	TArray<TPair<double, ASVZoneActor*>> Order;
+	ForEachZoneActor([&](ASVZoneActor& Actor)
+	{
+		const FZoneCoord Coord = Actor.GetPublicState().Coord;
+		const FVector Origin = Actor.GetActorLocation();
+		double Nearest = TNumericLimits<double>::Max();
+		for (const FVector& P : Focus)
+		{
+			const double DX = FMath::Max3(Origin.X - P.X, 0.0, P.X - (Origin.X + SizeCm));
+			const double DY = FMath::Max3(Origin.Y - P.Y, 0.0, P.Y - (Origin.Y + SizeCm));
+			Nearest = FMath::Min(Nearest, FMath::Sqrt(DX * DX + DY * DY));
+		}
+		// A zone this machine has not decided on yet is decided at once; after that a far zone waits drop_delay_s.
+		const bool bFirst = !Actor.IsStepsDrivenByManager();
+		Actor.SetStepsDrivenByManager(true);
+		if (Nearest <= RadiusCm)
+		{
+			FarSince.Remove(Coord);
+			Actor.SetContentWanted(true);
+		}
+		else if (Nearest > KeepCm && Actor.IsContentWanted())
+		{
+			const double Since = FarSince.FindOrAdd(Coord, Wall);
+			if (bFirst || Wall - Since >= G.StreamDropDelayS)
+			{
+				FarSince.Remove(Coord);
+				const bool bHadContent = Actor.HasOrBuildsContent();
+				Actor.SetContentWanted(false);
+				if (bHadContent)
+				{
+					++StreamDrops;
+					UE_LOG(LogSolarVoidWorld, Log, TEXT("SVStream dropped %s (nearest player %s)"), *Coord.ToString(), Nearest < 1.0e12 ? *FString::Printf(TEXT("%.0f m"), Nearest / 100.0) : TEXT("none"));
+				}
+			}
+		}
+		else
+		{
+			FarSince.Remove(Coord);
+		}
+		if (Actor.HasPendingSteps())
+		{
+			// Wanted zones first, nearest first; clearing a dropped zone waits until nothing nearby is building.
+			Order.Add({ Actor.IsContentWanted() ? Nearest : 1.0e12 + Nearest, &Actor });
+		}
+	});
+
+	// A player standing in a zone with no shapes here (a teleport, a spawn): build it now rather than let them fall.
+	for (const FVector& P : Bodies)
+	{
+		ASVZoneActor* Under = FindZoneActor(ZoneAt(P));
+		if (Under && Under->HasLayout() && !Under->HasWorld())
+		{
+			BuildZoneNow(Under->GetPublicState().Coord);
+		}
+	}
+
+	Order.Sort([](const TPair<double, ASVZoneActor*>& A, const TPair<double, ASVZoneActor*>& B) { return A.Key < B.Key; });
+	for (const TPair<double, ASVZoneActor*>& Entry : Order)
+	{
+		if (!CanDoSwapWork())
+		{
+			break;
+		}
+		Entry.Value->RunSteps();
+	}
 }
 
 const FName USVZoneManagerSubsystem::BlocksSpawnTag(TEXT("SVBlocksSpawn"));
@@ -660,7 +956,7 @@ bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation, bool bFreshOn
 		const FZoneCoord Forced(FCString::Atoi(*XS), FCString::Atoi(*YS));
 		const ASVZoneActor* Actor = FindZoneActor(Forced);
 		const FSVZoneRuntimeState* ForcedState = Lifecycle.Find(Forced);
-		const bool bUsable = Actor && Actor->HasWorld() && ForcedState && ForcedState->State != EZoneState::Fade && ForcedState->DeadZone == EDeadZone::None;
+		const bool bUsable = Actor && Actor->HasLayout() && ForcedState && ForcedState->State != EZoneState::Fade && ForcedState->DeadZone == EDeadZone::None;
 		const TSharedPtr<const FSVZoneLayout> Layout = bUsable ? Actor->GetLayout() : nullptr;
 		if (!Layout.IsValid() && ForcedState && ForcedState->Generation <= 1 && ForcedState->State == EZoneState::Rebuilding)
 		{
@@ -680,7 +976,7 @@ bool USVZoneManagerSubsystem::FindSpawnPoint(FVector& OutLocation, bool bFreshOn
 		{
 			const ASVZoneActor* Actor = FindZoneActor(Pair.Key);
 			const bool bState = Pass == 0 ? Pair.Value.State == EZoneState::Fresh : SolarVoid::ZoneClock::IsActive(Pair.Value.State) && Pair.Value.State != EZoneState::Fade;
-			if (Actor && Actor->HasWorld() && bState && Pair.Value.DeadZone == EDeadZone::None)
+			if (Actor && Actor->HasLayout() && bState && Pair.Value.DeadZone == EDeadZone::None)
 			{
 				Candidates.Add(Actor);
 			}

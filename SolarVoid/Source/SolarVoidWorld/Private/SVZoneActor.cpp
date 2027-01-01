@@ -10,6 +10,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Hash/CityHash.h"
+#include "UObject/UObjectHash.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "ProceduralMeshComponent.h"
@@ -65,11 +66,6 @@ ASVZoneActor::ASVZoneActor()
 	Root->SetMobility(EComponentMobility::Static);
 	SetRootComponent(Root);
 
-	Terrain = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Terrain"));
-	Terrain->SetMobility(EComponentMobility::Static);
-	Terrain->SetupAttachment(Root);
-	Terrain->bUseAsyncCooking = true;
-	Terrain->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 
 	Water = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Water"));
 	Water->SetMobility(EComponentMobility::Movable);
@@ -127,7 +123,8 @@ double ASVZoneActor::ServerTimeNow() const
 
 bool ASVZoneActor::IsBuiltAndVerified() const
 {
-	return Layout.IsValid() && bContentReady && BuiltKey == KeyOf(PublicState) && int64(Layout->VisualHash) == PublicState.LayoutHash;
+	// M6.7: checked on the layout, which every machine makes for every zone; shapes are built only near players.
+	return Layout.IsValid() && BuiltKey == KeyOf(PublicState) && int64(Layout->VisualHash) == PublicState.LayoutHash;
 }
 
 void ASVZoneActor::ServerApplyLayout(TSharedPtr<const FSVZoneLayout> InLayout, const FSVZonePublicState& NewState)
@@ -139,8 +136,42 @@ void ASVZoneActor::ServerApplyLayout(TSharedPtr<const FSVZoneLayout> InLayout, c
 	BrokenCells.Cells.Reset();
 	Layout = InLayout;
 	BuiltKey = KeyOf(PublicState);
-	BeginBuild(InLayout, true);
+	if (bContentWanted)
+	{
+		BeginBuild(InLayout, true);
+	}
+	else if (HasOrBuildsContent() || !GroundTiles.IsEmpty())
+	{
+		RetireContent(true);
+	}
 	ForceNetUpdate();
+}
+
+void ASVZoneActor::SetContentWanted(bool bWanted)
+{
+	if (bContentWanted == bWanted)
+	{
+		return;
+	}
+	bContentWanted = bWanted;
+	if (!bWanted)
+	{
+		// The layout stays; the shapes go a step at a time.
+		if (HasOrBuildsContent() || !GroundTiles.IsEmpty() || !ContentInstances.IsEmpty())
+		{
+			RetireContent(true);
+		}
+		if (SolarVoid::ZoneClock::IsActive(PublicState.State))
+		{
+			SetVoidVisible(false);
+		}
+		return;
+	}
+	if (Layout.IsValid() && SolarVoid::ZoneClock::IsActive(PublicState.State) && BuiltKey == KeyOf(PublicState) && !HasOrBuildsContent())
+	{
+		BeginBuild(Layout, true);
+	}
+	RefreshFromState();
 }
 
 void ASVZoneActor::ServerSetState(EZoneState NewState, double CollapseAtServerTime)
@@ -179,7 +210,8 @@ void ASVZoneActor::RefreshFromState()
 		SetVoidVisible(true);
 		return;
 	}
-	SetVoidVisible(!bContentReady);
+	// A zone nobody is near shows nothing (no Void box: that means a dead or rebuilding zone).
+	SetVoidVisible(bContentWanted && !bContentReady);
 	if (!HasAuthority() && PublicState.Generation > 0 && KeyOf(PublicState) != BuiltKey && KeyOf(PublicState) != PendingKey)
 	{
 		StartClientGeneration();
@@ -227,7 +259,19 @@ void ASVZoneActor::Tick(float DeltaSeconds)
 		{
 			Layout = Result;
 			BuiltKey = Finished;
-			BeginBuild(Result, true);
+			// Every client checks every zone's layout against the server's hash; shapes are built only near the player (M6.7).
+			const bool bMatch = int64(Layout->VisualHash) == PublicState.LayoutHash;
+			UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone client built %s gen %d: hash %016llx server %016llx %s (generate %.1f ms)"),
+				*PublicState.Coord.ToString(), PublicState.Generation, Layout->VisualHash, uint64(PublicState.LayoutHash),
+				bMatch ? TEXT("MATCH") : TEXT("MISMATCH"), Layout->GenerationMs);
+			if (bContentWanted)
+			{
+				BeginBuild(Result, true);
+			}
+			else
+			{
+				RefreshFromState();
+			}
 		}
 		else
 		{
@@ -235,7 +279,7 @@ void ASVZoneActor::Tick(float DeltaSeconds)
 		}
 	}
 
-	if (NextStep < Steps.Num())
+	if (NextStep < Steps.Num() && !bStepsDrivenByManager)
 	{
 		RunSteps();
 	}
@@ -276,7 +320,16 @@ UMaterialInstanceDynamic* ASVZoneActor::MaterialFor(FName VisualId)
 
 UInstancedStaticMeshComponent* ASVZoneActor::NewInstances(FName VisualId, bool bCollision, bool bVisible, const FString& Prefix)
 {
-	UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(this, MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), FName(*(Prefix + VisualId.ToString()))));
+	// Shapes a character can stand on get the same name on every machine and are net addressable, so a player's movement base
+	// can be sent (M6.7: runtime parts with made-up names logged "NOT Supported" and confused moves on them).
+	const FName Stable(*(Prefix + VisualId.ToString()));
+	const FName Name = bCollision && !StaticFindObjectFast(UInstancedStaticMeshComponent::StaticClass(), this, Stable) ? Stable
+		: MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), Stable);
+	UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(this, Name);
+	if (bCollision && Name == Stable)
+	{
+		Ism->SetNetAddressable();
+	}
 	Ism->SetMobility(EComponentMobility::Static); // a floor for characters, not a moving base (see the constructor)
 	Ism->SetupAttachment(Root);
 	Ism->SetStaticMesh(MeshFor(bCollision && !bVisible ? FName(TEXT("rubble_blocker")) : VisualId));
@@ -318,6 +371,13 @@ void ASVZoneActor::RetireContent(bool bClearGround)
 		Retired.Add(RubbleBlockers);
 	}
 	Retired.RemoveAll([](const TObjectPtr<UInstancedStaticMeshComponent>& Ism) { return Ism == nullptr; });
+	for (UInstancedStaticMeshComponent* Ism : Retired)
+	{
+		if (!Ism->GetName().StartsWith(TEXT("Retired")))
+		{
+			Ism->Rename(*MakeUniqueObjectName(this, Ism->GetClass(), TEXT("Retired")).ToString(), this, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+		}
+	}
 	ContentInstances.Reset();
 	RubbleVisuals.Reset();
 	RubbleBlockers = nullptr;
@@ -325,23 +385,49 @@ void ASVZoneActor::RetireContent(bool bClearGround)
 	bRubbleAnimating = false;
 	bRubbleFinal = false;
 
-	// One component per step: destroying collision bodies is the expensive part.
-	for (int32 K = 0; K < Retired.Num(); ++K)
+	// The ground goes too: a new build makes new tiles (M6.7). Retired parts give up their stable names at once.
+	auto FreeName = [this](UActorComponent* Part)
 	{
-		Steps.Add({ TEXT("remove shapes"), [this]()
+		Part->Rename(*MakeUniqueObjectName(this, Part->GetClass(), TEXT("Retired")).ToString(), this, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+	};
+	for (UProceduralMeshComponent* Tile : GroundTiles)
+	{
+		if (Tile)
 		{
-			if (!Retired.IsEmpty())
+			FreeName(Tile);
+			RetiredGround.Add(Tile);
+		}
+	}
+	GroundTiles.Reset();
+	(void)bClearGround;
+	for (int32 K = 0; K < RetiredGround.Num(); ++K)
+	{
+		Steps.Add({ TEXT("remove ground"), [this]()
+		{
+			if (!RetiredGround.IsEmpty())
 			{
-				if (UInstancedStaticMeshComponent* Ism = Retired.Pop())
+				if (UProceduralMeshComponent* Tile = RetiredGround.Pop())
 				{
-					Ism->DestroyComponent();
+					Tile->DestroyComponent();
 				}
 			}
 		} });
 	}
-	if (bClearGround)
+
+	// One component per step: destroying collision bodies is the expensive part, and most of it lands in the next physics
+	// tick (colliding components hold at most max_bodies_per_component, see BeginBuild).
+	for (UInstancedStaticMeshComponent* Ism : Retired)
 	{
-		Steps.Add({ TEXT("remove ground"), [this]() { Terrain->ClearAllMeshSections(); } });
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Weak(Ism);
+		Steps.Add({ TEXT("remove shapes"), [this, Weak]()
+		{
+			if (UInstancedStaticMeshComponent* Part = Weak.Get())
+			{
+				NoteBodies(Part->GetCollisionEnabled() != ECollisionEnabled::NoCollision ? Part->GetInstanceCount() : 0);
+				Retired.Remove(Part);
+				Part->DestroyComponent();
+			}
+		} });
 	}
 }
 
@@ -360,18 +446,24 @@ void ASVZoneActor::SetVoidVisible(bool bVisible)
 	VoidBox->SetCollisionEnabled(bVisible ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 }
 
-void ASVZoneActor::BuildGround(const FSVZoneLayout& L, bool bRoads)
+void ASVZoneActor::BuildGroundTile(const FSVZoneLayout& L, int32 TileX, int32 TileY, int32 TileCells)
 {
 	const int32 N = L.N;
+	const int32 I0 = TileX * TileCells;
+	const int32 J0 = TileY * TileCells;
+	const int32 I1 = FMath::Min(I0 + TileCells, N - 1);
+	const int32 J1 = FMath::Min(J0 + TileCells, N - 1);
+	const int32 W = I1 - I0 + 1;
+	auto Local = [I0, J0, W](int32 I, int32 J) { return (I - I0) + (J - J0) * W; };
 
-	// Ground: one section for open ground and the skirts along each edge, one for roads. Both collide.
+	// Tiles share their edge vertices and take normals from the whole zone's heights, so the seams do not show.
 	TArray<FVector> Vertices;
 	TArray<FVector> Normals;
 	TArray<FVector2D> UVs;
-	Vertices.Reserve(N * N + 8 * N);
-	for (int32 J = 0; J < N; ++J)
+	Vertices.Reserve(W * (J1 - J0 + 1) + 8 * W);
+	for (int32 J = J0; J <= J1; ++J)
 	{
-		for (int32 I = 0; I < N; ++I)
+		for (int32 I = I0; I <= I1; ++I)
 		{
 			const double H = L.HeightAtVertex(I, J);
 			Vertices.Add(FVector(I * L.CellM, J * L.CellM, H) * CmPerM);
@@ -383,55 +475,61 @@ void ASVZoneActor::BuildGround(const FSVZoneLayout& L, bool bRoads)
 	}
 	TArray<int32> GroundTris;
 	TArray<int32> RoadTris;
-	for (int32 J = 0; J < N - 1; ++J)
+	for (int32 J = J0; J < J1; ++J)
 	{
-		for (int32 I = 0; I < N - 1; ++I)
+		for (int32 I = I0; I < I1; ++I)
 		{
-			const int32 A = I + J * N;
+			const int32 GA = I + J * N;
+			const bool bRoad = L.Road.Num() == N * N && L.Road[GA] && L.Road[GA + 1] && L.Road[GA + N] && L.Road[GA + N + 1];
+			const int32 A = Local(I, J);
 			const int32 B = A + 1;
-			const int32 C = A + N;
+			const int32 C = A + W;
 			const int32 D = C + 1;
-			const bool bRoad = L.Road.Num() == N * N && L.Road[A] && L.Road[B] && L.Road[C] && L.Road[D];
-			TArray<int32>& Tris = bRoad ? RoadTris : GroundTris;
-			Tris.Append({ A, C, B, B, C, D });
+			(bRoad ? RoadTris : GroundTris).Append({ A, C, B, B, C, D });
 		}
-	}
-	if (bRoads)
-	{
-		if (RoadTris.IsEmpty())
-		{
-			Terrain->ClearMeshSection(1);
-		}
-		else
-		{
-			Terrain->CreateMeshSection_LinearColor(1, Vertices, RoadTris, Normals, UVs, {}, {}, true);
-			Terrain->SetMaterial(1, MaterialFor(TEXT("road")));
-		}
-		return;
 	}
 
-	// Skirts close the gap where neighbouring zones meet at different heights (cliffs up to the border limit).
+	// Skirts close the gap where neighbouring zones meet at different heights (cliffs up to the border limit). The visible skirt
+	// does not collide; a hidden copy does, starting a little below the edge, so a walker crossing at a level crossing never
+	// touches it (M6.7: the top edge at ground level stopped players on the border) while a cliff still blocks.
 	const FSVGenerationSettings& G = FSVGameData::Get().Zones.Generation;
 	const double SkirtBottom = G.RegionBaseHeightM - G.BorderCliffMaxM - G.BorderBaseVariationM - 1.0;
+	const double CollisionDropCm = (G.CrossingHeightToleranceM + 0.1) * CmPerM;
+	TArray<FVector> SkirtVerts;
+	TArray<FVector> SkirtNormals;
+	TArray<FVector2D> SkirtUVs;
+	TArray<int32> SkirtTris;
+	TArray<FVector> WallVerts;
 	for (int32 E = 0; E < 4; ++E)
 	{
 		const ESVEdge Edge = ESVEdge(E);
+		const bool bOnEdge = Edge == ESVEdge::South ? J0 == 0 : Edge == ESVEdge::North ? J1 == N - 1 : Edge == ESVEdge::West ? I0 == 0 : I1 == N - 1;
+		if (!bOnEdge)
+		{
+			continue;
+		}
 		const FVector Out = Edge == ESVEdge::South ? FVector(0, -1, 0) : Edge == ESVEdge::North ? FVector(0, 1, 0) : Edge == ESVEdge::West ? FVector(-1, 0, 0) : FVector(1, 0, 0);
 		const bool bReverse = Edge == ESVEdge::North || Edge == ESVEdge::West;
-		const int32 Base = Vertices.Num();
-		for (int32 K = 0; K < N; ++K)
+		const bool bAlongX = Edge == ESVEdge::South || Edge == ESVEdge::North;
+		const int32 K0 = bAlongX ? I0 : J0;
+		const int32 K1 = bAlongX ? I1 : J1;
+		const int32 Base = SkirtVerts.Num();
+		for (int32 K = K0; K <= K1; ++K)
 		{
 			const int32 I = Edge == ESVEdge::West ? 0 : Edge == ESVEdge::East ? N - 1 : K;
 			const int32 J = Edge == ESVEdge::South ? 0 : Edge == ESVEdge::North ? N - 1 : K;
-			const FVector Top = Vertices[I + J * N];
-			Vertices.Add(Top);
-			Vertices.Add(FVector(Top.X, Top.Y, SkirtBottom * CmPerM));
-			Normals.Add(Out);
-			Normals.Add(Out);
-			UVs.Add(FVector2D(K * L.CellM / 4.0, 0.0));
-			UVs.Add(FVector2D(K * L.CellM / 4.0, 1.0));
+			const FVector Top = Vertices[Local(I, J)];
+			const FVector Bottom(Top.X, Top.Y, SkirtBottom * CmPerM);
+			SkirtVerts.Add(Top);
+			SkirtVerts.Add(Bottom);
+			WallVerts.Add(FVector(Top.X, Top.Y, FMath::Max(Top.Z - CollisionDropCm, Bottom.Z + 1.0)));
+			WallVerts.Add(Bottom);
+			SkirtNormals.Add(Out);
+			SkirtNormals.Add(Out);
+			SkirtUVs.Add(FVector2D(K * L.CellM / 4.0, 0.0));
+			SkirtUVs.Add(FVector2D(K * L.CellM / 4.0, 1.0));
 		}
-		for (int32 K = 0; K < N - 1; ++K)
+		for (int32 K = 0; K < K1 - K0; ++K)
 		{
 			const int32 T0 = Base + 2 * K;
 			const int32 B0 = T0 + 1;
@@ -439,17 +537,48 @@ void ASVZoneActor::BuildGround(const FSVZoneLayout& L, bool bRoads)
 			const int32 B1 = T0 + 3;
 			if (bReverse)
 			{
-				GroundTris.Append({ T0, B0, T1, T1, B0, B1 });
+				SkirtTris.Append({ T0, B0, T1, T1, B0, B1 });
 			}
 			else
 			{
-				GroundTris.Append({ T0, T1, B0, T1, B1, B0 });
+				SkirtTris.Append({ T0, T1, B0, T1, B1, B0 });
 			}
 		}
 	}
-	Terrain->CreateMeshSection_LinearColor(0, Vertices, GroundTris, Normals, UVs, {}, {}, true);
-	Terrain->SetMaterial(0, MaterialFor(GroundVisual(L)));
 
+	// Same name on every machine, net addressable: the ground is every player's movement base.
+	const FName Stable(*FString::Printf(TEXT("Ground_%d_%d"), TileX, TileY));
+	const bool bFree = !StaticFindObjectFast(UProceduralMeshComponent::StaticClass(), this, Stable);
+	UProceduralMeshComponent* Tile = NewObject<UProceduralMeshComponent>(this, bFree ? Stable : MakeUniqueObjectName(this, UProceduralMeshComponent::StaticClass(), Stable));
+	if (bFree)
+	{
+		Tile->SetNetAddressable();
+	}
+	Tile->SetMobility(EComponentMobility::Static); // a floor, not a moving base (see the constructor)
+	Tile->SetupAttachment(Root);
+	// Cooked on a worker thread in play; cooked at once when a build must finish now (a player arrived in an unbuilt zone).
+	Tile->bUseAsyncCooking = !bCookGroundNow;
+	Tile->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	Tile->RegisterComponent();
+	Tile->CreateMeshSection_LinearColor(0, Vertices, GroundTris, Normals, UVs, {}, {}, true);
+	Tile->SetMaterial(0, MaterialFor(GroundVisual(L)));
+	if (!RoadTris.IsEmpty())
+	{
+		Tile->CreateMeshSection_LinearColor(1, Vertices, RoadTris, Normals, UVs, {}, {}, true);
+		Tile->SetMaterial(1, MaterialFor(TEXT("road")));
+	}
+	if (!SkirtTris.IsEmpty())
+	{
+		Tile->CreateMeshSection_LinearColor(2, SkirtVerts, SkirtTris, SkirtNormals, SkirtUVs, {}, {}, false);
+		Tile->SetMaterial(2, MaterialFor(GroundVisual(L)));
+		Tile->CreateMeshSection_LinearColor(3, WallVerts, SkirtTris, SkirtNormals, SkirtUVs, {}, {}, true);
+		Tile->SetMeshSectionVisible(3, false);
+	}
+	GroundTiles.Add(Tile);
+}
+
+void ASVZoneActor::BuildWater(const FSVZoneLayout& L)
+{
 	if (L.bHasWater && GetNetMode() != NM_DedicatedServer)
 	{
 		Water->SetStaticMesh(MeshFor(TEXT("water")));
@@ -459,7 +588,6 @@ void ASVZoneActor::BuildGround(const FSVZoneLayout& L, bool bRoads)
 		Water->SetVisibility(true);
 	}
 }
-
 void ASVZoneActor::BuildRubbleVisuals(const FSVZoneLayout& L, bool bAllowAnimation)
 {
 	// Visible pieces animate only for a nearby player who can see the building; otherwise they appear at rest.
@@ -507,19 +635,40 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 	const bool bDedicated = GetNetMode() == NM_DedicatedServer;
 	const int32 Chunk = FMath::Max(1, FSVGameData::Get().Zones.Generation.SwapStepInstances);
 
-	Steps.Add({ TEXT("ground"), [this, InLayout]() { BuildGround(*InLayout, false); } });
-	Steps.Add({ TEXT("roads"), [this, InLayout]() { BuildGround(*InLayout, true); } });
+	// The ground a tile per step (M6.7: a 1,000 m zone's ground in one piece took 100-160 ms, over the hitch budget).
+	const int32 TileCells = FMath::Max(8, FSVGameData::Get().Zones.Generation.GroundTileCells);
+	const int32 Tiles = FMath::Max(1, FMath::DivideAndRoundUp(InLayout->N - 1, TileCells));
+	for (int32 TY = 0; TY < Tiles; ++TY)
+	{
+		for (int32 TX = 0; TX < Tiles; ++TX)
+		{
+			Steps.Add({ TEXT("ground"), [this, InLayout, TX, TY, TileCells]() { BuildGroundTile(*InLayout, TX, TY, TileCells); } });
+		}
+	}
+	Steps.Add({ TEXT("water"), [this, InLayout]() { BuildWater(*InLayout); } });
 
 	// Standing building cells and props, batched per look; large batches are added a chunk per step.
 	TMap<FString, TArray<FTransform>> Batches;
 	TMap<FString, TPair<FName, bool>> BatchInfo;
 	TArray<FString> BatchOrder;
+	// Colliding looks are split into parts of at most max_bodies_per_component (part 0, 1, ...: the same on every machine).
+	const int32 MaxBodies = FMath::Max(1, FSVGameData::Get().Zones.Generation.MaxBodiesPerComponent);
+	TMap<FString, int32> BatchPart;
+	TMap<FString, int32> PartOf;
 	auto AddShape = [&](FName Visual, bool bBlocking, const FTransform& Metres)
 	{
-		const FString Key = Visual.ToString() + (bBlocking ? TEXT("|B") : TEXT("|N"));
+		const FString Base = Visual.ToString() + (bBlocking ? TEXT("|B") : TEXT("|N"));
+		int32& Part = BatchPart.FindOrAdd(Base);
+		FString Key = Part == 0 ? Base : FString::Printf(TEXT("%s|%d"), *Base, Part);
+		if (bBlocking && Batches.Contains(Key) && Batches[Key].Num() >= MaxBodies)
+		{
+			++Part;
+			Key = FString::Printf(TEXT("%s|%d"), *Base, Part);
+		}
 		if (!Batches.Contains(Key))
 		{
 			BatchOrder.Add(Key);
+			PartOf.Add(Key, Part);
 		}
 		BatchInfo.Add(Key, TPair<FName, bool>(Visual, bBlocking));
 		return TPair<FString, int32>(Key, Batches.FindOrAdd(Key).Add(ToWorldUnits(Metres)));
@@ -549,11 +698,13 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 	{
 		for (int32 First = 0; First < All->Num(); First += Chunk)
 		{
-			Steps.Add({ TEXT("shapes"), [All, Target, First, Chunk]()
+			Steps.Add({ TEXT("shapes"), [this, All, Target, First, Chunk]()
 			{
 				const int32 Count = FMath::Min(Chunk, All->Num() - First);
 				TArray<FTransform> Part(All->GetData() + First, Count);
-				Target()->AddInstances(Part, false, false, false);
+				UInstancedStaticMeshComponent* Ism = Target();
+				Ism->AddInstances(Part, false, false, false);
+				NoteBodies(Ism->GetCollisionEnabled() != ECollisionEnabled::NoCollision ? Count : 0);
 			} });
 		}
 	};
@@ -564,11 +715,13 @@ void ASVZoneActor::BeginBuild(TSharedPtr<const FSVZoneLayout> InLayout, bool bAl
 		// The component is made by the first chunk's step and found again by the later ones.
 		TSharedRef<TWeakObjectPtr<UInstancedStaticMeshComponent>> Made = MakeShared<TWeakObjectPtr<UInstancedStaticMeshComponent>>();
 		PendingBatchMade.Add(Key, Made);
-		AddChunkSteps(All, [this, Info, Made, bDedicated]()
+		const int32 Part = PartOf.FindRef(Key);
+		const FString Prefix = Part == 0 ? FString(TEXT("Shapes_")) : FString::Printf(TEXT("Shapes%d_"), Part);
+		AddChunkSteps(All, [this, Info, Made, bDedicated, Prefix]()
 		{
 			if (!Made->IsValid())
 			{
-				UInstancedStaticMeshComponent* Ism = NewInstances(Info.Key, Info.Value, !bDedicated, TEXT("Shapes_"));
+				UInstancedStaticMeshComponent* Ism = NewInstances(Info.Key, Info.Value, !bDedicated, Prefix);
 				ContentInstances.Add(Ism);
 				*Made = Ism;
 			}
@@ -614,7 +767,7 @@ void ASVZoneActor::RunOneStep()
 	}
 	if (Ms > FSVGameData::Get().Zones.Generation.SwapFrameBudgetMs * 2.0)
 	{
-		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVSlowStep zone %s step '%s' took %.1f ms"), *PublicState.Coord.ToString(), Step.Name, Ms);
+		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVSlowStep zone %s step '%s' took %.1f ms%s"), *PublicState.Coord.ToString(), Step.Name, Ms, bCookGroundNow ? TEXT(" (urgent build)") : TEXT(""));
 	}
 	if (NextStep >= Steps.Num())
 	{
@@ -623,6 +776,17 @@ void ASVZoneActor::RunOneStep()
 		if (bBuildQueued)
 		{
 			OnBuildStepsDone();
+		}
+	}
+}
+
+void ASVZoneActor::NoteBodies(int32 Count) const
+{
+	if (Count > 0 && !bCookGroundNow)
+	{
+		if (USVZoneManagerSubsystem* Zones = GetWorld() ? GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr)
+		{
+			Zones->NoteBodies(Count);
 		}
 	}
 }
@@ -638,10 +802,12 @@ void ASVZoneActor::RunSteps()
 
 void ASVZoneActor::FinishBuildNow()
 {
+	bCookGroundNow = true;
 	while (NextStep < Steps.Num())
 	{
 		RunOneStep();
 	}
+	bCookGroundNow = false;
 }
 
 void ASVZoneActor::OnBuildStepsDone()
@@ -662,13 +828,6 @@ void ASVZoneActor::OnBuildStepsDone()
 	ApplyBrokenCells(false); // cells broken before this machine built the zone just are not there
 	LastLongestStepMs = LongestStepMs;
 	SetVoidVisible(!SolarVoid::ZoneClock::IsActive(PublicState.State));
-	if (!HasAuthority() && Layout.IsValid())
-	{
-		const bool bMatch = int64(Layout->VisualHash) == PublicState.LayoutHash;
-		UE_LOG(LogSolarVoidWorld, Log, TEXT("SVZone client built %s gen %d: hash %016llx server %016llx %s (generate %.1f ms, build %.1f ms, longest step %.1f ms)"),
-			*PublicState.Coord.ToString(), PublicState.Generation, Layout->VisualHash, uint64(PublicState.LayoutHash),
-			bMatch ? TEXT("MATCH") : TEXT("MISMATCH"), Layout->GenerationMs, LastBuildMs, LastLongestStepMs);
-	}
 	if (USVZoneManagerSubsystem* Zones = GetWorld() ? GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr)
 	{
 		Zones->OnZoneContentBuilt(*this);

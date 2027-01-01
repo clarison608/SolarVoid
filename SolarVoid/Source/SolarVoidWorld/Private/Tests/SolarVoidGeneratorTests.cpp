@@ -82,6 +82,123 @@ bool FSVGeneratorDeterministicTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace
+{
+	/** GAME_SPEC 4.4 border rules over random neighbour pairs at the data's zone size. */
+	bool RunBorderPairs(FAutomationTestBase& Test, const FSVGameData& Data, int32 Seeds)
+	{
+		const FSVGenerationSettings& G = Data.Zones.Generation;
+		int32 Failures = 0;
+		int32 DeadZones = 0;
+		int32 Retries = 0;
+		double TotalMs = 0.0;
+		double WorstMs = 0.0;
+		auto Fail = [&](int32 SeedIndex, const FString& What)
+		{
+			if (++Failures <= 20)
+			{
+				Test.AddError(FString::Printf(TEXT("seed %d: %s"), SeedIndex, *What));
+			}
+		};
+	
+		for (int32 S = 0; S < Seeds; ++S)
+		{
+			FSVRandom Rng(SolarVoid::Seed::Mix(uint64(S) + 77));
+			const uint64 WorldSeed = Rng.NextU64();
+			const FZoneCoord A(Rng.RangeInt(-50, 50), Rng.RangeInt(-50, 50));
+			const ESVEdge Edge = ESVEdge(Rng.RangeInt(0, 3));
+			const FZoneCoord B = FSVZoneGenerator::Neighbour(A, Edge);
+			const ESVEdge Back = FSVZoneGenerator::Opposite(Edge);
+	
+			FSVGenRequest RA = Request(WorldSeed, A, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
+			FSVGenRequest RB = Request(WorldSeed, B, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
+			// Every tenth pair has one side as a dead zone: borders must hold for those too.
+			if (S % 10 == 0)
+			{
+				RB.ForceDead = (S % 20 == 0) ? EDeadZone::Black : EDeadZone::Grey;
+			}
+			const FSVZoneLayout LA = FSVZoneGenerator::Generate(Data, RA);
+			const FSVZoneLayout LB = FSVZoneGenerator::Generate(Data, RB);
+			for (const FSVZoneLayout* L : { &LA, &LB })
+			{
+				TotalMs += L->GenerationMs;
+				WorstMs = FMath::Max(WorstMs, L->GenerationMs);
+				DeadZones += L->DeadZone != EDeadZone::None && L->AttemptsTried > 0 ? 1 : 0;
+				Retries += FMath::Max(0, L->AttemptsTried - 1);
+			}
+	
+			TArray<FSVCrossing> CA = LA.Crossings.FilterByPredicate([Edge](const FSVCrossing& C) { return C.Edge == Edge; });
+			TArray<FSVCrossing> CB = LB.Crossings.FilterByPredicate([Back](const FSVCrossing& C) { return C.Edge == Back; });
+			if (CA.Num() < 2)
+			{
+				Fail(S, FString::Printf(TEXT("only %d crossings"), CA.Num()));
+			}
+			if (CA.Num() != CB.Num())
+			{
+				Fail(S, TEXT("the two sides disagree on the number of crossings"));
+				continue;
+			}
+			const TArray<double> HA = FSVZoneGenerator::EdgeHeights(LA, Edge);
+			const TArray<double> HB = FSVZoneGenerator::EdgeHeights(LB, Back);
+			for (int32 K = 0; K < HA.Num(); ++K)
+			{
+				if (FMath::Abs(HA[K] - HB[K]) > G.BorderCliffMaxM + 1e-3)
+				{
+					Fail(S, FString::Printf(TEXT("cliff of %.2f m at %.0f m"), FMath::Abs(HA[K] - HB[K]), K * LA.CellM));
+					break;
+				}
+			}
+			for (int32 I = 0; I < CA.Num(); ++I)
+			{
+				const FSVCrossing& X = CA[I];
+				const FSVCrossing& Y = CB[I];
+				if (X.CenterM != Y.CenterM || X.HeightM != Y.HeightM || X.WidthM != Y.WidthM)
+				{
+					Fail(S, TEXT("crossing placement differs between the two sides"));
+					continue;
+				}
+				if (X.WidthM < 8.0)
+				{
+					Fail(S, TEXT("crossing narrower than 8 m"));
+				}
+				int32 Flat = 0;
+				for (int32 K = 0; K < HA.Num(); ++K)
+				{
+					if (FMath::Abs(K * LA.CellM - X.CenterM) <= X.WidthM * 0.5 + 1e-6)
+					{
+						++Flat;
+						if (FMath::Abs(HA[K] - HB[K]) > G.CrossingHeightToleranceM)
+						{
+							Fail(S, FString::Printf(TEXT("crossing at %.0f m: heights differ by %.2f m"), X.CenterM, FMath::Abs(HA[K] - HB[K])));
+							break;
+						}
+					}
+				}
+				if ((Flat - 1) * LA.CellM < 8.0)
+				{
+					Fail(S, FString::Printf(TEXT("crossing flat stretch only %.0f m"), (Flat - 1) * LA.CellM));
+				}
+				// Walkable and unblocked on both sides.
+				for (const FSVZoneLayout* L : { &LA, &LB })
+				{
+					const ESVEdge E = L == &LA ? Edge : Back;
+					const int32 K = FMath::RoundToInt(X.CenterM / L->CellM);
+					const int32 Idx = E == ESVEdge::South ? K : E == ESVEdge::North ? K + (L->N - 1) * L->N : E == ESVEdge::West ? K * L->N : (L->N - 1) + K * L->N;
+					if (!L->Reachable.IsValidIndex(Idx) || !L->Reachable[Idx])
+					{
+						Fail(S, FString::Printf(TEXT("crossing at %.0f m not reachable in zone %s"), X.CenterM, *L->Coord.ToString()));
+					}
+				}
+			}
+		}
+		Test.AddInfo(FString::Printf(TEXT("%d border pairs: %d rule failures, %d fallback dead zones, %d retries, mean %.1f ms, worst %.1f ms per zone"),
+			Seeds, Failures, DeadZones, Retries, TotalMs / (Seeds * 2), WorstMs));
+		Test.TestEqual(FString::Printf(TEXT("border rule failures across %d seeds at %.0f m"), Seeds, Data.Server.ZoneSizeMeters), Failures, 0);
+		Test.TestTrue(TEXT("worst generation inside the time budget"), WorstMs < G.TimeBudgetS * 1000.0);
+		return true;
+	}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorBordersTest, "SolarVoid.World.Generator.Borders1000", GenTestFlags)
 bool FSVGeneratorBordersTest::RunTest(const FString& Parameters)
 {
@@ -90,116 +207,20 @@ bool FSVGeneratorBordersTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const FSVGenerationSettings& G = Data.Zones.Generation;
-	constexpr int32 Seeds = 1000;
-	int32 Failures = 0;
-	int32 DeadZones = 0;
-	int32 Retries = 0;
-	double TotalMs = 0.0;
-	double WorstMs = 0.0;
-	auto Fail = [&](int32 SeedIndex, const FString& What)
+	return RunBorderPairs(*this, Data, 1000);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorBordersLargeTest, "SolarVoid.World.Generator.BordersLargeZones", GenTestFlags)
+bool FSVGeneratorBordersLargeTest::RunTest(const FString& Parameters)
+{
+	// M6.7: the same border rules hold in 1,000 m zones (GAME_SPEC 3.1 production size).
+	FSVGameData Data;
+	if (!LoadData(*this, Data))
 	{
-		if (++Failures <= 20)
-		{
-			AddError(FString::Printf(TEXT("seed %d: %s"), SeedIndex, *What));
-		}
-	};
-
-	for (int32 S = 0; S < Seeds; ++S)
-	{
-		FSVRandom Rng(SolarVoid::Seed::Mix(uint64(S) + 77));
-		const uint64 WorldSeed = Rng.NextU64();
-		const FZoneCoord A(Rng.RangeInt(-50, 50), Rng.RangeInt(-50, 50));
-		const ESVEdge Edge = ESVEdge(Rng.RangeInt(0, 3));
-		const FZoneCoord B = FSVZoneGenerator::Neighbour(A, Edge);
-		const ESVEdge Back = FSVZoneGenerator::Opposite(Edge);
-
-		FSVGenRequest RA = Request(WorldSeed, A, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
-		FSVGenRequest RB = Request(WorldSeed, B, Rng.RangeInt(1, 50), GenTypes[Rng.RangeInt(0, UE_ARRAY_COUNT(GenTypes) - 1)]);
-		// Every tenth pair has one side as a dead zone: borders must hold for those too.
-		if (S % 10 == 0)
-		{
-			RB.ForceDead = (S % 20 == 0) ? EDeadZone::Black : EDeadZone::Grey;
-		}
-		const FSVZoneLayout LA = FSVZoneGenerator::Generate(Data, RA);
-		const FSVZoneLayout LB = FSVZoneGenerator::Generate(Data, RB);
-		for (const FSVZoneLayout* L : { &LA, &LB })
-		{
-			TotalMs += L->GenerationMs;
-			WorstMs = FMath::Max(WorstMs, L->GenerationMs);
-			DeadZones += L->DeadZone != EDeadZone::None && L->AttemptsTried > 0 ? 1 : 0;
-			Retries += FMath::Max(0, L->AttemptsTried - 1);
-		}
-
-		TArray<FSVCrossing> CA = LA.Crossings.FilterByPredicate([Edge](const FSVCrossing& C) { return C.Edge == Edge; });
-		TArray<FSVCrossing> CB = LB.Crossings.FilterByPredicate([Back](const FSVCrossing& C) { return C.Edge == Back; });
-		if (CA.Num() < 2)
-		{
-			Fail(S, FString::Printf(TEXT("only %d crossings"), CA.Num()));
-		}
-		if (CA.Num() != CB.Num())
-		{
-			Fail(S, TEXT("the two sides disagree on the number of crossings"));
-			continue;
-		}
-		const TArray<double> HA = FSVZoneGenerator::EdgeHeights(LA, Edge);
-		const TArray<double> HB = FSVZoneGenerator::EdgeHeights(LB, Back);
-		for (int32 K = 0; K < HA.Num(); ++K)
-		{
-			if (FMath::Abs(HA[K] - HB[K]) > G.BorderCliffMaxM + 1e-3)
-			{
-				Fail(S, FString::Printf(TEXT("cliff of %.2f m at %.0f m"), FMath::Abs(HA[K] - HB[K]), K * LA.CellM));
-				break;
-			}
-		}
-		for (int32 I = 0; I < CA.Num(); ++I)
-		{
-			const FSVCrossing& X = CA[I];
-			const FSVCrossing& Y = CB[I];
-			if (X.CenterM != Y.CenterM || X.HeightM != Y.HeightM || X.WidthM != Y.WidthM)
-			{
-				Fail(S, TEXT("crossing placement differs between the two sides"));
-				continue;
-			}
-			if (X.WidthM < 8.0)
-			{
-				Fail(S, TEXT("crossing narrower than 8 m"));
-			}
-			int32 Flat = 0;
-			for (int32 K = 0; K < HA.Num(); ++K)
-			{
-				if (FMath::Abs(K * LA.CellM - X.CenterM) <= X.WidthM * 0.5 + 1e-6)
-				{
-					++Flat;
-					if (FMath::Abs(HA[K] - HB[K]) > G.CrossingHeightToleranceM)
-					{
-						Fail(S, FString::Printf(TEXT("crossing at %.0f m: heights differ by %.2f m"), X.CenterM, FMath::Abs(HA[K] - HB[K])));
-						break;
-					}
-				}
-			}
-			if ((Flat - 1) * LA.CellM < 8.0)
-			{
-				Fail(S, FString::Printf(TEXT("crossing flat stretch only %.0f m"), (Flat - 1) * LA.CellM));
-			}
-			// Walkable and unblocked on both sides.
-			for (const FSVZoneLayout* L : { &LA, &LB })
-			{
-				const ESVEdge E = L == &LA ? Edge : Back;
-				const int32 K = FMath::RoundToInt(X.CenterM / L->CellM);
-				const int32 Idx = E == ESVEdge::South ? K : E == ESVEdge::North ? K + (L->N - 1) * L->N : E == ESVEdge::West ? K * L->N : (L->N - 1) + K * L->N;
-				if (!L->Reachable.IsValidIndex(Idx) || !L->Reachable[Idx])
-				{
-					Fail(S, FString::Printf(TEXT("crossing at %.0f m not reachable in zone %s"), X.CenterM, *L->Coord.ToString()));
-				}
-			}
-		}
+		return false;
 	}
-	AddInfo(FString::Printf(TEXT("%d border pairs: %d rule failures, %d fallback dead zones, %d retries, mean %.1f ms, worst %.1f ms per zone"),
-		Seeds, Failures, DeadZones, Retries, TotalMs / (Seeds * 2), WorstMs));
-	TestEqual(TEXT("border rule failures across 1000 seeds"), Failures, 0);
-	TestTrue(TEXT("worst generation inside the time budget"), WorstMs < G.TimeBudgetS * 1000.0);
-	return true;
+	Data.Server.ZoneSizeMeters = 1000.0;
+	return RunBorderPairs(*this, Data, 150);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorFailuresTest, "SolarVoid.World.Generator.ForcedFailures", GenTestFlags)
@@ -382,4 +403,137 @@ bool FSVGeneratorAllTypesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorReferenceUnchangedTest, "SolarVoid.World.Generator.ReferenceSizeUnchanged", GenTestFlags)
+bool FSVGeneratorReferenceUnchangedTest::RunTest(const FString& Parameters)
+{
+	// M6.7 changed only zones above settlement_max_m: every zone of the prototype Region at 256 m must keep the layout it had
+	// before (client hashes of generation 1 with the data's world seed, recorded from an M6.6 run).
+	FSVGameData Data;
+	if (!LoadData(*this, Data))
+	{
+		return false;
+	}
+	Data.Server.ZoneSizeMeters = 256.0;
+	const TPair<FZoneCoord, uint64> Known[] =
+	{
+		{ FZoneCoord(0, 0), 0x8df7f0a9ea0590acull },
+		{ FZoneCoord(0, 1), 0x01933633ee2ac518ull },
+		{ FZoneCoord(0, 2), 0xb7c1744cab06ae84ull },
+		{ FZoneCoord(0, 3), 0x9c53e864644a7a45ull },
+		{ FZoneCoord(0, 4), 0x1e8cfdfe4241b040ull },
+		{ FZoneCoord(1, 0), 0x9b31da360be37701ull },
+		{ FZoneCoord(1, 1), 0xd0261bf8d0c0f4adull },
+		{ FZoneCoord(1, 2), 0xa7cbf7f93502d23bull },
+		{ FZoneCoord(1, 3), 0xb418a19a4524d236ull },
+		{ FZoneCoord(1, 4), 0x13923fb9065db6c6ull },
+		{ FZoneCoord(2, 0), 0x70d890c4db1fb94bull },
+		{ FZoneCoord(2, 1), 0xa38e58fb41c70f42ull },
+		{ FZoneCoord(2, 2), 0x74141aaf362e3682ull },
+		{ FZoneCoord(2, 3), 0x35d5f9eebf1d1cbbull },
+		{ FZoneCoord(2, 4), 0x64942119dd1b36ffull },
+		{ FZoneCoord(3, 0), 0xd4b2d46a8f5ee8feull },
+		{ FZoneCoord(3, 1), 0xe18e9374e75e1de6ull },
+		{ FZoneCoord(3, 2), 0xff4695f546730915ull },
+		{ FZoneCoord(3, 3), 0x5e0a8e9a6e8447d9ull },
+		{ FZoneCoord(3, 4), 0x0c91ad83be6b1399ull },
+		{ FZoneCoord(4, 0), 0x3a2d0a62d2523311ull },
+		{ FZoneCoord(4, 1), 0x2b41e99c371c0b46ull },
+		{ FZoneCoord(4, 2), 0x6cada37d358fa7feull },
+		{ FZoneCoord(4, 3), 0xfbaf7518a905fcc2ull },
+		{ FZoneCoord(4, 4), 0x94dfd6b64eafd10aull },
+	};
+	for (const TPair<FZoneCoord, uint64>& K : Known)
+	{
+		const FName Type = Data.Region.TypeAt(K.Key);
+		bool bFound = false;
+		uint64 First = 0;
+		// The server may have used a later attempt; the client replays the one it was told.
+		for (int32 Attempt = 0; Attempt < Data.Zones.Generation.MaxAttempts && !bFound; ++Attempt)
+		{
+			FSVGenRequest Req = Request(Data.Server.WorldSeed, K.Key, 1, Type);
+			Req.bServerContent = false;
+			Req.ReplayAttempt = Attempt;
+			const uint64 Hash = FSVZoneGenerator::Generate(Data, Req).VisualHash;
+			First = Attempt == 0 ? Hash : First;
+			bFound = Hash == K.Value;
+		}
+		TestTrue(FString::Printf(TEXT("zone %s (%s) keeps its 256 m layout %016llx (attempt 0 now gives %016llx)"), *K.Key.ToString(), *Type.ToString(), K.Value, First), bFound);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSVGeneratorLargeZonesTest, "SolarVoid.World.Generator.LargeZones", GenTestFlags)
+bool FSVGeneratorLargeZonesTest::RunTest(const FString& Parameters)
+{
+	// M6.7 (owner ruling): in a 1,000 m zone the settlement is a dense cluster in the middle, scaled up, with roads out to the
+	// crossings and countryside round it (farmhouses, trees, fields, loot).
+	FSVGameData Data;
+	if (!LoadData(*this, Data))
+	{
+		return false;
+	}
+	FSVGameData Small = Data;
+	Data.Server.ZoneSizeMeters = 1000.0;
+	const FSVGenerationSettings& G = Data.Zones.Generation;
+	const double S = G.SettlementMaxM;
+	const double Lo = (1000.0 - S) * 0.5;
+	const double Hi = (1000.0 + S) * 0.5;
+	constexpr int32 Seeds = 8;
+	for (const FName Type : { FName(TEXT("town")), FName(TEXT("city")), FName(TEXT("industrial")), FName(TEXT("military")), FName(TEXT("rural")), FName(TEXT("wilderness")) })
+	{
+		const FSVZoneTypeDef* Def = Data.Zones.FindType(Type);
+		if (!TestNotNull(TEXT("type"), Def))
+		{
+			continue;
+		}
+		int32 Dead = 0, InTown = 0, OutTown = 0, SmallBuildings = 0, Loot = 0, SmallLoot = 0, People = 0, PeopleInTown = 0, Trees = 0;
+		double WorstMs = 0.0, WorstMb = 0.0;
+		for (int32 K = 0; K < Seeds; ++K)
+		{
+			FSVRandom Rng(SolarVoid::Seed::Mix(uint64(K) * 13 + 3));
+			const FSVGenRequest Req = Request(Rng.NextU64(), FZoneCoord(Rng.RangeInt(-20, 20), Rng.RangeInt(-20, 20)), Rng.RangeInt(1, 30), Type);
+			const FSVZoneLayout L = FSVZoneGenerator::Generate(Data, Req);
+			const FSVZoneLayout L2 = FSVZoneGenerator::Generate(Data, Req);
+			const FSVZoneLayout LS = FSVZoneGenerator::Generate(Small, Req);
+			TestEqual(FString::Printf(TEXT("%s seed %d: same request, same 1,000 m layout"), *Type.ToString(), K), L.VisualHash, L2.VisualHash);
+			Dead += L.DeadZone != EDeadZone::None ? 1 : 0;
+			WorstMs = FMath::Max(WorstMs, L.GenerationMs);
+			WorstMb = FMath::Max(WorstMb, L.ApproxBytes() / (1024.0 * 1024.0));
+			for (const FSVBuilding& B : L.Buildings)
+			{
+				const FVector2D Mid = B.Origin + FVector2D(B.SizeX, B.SizeY) * G.SupportCellM * 0.5;
+				(Mid.X >= Lo && Mid.X <= Hi && Mid.Y >= Lo && Mid.Y <= Hi ? InTown : OutTown) += 1;
+			}
+			SmallBuildings += LS.Buildings.Num();
+			Loot += L.LootContainers.Num();
+			SmallLoot += LS.LootContainers.Num();
+			for (const FSVMarker& M : L.SpawnPoints)
+			{
+				if (M.Kind == TEXT("person"))
+				{
+					++People;
+					PeopleInTown += (M.Location.X >= Lo && M.Location.X <= Hi && M.Location.Y >= Lo && M.Location.Y <= Hi) ? 1 : 0;
+				}
+			}
+			Trees += L.Props.FilterByPredicate([](const FSVBox& B) { return B.Visual == TEXT("prop_tree"); }).Num();
+		}
+		AddInfo(FString::Printf(TEXT("%s at 1,000 m over %d seeds: buildings %d in the settlement square, %d outside (256 m: %d); loot %d (256 m: %d); people %d in town of %d; trees %d; worst %.0f ms, %.1f MB; dead %d"),
+			*Type.ToString(), Seeds, InTown, OutTown, SmallBuildings, Loot, SmallLoot, PeopleInTown, People, Trees, WorstMs, WorstMb, Dead));
+		TestEqual(Type.ToString() + TEXT(": no 1,000 m zone fell back to a dead zone"), Dead, 0);
+		TestTrue(Type.ToString() + TEXT(": the settlement is scaled up (at least twice the 256 m buildings in its square)"), InTown >= SmallBuildings * 2);
+		TestTrue(Type.ToString() + TEXT(": more loot than at 256 m"), Loot > SmallLoot * 2);
+		if (Def->Gen.FarmhousesPerKm2 >= 3.0)
+		{
+			TestTrue(Type.ToString() + TEXT(": farmhouses out in the countryside"), OutTown >= Seeds);
+		}
+		if (People > 50)
+		{
+			const double Share = double(PeopleInTown) / People;
+			TestTrue(FString::Printf(TEXT("%s: most people live in the settlement (%.0f%%)"), *Type.ToString(), Share * 100.0), Share > G.SettlementPopulationShare - 0.15);
+		}
+		TestTrue(Type.ToString() + TEXT(": generation inside the time budget"), WorstMs < G.TimeBudgetS * 1000.0);
+		TestTrue(Type.ToString() + TEXT(": layout inside the memory budget"), WorstMb < G.MemoryBudgetMB);
+	}
+	return true;
+}
 #endif

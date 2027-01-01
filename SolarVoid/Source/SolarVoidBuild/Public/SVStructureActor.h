@@ -27,7 +27,17 @@ struct SOLARVOIDBUILD_API FSVPieceRep : public FFastArraySerializerItem
 	/** Health 0..255 of full. */
 	UPROPERTY() uint8 Health = 255;
 
-	FTransform Transform() const { return FTransform(FRotator(0.0, Yaw * 90.0, 0.0), Location); }
+	/**
+	 * Location rounded to 0.1 cm the way FVector_NetQuantize10 sends it, so the server's own shapes sit exactly where every
+	 * client's do (without this, a piece within 0.05 cm of a half centimetre hashed differently on the server now and then).
+	 */
+	FTransform Transform() const
+	{
+		// Half away from zero, as the engine's WriteQuantizedVector does.
+		auto Q = [](double V) { return double(int64(V * 10.0 + FMath::Sign(V) * 0.5)) / 10.0; };
+		const FVector Sent(Q(Location.X), Q(Location.Y), Q(Location.Z));
+		return FTransform(FRotator(0.0, Yaw * 90.0, 0.0), Sent);
+	}
 
 	void PostReplicatedAdd(const struct FSVPieceList& List);
 	void PostReplicatedChange(const struct FSVPieceList& List);

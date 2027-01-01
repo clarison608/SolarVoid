@@ -41,3 +41,25 @@ Open problems that are worked around or intermittent. Add an entry when a proble
   game bug.
 - **Fix when it recurs:** clear Echoes near the clients at the start of the Build test (as the Arsenal and Craft tests do
   by teleporting first), or turn Echo spawning off for that run.
+- **M6.7:** recurred once (a profiled run). The Build check now kills Echoes within 50 m of each waiting client every 5 s
+  (`sv.Life.ClearEchoes x y radius_m`, test only) until the blast check. Delete this entry if it does not recur.
+
+## 4. The Build test's client frame budget is broken by a garbage collection now and then
+
+- **Seen:** M6.7 regressions, 2 runs of 5: a client's "longest frame while structures changed" was 51.1 and 53.2 ms
+  (budget 50); the server and the other client were fine. A profiled run shows both frames over 50 ms on the clients
+  were one garbage collection: about 44 ms of reachability marking in one frame (`GC Mark Time`), although incremental
+  GC is on.
+- **Cause (not found):** why that collection ran its marking in one frame instead of 3 ms slices. M6.7 adds components
+  (ground tiles: 16 per 256 m zone instead of 1; shape components split at 400 bodies), which may have made it longer.
+- **Leads:** check whether it is a full (non-incremental) collection forced by something (level streaming, a purge, the
+  engine's object-count trigger); `gc.TimeBetweenPurgingPendingKillObjects`; count UObjects before and after M6.7.
+
+## 5. The Vehicle test's car is sometimes stopped by a parked vehicle
+
+- **Seen:** M6.7 regressions, 2 runs of 5 (then 3 passes in a row): step 7, the car crashed at 9-15 m/s on its way to the
+  Faint and stayed pinned. Parked vehicles' types come from the server's secret seed, so which spots hold a car changes
+  from run to run.
+- **Done:** the car backs off for 1.5 s when pinned for 2 s; `SVVehicleCrash` now logs what the server's wall check
+  meets ahead (actor, component, point), to confirm the obstacle next time.
+- **Fix when it recurs:** clear vehicles near the ram path first (as the test clears Echoes), or pick a path with no spots.

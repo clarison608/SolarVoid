@@ -1111,6 +1111,8 @@ FString ASVGameMode::AdminGoToPlot(const FString& Target, double OffsetXM)
 	Blockers.AddObjectTypesToQuery(ECC_WorldStatic);
 	Blockers.AddObjectTypesToQuery(ECC_WorldDynamic);
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(SVAdminGoToPlot), false, Body);
+	// M6.7: the clear-spot checks need the zone's shapes, which exist only near players.
+	Zones->BuildZoneNow(Zone);
 	for (const int32 Plot : Order)
 	{
 		const FVector2D Centre = SolarVoid::BuildRules::PlotBoundsM(Data.Building, SizeM, Plot).GetCenter();

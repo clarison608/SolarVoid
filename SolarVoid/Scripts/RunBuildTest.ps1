@@ -14,7 +14,7 @@
 #     is 33 ms average), each client's longest such frame under 50 ms, debris on a client never above building.json
 #     client_max_debris, and each client's average download under 256 kbps.
 #   Scripts\RunBuildTest.ps1
-param([switch]$KeepLogs)
+param([switch]$KeepLogs, [switch]$Profile)   # -Profile: the engine logs its stat tree for every frame over 50 ms
 . "$PSScriptRoot\Common.ps1"
 
 $AccountsDir = Join-Path $LogDir 'Build_Accounts'
@@ -46,7 +46,7 @@ try {
         $Log = Join-Path $LogDir "Build_Client$I.log"
         Remove-Item $Log -ErrorAction SilentlyContinue
         $ClientArgs = @($UProject, "127.0.0.1:$($Port)?SVAccount=netc$I", '-game', '-nullrhi', '-nosound', '-unattended', "-abslog=$Log",
-            '-SVNetCheck', '-SVNetCheckRemotes=0', '-SVNetCheckBuild', '-SVNetCheckTimeout=600', '-SVBlockHashLog')
+            '-SVNetCheck', '-SVNetCheckRemotes=0', '-SVNetCheckBuild', '-SVNetCheckTimeout=600', '-SVBlockHashLog') + $(if ($Profile) { @('-ExecCmds="t.HitchFrameTimeThreshold 50,stat dumphitches"') } else { @() })
         $P = Start-Process -FilePath $EditorCmd -ArgumentList $ClientArgs -PassThru -WindowStyle Hidden
         $script:Spawned += $P
         [pscustomobject]@{ Index = $I; Log = $Log; Proc = $P }

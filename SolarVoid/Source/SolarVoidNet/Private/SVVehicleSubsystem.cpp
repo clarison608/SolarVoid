@@ -1,5 +1,6 @@
 #include "SVVehicleSubsystem.h"
 
+#include "SVSaveFile.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -50,7 +51,7 @@ void USVVehicleSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		BuiltHandle = Zones->OnZoneBuilt.AddUObject(this, &USVVehicleSubsystem::OnZoneBuilt);
 		CollapsedHandle = Zones->OnZoneCollapsed.AddUObject(this, &USVVehicleSubsystem::OnZoneCollapsed);
 	}
-	InWorld.GetTimerManager().SetTimer(SaveTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Save(); }), SaveEveryS, true);
+	InWorld.GetTimerManager().SetTimer(SaveTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Save(true); }), SaveEveryS, true);
 }
 
 void USVVehicleSubsystem::Deinitialize()
@@ -130,16 +131,24 @@ void USVVehicleSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 		S.Litres = Kept ? *Kept : double(Rng.RangeInt(V.StationFuelL.Min, V.StationFuelL.Max));
 	}
 
-	int32 Count = 0;
+	// M6.7: vehicles are spawned a few per frame (a 1,000 m town has dozens).
+	struct FPendingCar
+	{
+		FName Type;
+		FVector Feet;
+		double Yaw = 0.0;
+		double Health = 0.0;
+		double Fuel = 0.0;
+		int32 Plates = 0;
+		bool bWrecked = false;
+		TArray<FSVItemStack> Trunk;
+	};
+	TSharedRef<TArray<FPendingCar>> Cars = MakeShared<TArray<FPendingCar>>();
 	if (bUseSave)
 	{
 		for (const FSavedVehicle& S : SavedZone->Vehicles)
 		{
-			if (SpawnVehicle(S.Type, S.Location, S.Yaw, S.Health, S.Fuel, S.Plates, S.bWrecked, S.Trunk))
-			{
-				++Count;
-				++Restored;
-			}
+			Cars->Add({ S.Type, S.Location, S.Yaw, S.Health, S.Fuel, S.Plates, S.bWrecked, S.Trunk });
 		}
 	}
 	else if (State->DeadZone == EDeadZone::None)
@@ -168,18 +177,43 @@ void USVVehicleSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 				Trunk.Add(Stack);
 			}
 			const FVector Feet = Origin + (Spot.Center - FVector(0.0, 0.0, Spot.HalfExtent.Z)) * CmPerM;
-			if (SpawnVehicle(Type, Feet, Spot.Rotation.Yaw, Health, Fuel, 0, false, Trunk))
-			{
-				++Count;
-				++Spawned;
-			}
+			Cars->Add({ Type, Feet, Spot.Rotation.Yaw, Health, Fuel, 0, false, MoveTemp(Trunk) });
 		}
 	}
 	Saved.FindOrAdd(Coord).Generation = State->Generation;
-	Saved[Coord].Vehicles.Reset(); // the actors hold them now
+	Saved[Coord].Vehicles.Reset(); // the actors hold them now (the queue flushes before any save)
 	Saved[Coord].Stations.Reset();
-	UE_LOG(LogSolarVoidNet, Log, TEXT("SVVehicles: zone %s gen %d: %d vehicle(s) %s, %d gas station(s)"), *Coord.ToString(), State->Generation, Count,
-		bUseSave ? TEXT("restored") : TEXT("placed"), Layout->FuelStations.Num());
+	const int32 Generation = State->Generation;
+	const int32 StationCount = Layout->FuelStations.Num();
+	TSharedRef<int32> Next = MakeShared<int32>(0);
+	TSharedRef<int32> Count = MakeShared<int32>(0);
+	TWeakObjectPtr<USVVehicleSubsystem> WeakThis(this);
+	Zones->QueueSwapWork(TEXT("vehicles"), [WeakThis, Coord, Generation, Cars, Next, Count, bUseSave, StationCount]() -> bool
+	{
+		USVVehicleSubsystem* Self = WeakThis.Get();
+		const USVZoneManagerSubsystem* Z = Self ? Self->GetWorld()->GetSubsystem<USVZoneManagerSubsystem>() : nullptr;
+		const FSVZoneRuntimeState* Now = Z ? Z->GetZoneState(Coord) : nullptr;
+		if (!Now || Now->Generation != Generation)
+		{
+			return true;
+		}
+		for (int32 K = 0; K < 4 && *Next < Cars->Num(); ++K, ++*Next)
+		{
+			const FPendingCar& C = (*Cars)[*Next];
+			if (Self->SpawnVehicle(C.Type, C.Feet, C.Yaw, C.Health, C.Fuel, C.Plates, C.bWrecked, C.Trunk))
+			{
+				++*Count;
+				++(bUseSave ? Self->Restored : Self->Spawned);
+			}
+		}
+		if (*Next < Cars->Num())
+		{
+			return false;
+		}
+		UE_LOG(LogSolarVoidNet, Log, TEXT("SVVehicles: zone %s gen %d: %d vehicle(s) %s, %d gas station(s)"), *Coord.ToString(), Generation, *Count,
+			bUseSave ? TEXT("restored") : TEXT("placed"), StationCount);
+		return true;
+	});
 }
 
 void USVVehicleSubsystem::OnZoneCollapsed(const FZoneCoord& Coord)
@@ -318,11 +352,20 @@ TMap<FZoneCoord, USVVehicleSubsystem::FSavedZone> USVVehicleSubsystem::Gather() 
 	return Out;
 }
 
-void USVVehicleSubsystem::Save() const
+void USVVehicleSubsystem::Save(bool bPeriodic) const
 {
 	if (!bServer || !bLoaded)
 	{
 		return;
+	}
+	// M6.7: vehicles still queued to spawn would be missing from the save (the timer's save waits for the queue instead).
+	if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
+	{
+		if (bPeriodic && Zones->HasSwapWork())
+		{
+			return;
+		}
+		Zones->FlushSwapWork();
 	}
 	const TMap<FZoneCoord, FSavedZone> All = Gather();
 	int32 VehicleCount = 0;
@@ -367,13 +410,17 @@ void USVVehicleSubsystem::Save() const
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetNumberField(TEXT("version"), 1);
 	Root->SetArrayField(TEXT("zones"), ZoneValues);
-	FString Text;
-	FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Text));
 	const FString Path = SavePath();
-	const FString Temp = Path + TEXT(".tmp");
-	if (!FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) || !IFileManager::Get().Move(*Path, *Temp, true, true))
+	if (bPeriodic)
 	{
-		UE_LOG(LogSolarVoidNet, Warning, TEXT("Could not save vehicles to %s"), *Path);
+		SolarVoid::SaveFile::WriteAsync(Path, Root);
+		return;
+	}
+	SolarVoid::SaveFile::WaitForWrites();
+	FString Error;
+	if (!SolarVoid::SaveFile::Write(Path, Root, Error))
+	{
+		UE_LOG(LogSolarVoidNet, Warning, TEXT("Could not save vehicles to %s: %s"), *Path, *Error);
 	}
 }
 

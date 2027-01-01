@@ -24,6 +24,13 @@ public:
 
 	/** A zone's walkable state changed. Layout null, or bOpen false, closes the zone. */
 	void SetZone(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayout> Layout, bool bOpen);
+	/**
+	 * M6.7: SetZone without the coarse graph (the expensive part in a 1,000 m zone); returns the coarse rows left to rebuild
+	 * with RebuildCoarseRows, a band at a time. Until then paths treat the zone as they did before.
+	 */
+	FIntRect SetZoneDeferred(const FZoneCoord& Coord, TSharedPtr<const FSVZoneLayout> Layout, bool bOpen);
+	/** Rebuilds coarse rows FromRow..ToRow of Range (inclusive). */
+	void RebuildCoarseRows(const FIntRect& Range, int32 FromRow, int32 ToRow);
 	bool IsZoneOpen(const FZoneCoord& Coord) const;
 	/**
 	 * Structures changed in an open zone (GAME_SPEC 9.2: navigation follows built and destroyed structures). Boxes are

@@ -532,7 +532,17 @@ void ASVVehicle::ServerAccept(const FState& S, double Now)
 		const double Damage = SolarVoid::Vehicles::CrashDamage(V, FMath::Abs(OldSpeed) * FMath::Clamp(Impact / FMath::Max(0.1, FMath::Abs(OldSpeed)), 0.0, 1.0));
 		if (Damage > 0.0)
 		{
-			UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVVehicleCrash: %s at %.1f m/s lost %.1f m/s: %.0f damage"), *GetName(), OldSpeed, Lost, Damage);
+			// What it ran into: the server's wall check 1.5 m on along the way it was going.
+			FString What = TEXT("nothing found");
+			FHitResult Wall;
+			const FVector Ahead = S.Location + FRotator(0.0, S.Yaw, 0.0).Vector() * FMath::Sign(OldSpeed) * 150.0;
+			if (WallBetween(S.Location, Ahead, S.Yaw, Wall))
+			{
+				What = FString::Printf(TEXT("%s.%s at %s, normal %s"), Wall.GetActor() ? *Wall.GetActor()->GetName() : TEXT("?"), Wall.GetComponent() ? *Wall.GetComponent()->GetName() : TEXT("?"),
+					*Wall.ImpactPoint.ToCompactString(), *Wall.ImpactNormal.ToCompactString());
+			}
+			UE_LOG(LogSolarVoidPlayer, Log, TEXT("SVVehicleCrash: %s at %.1f m/s lost %.1f m/s: %.0f damage (at %s; ahead: %s)"), *GetName(), OldSpeed, Lost, Damage,
+				*S.Location.ToCompactString(), *What);
 			ServerTakeDamage(Damage, FString::Printf(TEXT("Crashed a %s"), *Type->Name.ToLower()));
 		}
 	}

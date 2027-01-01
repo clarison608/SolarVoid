@@ -134,6 +134,16 @@ namespace
 		int32 N = 0;
 		FEdgeInfo Edges[4];
 		TArray<FRect> Keepouts;
+		/** M6.7: a zone larger than the settlement square gets its settlement in the middle and countryside round it. */
+		bool bLarge = false;
+		/** Where the settlement goes: the central square in a large zone, else the whole zone. */
+		FRect Settle;
+		/** Settlement counts are multiplied by this (the square's area over the reference zone's). */
+		double Scale = 1.0;
+
+		int32 Scaled(int32 Count) const { return bLarge ? FMath::RoundToInt(Count * Scale) : Count; }
+		bool InSettlement(double X, double Y, double Pad = 0.0) const { return bLarge && Settle.Contains(X, Y, Pad); }
+		double OutskirtKm2() const { return bLarge ? (Size * Size - (Settle.X1 - Settle.X0) * (Settle.Y1 - Settle.Y0)) / 1.0e6 : 0.0; }
 
 		FGenContext(const FSVGameData& InData, const FSVGenRequest& InReq)
 			: Data(InData), G(InData.Zones.Generation), Req(InReq)
@@ -141,6 +151,10 @@ namespace
 			Size = Data.Server.ZoneSizeMeters;
 			Cell = G.CellSizeM;
 			N = FMath::RoundToInt(Size / Cell) + 1;
+			const double S = G.SettlementMaxM;
+			bLarge = S > 0.0 && Size > S + 1e-6;
+			Settle = bLarge ? FRect{ (Size - S) * 0.5, (Size - S) * 0.5, (Size + S) * 0.5, (Size + S) * 0.5 } : FRect{ 0.0, 0.0, Size, Size };
+			Scale = bLarge ? FMath::Square(S / G.ReferenceZoneM) : 1.0;
 			for (int32 E = 0; E < 4; ++E)
 			{
 				const ESVEdge Edge = ESVEdge(E);
@@ -482,7 +496,7 @@ namespace
 			return Segments;
 		}
 		const FSVGenerationSettings& G = C.G;
-		const double Jitter = G.HubJitterFraction * C.Size;
+		const double Jitter = G.HubJitterFraction * (C.bLarge ? C.Settle.X1 - C.Settle.X0 : C.Size);
 		const FVector2D Hub(C.Size * 0.5 + RandRange(Rng, -Jitter, Jitter), C.Size * 0.5 + RandRange(Rng, -Jitter, Jitter));
 
 		TArray<FVector2D> Targets;
@@ -494,9 +508,22 @@ namespace
 			Targets.Add(Inner);
 		}
 		const double Margin = G.CornerMarginM;
-		for (int32 K = L.Crossings.Num(); K < Streets; ++K)
+		if (!C.bLarge)
 		{
-			Targets.Add(FVector2D(RandRange(Rng, Margin, C.Size - Margin), RandRange(Rng, Margin, C.Size - Margin)));
+			for (int32 K = L.Crossings.Num(); K < Streets; ++K)
+			{
+				Targets.Add(FVector2D(RandRange(Rng, Margin, C.Size - Margin), RandRange(Rng, Margin, C.Size - Margin)));
+			}
+		}
+		else
+		{
+			// M6.7: dead-end streets stay in the settlement; there are more of them in a bigger settlement.
+			const int32 DeadEnds = FMath::RoundToInt(FMath::Max(0, Streets - L.Crossings.Num()) * FMath::Sqrt(C.Scale));
+			const double In = 20.0;
+			for (int32 K = 0; K < DeadEnds; ++K)
+			{
+				Targets.Add(FVector2D(RandRange(Rng, C.Settle.X0 + In, C.Settle.X1 - In), RandRange(Rng, C.Settle.Y0 + In, C.Settle.Y1 - In)));
+			}
 		}
 		for (const FVector2D& Target : Targets)
 		{
@@ -651,6 +678,69 @@ namespace
 		}
 	}
 
+	/** Places a building on rect R if the spot is free, dry, off roads and flat enough; adds its foundation (and rubble if cut). */
+	bool PlaceBuildingAt(const FGenContext& C, FSVZoneLayout& L, FSVBuilding& Building, const FRect& R, ESVEdge CutEdge, uint64 BuildSeed, TArray<FRect>& Taken)
+	{
+		const FSVGenerationSettings& G = C.G;
+		bool bOk = true;
+		for (const FRect& Other : Taken)
+		{
+			bOk &= !R.Overlaps(Other, G.BuildingGapM);
+		}
+		for (const FRect& Keepout : C.Keepouts)
+		{
+			bOk &= !R.Overlaps(Keepout, 0.0);
+		}
+		if (!bOk)
+		{
+			return false;
+		}
+		// Ground under the part inside the zone: no road, no water, flat enough.
+		double MinH = TNumericLimits<double>::Max();
+		double MaxH = -TNumericLimits<double>::Max();
+		const int32 I0 = FMath::Max(0, FMath::FloorToInt(R.X0 / C.Cell));
+		const int32 I1 = FMath::Min(C.N - 1, FMath::CeilToInt(R.X1 / C.Cell));
+		const int32 J0 = FMath::Max(0, FMath::FloorToInt(R.Y0 / C.Cell));
+		const int32 J1 = FMath::Min(C.N - 1, FMath::CeilToInt(R.Y1 / C.Cell));
+		for (int32 J = J0; J <= J1 && bOk; ++J)
+		{
+			for (int32 I = I0; I <= I1 && bOk; ++I)
+			{
+				const int32 Idx = I + J * C.N;
+				bOk = !L.Road[Idx] && !L.IsWater(I, J);
+				MinH = FMath::Min(MinH, double(L.Heights[Idx]));
+				MaxH = FMath::Max(MaxH, double(L.Heights[Idx]));
+			}
+		}
+		if (!bOk || MaxH - MinH > G.MaxBuildingSlopeM)
+		{
+			return false;
+		}
+
+		Building.Origin = FVector2D(R.X0, R.Y0);
+		Building.BaseM = MaxH;
+		BuildCells(C, Building, CutEdge);
+		const int32 Index = L.Buildings.Add(MoveTemp(Building));
+		Taken.Add(R);
+
+		// Foundation slab down to the lowest ground under the building.
+		const double FX0 = FMath::Max(R.X0, 0.0);
+		const double FX1 = FMath::Min(R.X1, C.Size);
+		const double FY0 = FMath::Max(R.Y0, 0.0);
+		const double FY1 = FMath::Min(R.Y1, C.Size);
+		const double Bottom = MinH - 0.5;
+		FSVBox& Foundation = L.Props.AddDefaulted_GetRef();
+		Foundation.Center = FVector((FX0 + FX1) * 0.5, (FY0 + FY1) * 0.5, (Bottom + MaxH) * 0.5);
+		Foundation.HalfExtent = FVector((FX1 - FX0) * 0.5, (FY1 - FY0) * 0.5, (MaxH - Bottom) * 0.5);
+		Foundation.Visual = FName(*FString::Printf(TEXT("building_%s"), *L.Buildings[Index].Material.ToString()));
+
+		if (L.Buildings[Index].bCut)
+		{
+			BuildRubble(C, L, Index, BuildSeed);
+		}
+		return true;
+	}
+
 	/** Places buildings on plots (GAME_SPEC 4.3 steps 4-5). Returns building rectangles for later steps. */
 	TArray<FRect> BuildBuildings(const FGenContext& C, FSVZoneLayout& L, uint64 BuildSeed, const FSVZoneGenParams& P)
 	{
@@ -658,7 +748,8 @@ namespace
 		const double SC = G.SupportCellM;
 		FSVRandom Rng(BuildSeed);
 		TArray<FRect> Taken;
-		const int32 Count = Rng.RangeInt(P.Buildings.Min, P.Buildings.Max);
+		const int32 BaseCount = Rng.RangeInt(P.Buildings.Min, P.Buildings.Max);
+		const int32 Count = C.Scaled(BaseCount);
 		for (int32 B = 0; B < Count && !P.Materials.IsEmpty(); ++B)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
@@ -668,7 +759,8 @@ namespace
 				Building.SizeY = Rng.RangeInt(P.FootprintCells.Min, P.FootprintCells.Max);
 				Building.Floors = Rng.RangeInt(P.Floors.Min, P.Floors.Max);
 				Building.Material = P.Materials[Rng.RangeInt(0, P.Materials.Num() - 1)];
-				Building.bCut = Rng.NextUnit() < P.CutBuildingChance;
+				// M6.7: the extra buildings of a large settlement stand in the middle, so none of them is cut.
+				Building.bCut = Rng.NextUnit() < P.CutBuildingChance && B < BaseCount;
 				const double W = Building.SizeX * SC;
 				const double D = Building.SizeY * SC;
 				ESVEdge CutEdge = ESVEdge::South;
@@ -696,69 +788,24 @@ namespace
 					{
 						continue;
 					}
-					R.X0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - W)) / C.Cell) * C.Cell;
-					R.Y0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - D)) / C.Cell) * C.Cell;
+					if (!C.bLarge)
+					{
+						R.X0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - W)) / C.Cell) * C.Cell;
+						R.Y0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - D)) / C.Cell) * C.Cell;
+					}
+					else
+					{
+						R.X0 = FMath::RoundToDouble((C.Settle.X0 + Rng.NextUnit() * (C.Settle.X1 - C.Settle.X0 - W)) / C.Cell) * C.Cell;
+						R.Y0 = FMath::RoundToDouble((C.Settle.Y0 + Rng.NextUnit() * (C.Settle.Y1 - C.Settle.Y0 - D)) / C.Cell) * C.Cell;
+					}
 					R.X1 = R.X0 + W;
 					R.Y1 = R.Y0 + D;
 				}
 
-				bool bOk = true;
-				for (const FRect& Other : Taken)
+				if (PlaceBuildingAt(C, L, Building, R, CutEdge, BuildSeed, Taken))
 				{
-					bOk &= !R.Overlaps(Other, G.BuildingGapM);
+					break;
 				}
-				for (const FRect& Keepout : C.Keepouts)
-				{
-					bOk &= !R.Overlaps(Keepout, 0.0);
-				}
-				if (!bOk)
-				{
-					continue;
-				}
-				// Ground under the part inside the zone: no road, no water, flat enough.
-				double MinH = TNumericLimits<double>::Max();
-				double MaxH = -TNumericLimits<double>::Max();
-				const int32 I0 = FMath::Max(0, FMath::FloorToInt(R.X0 / C.Cell));
-				const int32 I1 = FMath::Min(C.N - 1, FMath::CeilToInt(R.X1 / C.Cell));
-				const int32 J0 = FMath::Max(0, FMath::FloorToInt(R.Y0 / C.Cell));
-				const int32 J1 = FMath::Min(C.N - 1, FMath::CeilToInt(R.Y1 / C.Cell));
-				for (int32 J = J0; J <= J1 && bOk; ++J)
-				{
-					for (int32 I = I0; I <= I1 && bOk; ++I)
-					{
-						const int32 Idx = I + J * C.N;
-						bOk = !L.Road[Idx] && !L.IsWater(I, J);
-						MinH = FMath::Min(MinH, double(L.Heights[Idx]));
-						MaxH = FMath::Max(MaxH, double(L.Heights[Idx]));
-					}
-				}
-				if (!bOk || MaxH - MinH > G.MaxBuildingSlopeM)
-				{
-					continue;
-				}
-
-				Building.Origin = FVector2D(R.X0, R.Y0);
-				Building.BaseM = MaxH;
-				BuildCells(C, Building, CutEdge);
-				const int32 Index = L.Buildings.Add(MoveTemp(Building));
-				Taken.Add(R);
-
-				// Foundation slab down to the lowest ground under the building.
-				const double FX0 = FMath::Max(R.X0, 0.0);
-				const double FX1 = FMath::Min(R.X1, C.Size);
-				const double FY0 = FMath::Max(R.Y0, 0.0);
-				const double FY1 = FMath::Min(R.Y1, C.Size);
-				const double Bottom = MinH - 0.5;
-				FSVBox& Foundation = L.Props.AddDefaulted_GetRef();
-				Foundation.Center = FVector((FX0 + FX1) * 0.5, (FY0 + FY1) * 0.5, (Bottom + MaxH) * 0.5);
-				Foundation.HalfExtent = FVector((FX1 - FX0) * 0.5, (FY1 - FY0) * 0.5, (MaxH - Bottom) * 0.5);
-				Foundation.Visual = FName(*FString::Printf(TEXT("building_%s"), *L.Buildings[Index].Material.ToString()));
-
-				if (L.Buildings[Index].bCut)
-				{
-					BuildRubble(C, L, Index, BuildSeed);
-				}
-				break;
 			}
 		}
 		return Taken;
@@ -782,14 +829,19 @@ namespace
 		const FSVGenerationSettings& G = C.G;
 		FSVRandom Rng(PropSeed);
 
-		const int32 Trees = Rng.RangeInt(P.Trees.Min, P.Trees.Max);
+		const int32 Trees = C.Scaled(Rng.RangeInt(P.Trees.Min, P.Trees.Max));
+		// M6.7: in a large zone the settlement's own trees, props and features stay in its square.
+		const int32 SI0 = C.bLarge ? FMath::Max(1, FMath::CeilToInt(C.Settle.X0 / C.Cell)) : 1;
+		const int32 SI1 = C.bLarge ? FMath::Min(C.N - 2, FMath::FloorToInt(C.Settle.X1 / C.Cell)) : C.N - 2;
+		const int32 SJ0 = C.bLarge ? FMath::Max(1, FMath::CeilToInt(C.Settle.Y0 / C.Cell)) : 1;
+		const int32 SJ1 = C.bLarge ? FMath::Min(C.N - 2, FMath::FloorToInt(C.Settle.Y1 / C.Cell)) : C.N - 2;
 		TArray<FVector2D> TreeSpots;
 		for (int32 T = 0; T < Trees; ++T)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
 			{
-				const int32 I = Rng.RangeInt(1, C.N - 2);
-				const int32 J = Rng.RangeInt(1, C.N - 2);
+				const int32 I = Rng.RangeInt(SI0, SI1);
+				const int32 J = Rng.RangeInt(SJ0, SJ1);
 				const double X = (I + Rng.NextUnit() - 0.5) * C.Cell;
 				const double Y = (J + Rng.NextUnit() - 0.5) * C.Cell;
 				const double Height = Rng.RangeInt(G.TreeHeightM.Min, G.TreeHeightM.Max) + Rng.NextUnit();
@@ -815,7 +867,7 @@ namespace
 			}
 		}
 
-		const int32 Props = Rng.RangeInt(P.Props.Min, P.Props.Max);
+		const int32 Props = C.Scaled(Rng.RangeInt(P.Props.Min, P.Props.Max));
 		for (int32 K = 0; K < Props; ++K)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
@@ -852,9 +904,13 @@ namespace
 							: FVector2D(R.X1 + Out, FMath::Lerp(R.Y0, R.Y1, T));
 						Box.Center = FVector(At.X, At.Y, 0.0);
 					}
-					else
+					else if (!C.bLarge)
 					{
 						Box.Center = FVector(RandRange(Rng, 2.0, C.Size - 2.0), RandRange(Rng, 2.0, C.Size - 2.0), 0.0);
+					}
+					else
+					{
+						Box.Center = FVector(RandRange(Rng, C.Settle.X0, C.Settle.X1), RandRange(Rng, C.Settle.Y0, C.Settle.Y1), 0.0);
 					}
 				}
 				const double X = Box.Center.X;
@@ -896,7 +952,7 @@ namespace
 			return true;
 		};
 		// Rural farms: flat crop fields, walked over (they do not block).
-		const int32 Fields = P.Fields.Max > 0 ? FeatureRng.RangeInt(P.Fields.Min, P.Fields.Max) : 0;
+		const int32 Fields = P.Fields.Max > 0 ? C.Scaled(FeatureRng.RangeInt(P.Fields.Min, P.Fields.Max)) : 0;
 		for (int32 K = 0; K < Fields; ++K)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
@@ -918,14 +974,14 @@ namespace
 			}
 		}
 		// Industrial fuel: storage tanks.
-		const int32 Tanks = P.Tanks.Max > 0 ? FeatureRng.RangeInt(P.Tanks.Min, P.Tanks.Max) : 0;
+		const int32 Tanks = P.Tanks.Max > 0 ? C.Scaled(FeatureRng.RangeInt(P.Tanks.Min, P.Tanks.Max)) : 0;
 		for (int32 K = 0; K < Tanks; ++K)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
 			{
 				const double R = G.TankDiameterM * 0.5;
-				const double X = RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
-				const double Y = RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
+				const double X = C.bLarge ? RandRange(FeatureRng, C.Settle.X0 + R, C.Settle.X1 - R) : RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
+				const double Y = C.bLarge ? RandRange(FeatureRng, C.Settle.Y0 + R, C.Settle.Y1 - R) : RandRange(FeatureRng, R + 2.0, C.Size - R - 2.0);
 				if (!Clear(X, Y, R, R, 2.0))
 				{
 					continue;
@@ -940,8 +996,9 @@ namespace
 		// Military: a fence round the base, open where roads cross it and every fence_gate_every_m.
 		if (P.bPerimeterFence && G.FenceInsetM > 0.0 && C.Size > G.FenceInsetM * 2.0 + G.FenceGateEveryM)
 		{
-			const double Lo = G.FenceInsetM;
-			const double Hi = C.Size - G.FenceInsetM;
+			// M6.7: in a large zone the fence goes round the base in the middle.
+			const double Lo = C.bLarge ? C.Settle.X0 - 10.0 : G.FenceInsetM;
+			const double Hi = C.bLarge ? C.Settle.X1 + 10.0 : C.Size - G.FenceInsetM;
 			const double Step = 2.0;
 			for (int32 Side = 0; Side < 4; ++Side)
 			{
@@ -992,7 +1049,8 @@ namespace
 		// M6.5 gas stations: a pump island beside a road (pumps block; the boxes near them come with the server content).
 		// Own stream, so the layouts above stay as they were.
 		FSVRandom FuelRng(PropSeed ^ 0xF0E1u);
-		const int32 Stations = (P.FuelStations.Max > 0 && !Roads.IsEmpty()) ? FuelRng.RangeInt(P.FuelStations.Min, P.FuelStations.Max) : 0;
+		const int32 Stations = (P.FuelStations.Max > 0 && !Roads.IsEmpty())
+			? FuelRng.RangeInt(P.FuelStations.Min, P.FuelStations.Max) * (C.bLarge ? FMath::RoundToInt(FMath::Sqrt(C.Scale)) : 1) : 0;
 		for (int32 K = 0; K < Stations; ++K)
 		{
 			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
@@ -1033,6 +1091,170 @@ namespace
 		}
 	}
 
+	/**
+	 * M6.7 countryside round a large zone's settlement: farmhouses, trees, fields and crates, by area (owner ruling).
+	 * Its own stream, so the settlement is the same with or without it. Returns the farmhouse rectangles.
+	 */
+	TArray<FRect> BuildOutskirts(const FGenContext& C, FSVZoneLayout& L, uint64 Seed, const FSVZoneGenParams& P, TArray<FRect>& Taken)
+	{
+		TArray<FRect> Farms;
+		if (!C.bLarge)
+		{
+			return Farms;
+		}
+		const FSVGenerationSettings& G = C.G;
+		const double Km2 = C.OutskirtKm2();
+		const double SettleGap = 20.0;
+		FSVRandom Rng(Seed);
+		auto Open = [&](double X, double Y, double Pad)
+		{
+			if (X < 2.0 || Y < 2.0 || X > C.Size - 2.0 || Y > C.Size - 2.0 || C.InSettlement(X, Y, SettleGap) || C.InKeepout(X, Y, Pad) || InAnyRect(Taken, X, Y, Pad))
+			{
+				return false;
+			}
+			const int32 Idx = C.NearestVertex(X, Y);
+			return !L.Road[Idx] && !L.IsWater(Idx % C.N, Idx / C.N);
+		};
+
+		// Farmhouses: small, whole (never cut), wood or brick.
+		static const FName FarmMaterials[] = { TEXT("wood"), TEXT("brick") };
+		const int32 Houses = FMath::RoundToInt(P.FarmhousesPerKm2 * Km2);
+		const double SC = G.SupportCellM;
+		for (int32 K = 0; K < Houses; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				FSVBuilding Building;
+				Building.SizeX = Rng.RangeInt(2, 3);
+				Building.SizeY = Rng.RangeInt(2, 3);
+				Building.Floors = Rng.RangeInt(1, 2);
+				Building.Material = FarmMaterials[Rng.RangeInt(0, 1)];
+				Building.bCut = false;
+				const double W = Building.SizeX * SC;
+				const double D = Building.SizeY * SC;
+				const double M = G.CornerMarginM;
+				FRect R;
+				R.X0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - W)) / C.Cell) * C.Cell;
+				R.Y0 = FMath::RoundToDouble((M + Rng.NextUnit() * (C.Size - 2.0 * M - D)) / C.Cell) * C.Cell;
+				R.X1 = R.X0 + W;
+				R.Y1 = R.Y0 + D;
+				if (C.Settle.Overlaps(R, SettleGap))
+				{
+					continue;
+				}
+				if (PlaceBuildingAt(C, L, Building, R, ESVEdge::South, Seed, Taken))
+				{
+					Farms.Add(R);
+					break;
+				}
+			}
+		}
+
+		// Trees, spaced apart (a grid of buckets keeps the spacing check cheap with hundreds of trees).
+		TMap<FIntPoint, TArray<FVector2D>> Buckets;
+		const double Bucket = FMath::Max(G.TreeSpacingM, 1.0);
+		auto Spaced = [&](const FVector2D& At)
+		{
+			const FIntPoint B(FMath::FloorToInt(At.X / Bucket), FMath::FloorToInt(At.Y / Bucket));
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					if (const TArray<FVector2D>* Near = Buckets.Find(B + FIntPoint(DX, DY)))
+					{
+						for (const FVector2D& Other : *Near)
+						{
+							if (FVector2D::Distance(Other, At) < G.TreeSpacingM)
+							{
+								return false;
+							}
+						}
+					}
+				}
+			}
+			return true;
+		};
+		const int32 Trees = FMath::RoundToInt(P.OutskirtTreesPerKm2 * Km2);
+		for (int32 T = 0; T < Trees; ++T)
+		{
+			for (int32 Try = 0; Try < 8; ++Try)
+			{
+				const FVector2D At(RandRange(Rng, 2.0, C.Size - 2.0), RandRange(Rng, 2.0, C.Size - 2.0));
+				const double Height = Rng.RangeInt(G.TreeHeightM.Min, G.TreeHeightM.Max) + Rng.NextUnit();
+				if (!Open(At.X, At.Y, 1.0) || !Spaced(At))
+				{
+					continue;
+				}
+				Buckets.FindOrAdd(FIntPoint(FMath::FloorToInt(At.X / Bucket), FMath::FloorToInt(At.Y / Bucket))).Add(At);
+				FSVBox& Tree = L.Props.AddDefaulted_GetRef();
+				Tree.Center = FVector(At.X, At.Y, L.HeightAt(At.X, At.Y) + Height * 0.5 - 0.3);
+				Tree.HalfExtent = FVector(G.TreeRadiusM, G.TreeRadiusM, Height * 0.5);
+				Tree.Visual = TEXT("prop_tree");
+				break;
+			}
+		}
+
+		// Crop fields (walked over).
+		const int32 Fields = FMath::RoundToInt(P.OutskirtFieldsPerKm2 * Km2);
+		for (int32 K = 0; K < Fields; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				const double W = Rng.RangeInt(G.FieldSizeM.Min, G.FieldSizeM.Max) * 1.5;
+				const double H = Rng.RangeInt(G.FieldSizeM.Min, G.FieldSizeM.Max) * 1.5;
+				const double X = RandRange(Rng, W, C.Size - W);
+				const double Y = RandRange(Rng, H, C.Size - H);
+				bool bClear = true;
+				for (double DX : { -W * 0.5, 0.0, W * 0.5 })
+				{
+					for (double DY : { -H * 0.5, 0.0, H * 0.5 })
+					{
+						bClear &= Open(X + DX, Y + DY, 1.0);
+					}
+				}
+				if (!bClear)
+				{
+					continue;
+				}
+				FSVBox& Field = L.Props.AddDefaulted_GetRef();
+				Field.HalfExtent = FVector(W * 0.5, H * 0.5, 0.08);
+				Field.Center = FVector(X, Y, L.HeightAt(X, Y) + 0.02);
+				Field.Visual = TEXT("prop_field");
+				Field.bBlocking = false;
+				break;
+			}
+		}
+
+		// Crates: against a farmhouse wall, or out in the open.
+		const int32 Crates = FMath::RoundToInt(P.OutskirtPropsPerKm2 * Km2);
+		for (int32 K = 0; K < Crates; ++K)
+		{
+			for (int32 Try = 0; Try < G.PlacementTries; ++Try)
+			{
+				const double Half = G.CrateSizeM * 0.5;
+				FVector2D At(RandRange(Rng, 2.0, C.Size - 2.0), RandRange(Rng, 2.0, C.Size - 2.0));
+				if (!Farms.IsEmpty() && Rng.NextUnit() < 0.5)
+				{
+					const FRect& R = Farms[Rng.RangeInt(0, Farms.Num() - 1)];
+					const double Tt = Rng.NextUnit();
+					const double Out = Half + RandRange(Rng, 0.5, 1.5);
+					At = FVector2D(FMath::Lerp(R.X0, R.X1, Tt), Rng.NextUnit() < 0.5 ? R.Y0 - Out : R.Y1 + Out);
+				}
+				if (!Open(At.X, At.Y, 0.0))
+				{
+					continue;
+				}
+				FSVBox& Box = L.Props.AddDefaulted_GetRef();
+				Box.HalfExtent = FVector(Half);
+				Box.Rotation = FRotator(0.0, RandRange(Rng, 0.0, 90.0), 0.0);
+				Box.Center = FVector(At.X, At.Y, L.HeightAt(At.X, At.Y) + Half);
+				Box.Visual = TEXT("prop_crate");
+				break;
+			}
+		}
+		return Farms;
+	}
+
 	bool NearReachable(const FGenContext& C, const FSVZoneLayout& L, const FVector& At)
 	{
 		const int32 I = FMath::Clamp(FMath::RoundToInt(At.X / C.Cell), 0, C.N - 1);
@@ -1053,12 +1275,12 @@ namespace
 	}
 
 	/** Loot and spawn points from the secret seed; server only (GAME_SPEC 4.3 steps 7-8, 10). */
-	void BuildServerContent(const FGenContext& C, FSVZoneLayout& L, uint64 AttemptSeed, const FSVZoneTypeDef& Type, const TArray<FRect>& Buildings)
+	void BuildServerContent(const FGenContext& C, FSVZoneLayout& L, uint64 AttemptSeed, const FSVZoneTypeDef& Type, const TArray<FRect>& Buildings, const TArray<FRect>& Farms)
 	{
 		const FSVZoneGenParams& P = Type.Gen;
 		const uint64 Secret = Seed::Combine(AttemptSeed, C.Req.SecretSeed);
 		FSVRandom Loot(Seed::StreamSeed(Secret, EStream::Loot));
-		const int32 Containers = Loot.RangeInt(P.LootContainers.Min, P.LootContainers.Max);
+		const int32 Containers = C.Scaled(Loot.RangeInt(P.LootContainers.Min, P.LootContainers.Max));
 		for (int32 K = 0; K < Containers; ++K)
 		{
 			FVector2D At;
@@ -1075,13 +1297,43 @@ namespace
 				default: At = FVector2D(R.X1 + Out, FMath::Lerp(R.Y0, R.Y1, T)); break;
 				}
 			}
-			else
+			else if (!C.bLarge)
 			{
 				At = FVector2D(RandRange(Loot, 2.0, C.Size - 2.0), RandRange(Loot, 2.0, C.Size - 2.0));
+			}
+			else
+			{
+				At = FVector2D(RandRange(Loot, C.Settle.X0, C.Settle.X1), RandRange(Loot, C.Settle.Y0, C.Settle.Y1));
 			}
 			At.X = FMath::Clamp(At.X, 1.0, C.Size - 1.0);
 			At.Y = FMath::Clamp(At.Y, 1.0, C.Size - 1.0);
 			L.LootContainers.Add({ FVector(At.X, At.Y, L.HeightAt(At.X, At.Y)), TEXT("loot_container") });
+		}
+		// M6.7 countryside loot: beside farmhouses, or out in the open (own stream).
+		if (C.bLarge)
+		{
+			FSVRandom Out(Seed::Combine(Seed::StreamSeed(Secret, EStream::Loot), 0x0757u));
+			const int32 Count = FMath::RoundToInt(P.OutskirtLootPerKm2 * C.OutskirtKm2());
+			for (int32 K = 0; K < Count; ++K)
+			{
+				FVector2D At;
+				if (!Farms.IsEmpty() && Out.NextUnit() < 0.6)
+				{
+					const FRect& R = Farms[Out.RangeInt(0, Farms.Num() - 1)];
+					At = FVector2D(FMath::Lerp(R.X0, R.X1, Out.NextUnit()), Out.NextUnit() < 0.5 ? R.Y0 - 1.5 : R.Y1 + 1.5);
+				}
+				else
+				{
+					At = FVector2D(RandRange(Out, 2.0, C.Size - 2.0), RandRange(Out, 2.0, C.Size - 2.0));
+					if (C.InSettlement(At.X, At.Y))
+					{
+						continue;
+					}
+				}
+				At.X = FMath::Clamp(At.X, 1.0, C.Size - 1.0);
+				At.Y = FMath::Clamp(At.Y, 1.0, C.Size - 1.0);
+				L.LootContainers.Add({ FVector(At.X, At.Y, L.HeightAt(At.X, At.Y)), TEXT("loot_container") });
+			}
 		}
 		// M6.5: two boxes behind each gas station's pumps (their own loot table: fuel cans and hand pumps).
 		for (const FSVBox& Station : L.FuelStations)
@@ -1100,9 +1352,14 @@ namespace
 		for (int32 K = 0; K < Count; ++K)
 		{
 			const bool bAnimal = Spawns.NextUnit() < P.AnimalShare;
+			// M6.7: in a large zone most people live in the settlement; animals roam anywhere.
+			const bool bInTown = C.bLarge && !bAnimal && Spawns.NextUnit() < C.G.SettlementPopulationShare;
 			for (int32 Try = 0; Try < C.G.PlacementTries; ++Try)
 			{
-				const int32 Idx = Spawns.RangeInt(0, C.N * C.N - 1);
+				const int32 Idx = bInTown
+					? Spawns.RangeInt(FMath::CeilToInt(C.Settle.X0 / C.Cell), FMath::FloorToInt(C.Settle.X1 / C.Cell))
+						+ Spawns.RangeInt(FMath::CeilToInt(C.Settle.Y0 / C.Cell), FMath::FloorToInt(C.Settle.Y1 / C.Cell)) * C.N
+					: Spawns.RangeInt(0, C.N * C.N - 1);
 				if (L.Reachable[Idx] && !L.IsWater(Idx % C.N, Idx / C.N))
 				{
 					const double X = (Idx % C.N) * C.Cell;
@@ -1138,6 +1395,8 @@ namespace
 		const TArray<FSegment> Roads = BuildRoads(C, L, RoadRng, P);
 		const TArray<FRect> Buildings = BuildBuildings(C, L, Seed::StreamSeed(AttemptSeed, EStream::Buildings), P);
 		BuildProps(C, L, Seed::StreamSeed(AttemptSeed, EStream::Props), P, Buildings, Roads);
+		TArray<FRect> Taken = Buildings;
+		const TArray<FRect> Farms = BuildOutskirts(C, L, Seed::Combine(Seed::StreamSeed(AttemptSeed, EStream::Props), 0x0757u), P, Taken);
 
 		const TArray<uint8> Blocked = BuildBlocked(C, L);
 		L.Reachable = Flood(L, Blocked, C.CrossingVertex(L.Crossings[0]), MaxStep(C));
@@ -1152,7 +1411,7 @@ namespace
 		}
 		if (C.Req.bServerContent)
 		{
-			BuildServerContent(C, L, AttemptSeed, Type, Buildings);
+			BuildServerContent(C, L, AttemptSeed, Type, Buildings, Farms);
 			int32 Reached = 0;
 			for (const FSVMarker& Marker : L.LootContainers)
 			{

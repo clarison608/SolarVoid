@@ -507,6 +507,11 @@ void ASVGameMode::RestartPlayer(AController* NewPlayer)
 		const ASVZoneActor* Actor = Zones->FindZoneActor(Record->Zone);
 		if (!Actor || !Actor->HasWorld())
 		{
+			// M6.7: shapes are built only near players; ask for this spot and wait for it.
+			if (Actor && Actor->HasLayout())
+			{
+				Zones->RequestArea(Record->Position);
+			}
 			WaitingForZone.AddUnique(PC);
 			return;
 		}
@@ -517,11 +522,27 @@ void ASVGameMode::RestartPlayer(AController* NewPlayer)
 	}
 	// New or respawning: a random ground point in a Fresh zone of the Region (GAME_SPEC 6.4).
 	FVector Ground;
-	if (!Zones->FindSpawnPoint(Ground, true))
+	const FVector* Chosen = PendingSpawnAt.Find(PC);
+	const ASVZoneActor* ChosenZone = Chosen ? Zones->FindZoneActor(Zones->ZoneAt(*Chosen)) : nullptr;
+	if (Chosen && ChosenZone && ChosenZone->HasLayout())
 	{
+		Ground = *Chosen;
+	}
+	else if (!Zones->FindSpawnPoint(Ground, true))
+	{
+		PendingSpawnAt.Remove(PC);
 		WaitingForZone.AddUnique(PC);
 		return;
 	}
+	// M6.7: the chosen spot's zone is built first (shapes exist only near players).
+	if (!Zones->IsAreaReady(Ground))
+	{
+		PendingSpawnAt.Add(PC, Ground);
+		Zones->RequestArea(Ground);
+		WaitingForZone.AddUnique(PC);
+		return;
+	}
+	PendingSpawnAt.Remove(PC);
 	WaitingForZone.Remove(PC);
 	const bool bRespawn = Record->Deaths > 0;
 	const FRotator Facing(0.0, FMath::FRandRange(0.0, 360.0), 0.0);
@@ -629,6 +650,11 @@ bool ASVGameMode::HandleLeavingGame(APlayerController* PC)
 			// The body stays, asleep, for logout_body_seconds (time-scaled).
 			const double Seconds = RealSeconds(FSVGameData::Get().Server.LogoutBodySeconds);
 			Sleepers.Add(PS->CharacterKey, { Body, GetWorld()->GetTimeSeconds() + Seconds });
+			// M6.7: the ground under a sleeping body stays built while it lies there.
+			if (USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>())
+			{
+				Zones->RequestArea(Body->GetActorLocation(), Seconds + 5.0);
+			}
 			UE_LOG(LogSolarVoidNet, Log, TEXT("SVLogout: %s logged out in zone %s gen %d; body stays %.1f s"), *PS->CharacterKey,
 				*Record->Zone.ToString(), Record->ZoneGeneration, Seconds);
 		}
@@ -655,6 +681,7 @@ void ASVGameMode::Logout(AController* Exiting)
 	const APlayerState* AnyPS = Exiting ? Exiting->GetPlayerState<APlayerState>() : nullptr;
 	UE_LOG(LogSolarVoidNet, Display, TEXT("Player left: %s"), AnyPS ? *AnyPS->GetPlayerName() : TEXT("?"));
 	WaitingForZone.Remove(Exiting);
+	PendingSpawnAt.Remove(Exiting);
 	Sessions.Remove(TWeakObjectPtr<AController>(Exiting));
 	Super::Logout(Exiting);
 }

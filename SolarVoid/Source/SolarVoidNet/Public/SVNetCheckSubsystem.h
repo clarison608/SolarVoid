@@ -99,6 +99,16 @@ private:
 	void TickVehicle(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.6: survivors (-SVNetCheckSurvivor, Scripts/RunSurvivorTest.ps1). */
 	bool bSurvivor = false;
+	bool bLargeProbed = false;
+	/** Vehicle ram step: seconds stuck with the throttle on, and seconds of reversing left to get free. */
+	double VStuckS = 0.0;
+	double VReverseS = 0.0;
+	/** Build check: when to clear Echoes around the waiting body next. */
+	double BuildClearAt = 0.0;
+	/** M6.7: -SVNetCheckLargeZone (Scripts/RunLargeZoneTest.ps1). */
+	bool bLargeZone = false;
+	FVector LargeMark = FVector::ZeroVector;
+	void TickLargeZone(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	void TickSurvivor(class APlayerController* PC, class ASVCharacter* Body, float DeltaTime);
 	/** M6.3 weapons, durability, abilities and skills (Scripts/RunArsenalTest.ps1, SVNetCheckArsenal.cpp). */
 	bool bArsenal = false;

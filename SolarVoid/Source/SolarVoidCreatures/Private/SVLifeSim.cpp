@@ -1757,8 +1757,14 @@ void FSVLifeSim::Tick(double Now)
 
 	const int32 MaxIndex = Records.GetMaxIndex();
 	int32 Budget = Data->Echoes.Sim.TravelUpdatesPerFrame;
+	const double StopAt = Start + Data->Echoes.Sim.TravelBudgetMs / 1000.0;
 	for (int32 Scanned = 0; Scanned < MaxIndex && Budget > 0; ++Scanned)
 	{
+		// The time budget is checked every 8 updates (the clock read is not free); the rest wait for the next frame.
+		if ((Budget & 7) == 0 && FPlatformTime::Seconds() >= StopAt)
+		{
+			break;
+		}
 		Cursor = Cursor >= Records.GetMaxIndex() ? 0 : Cursor;
 		const int32 Index = Cursor++;
 		if (!Records.IsValidIndex(Index))
@@ -1804,7 +1810,21 @@ bool FSVLifeSim::AuditOrigins(FString& OutProblem) const
 	return true;
 }
 
-TSharedRef<FJsonObject> FSVLifeSim::Save(const FDateTime& NowUtc, double NowServer) const
+TMap<FZoneCoord, int32> FSVLifeSim::GatherZoneGenerations() const
+{
+	TMap<FZoneCoord, int32> Out;
+	for (const FSVLifeRecord& R : Records)
+	{
+		const FZoneCoord Here = Nav->ZoneAt(R.Position);
+		if (!Out.Contains(Here))
+		{
+			Out.Add(Here, World.ZoneGeneration ? World.ZoneGeneration(Here) : 0);
+		}
+	}
+	return Out;
+}
+
+TSharedRef<FJsonObject> FSVLifeSim::Save(const FDateTime& NowUtc, double NowServer, const TMap<FZoneCoord, int32>* ZoneGenerations) const
 {
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetNumberField(TEXT("version"), 1);
@@ -1822,7 +1842,8 @@ TSharedRef<FJsonObject> FSVLifeSim::Save(const FDateTime& NowUtc, double NowServ
 		O->SetNumberField(TEXT("home_y"), R.Home.Y);
 		O->SetNumberField(TEXT("home_gen"), R.HomeGeneration);
 		const FZoneCoord Here = Nav->ZoneAt(R.Position);
-		O->SetNumberField(TEXT("zone_gen"), World.ZoneGeneration ? World.ZoneGeneration(Here) : 0);
+		const int32* Known = ZoneGenerations ? ZoneGenerations->Find(Here) : nullptr;
+		O->SetNumberField(TEXT("zone_gen"), Known ? *Known : ZoneGenerations ? 0 : World.ZoneGeneration ? World.ZoneGeneration(Here) : 0);
 		O->SetNumberField(TEXT("exposure"), R.Exposure);
 		O->SetNumberField(TEXT("rate"), R.RateScale);
 		O->SetBoolField(TEXT("resists"), R.bResists);

@@ -14,6 +14,15 @@ namespace SolarVoid::SaveFile
 	/** Writes Json to Path atomically. False (with a reason) on failure; the old file is then untouched. */
 	SOLARVOIDCORE_API bool Write(const FString& Path, const TSharedRef<FJsonObject>& Json, FString& OutError);
 
+	/**
+	 * M6.7: Write on a background thread (turning a large save into text and writing it took ~250 ms of a frame). Writes to one
+	 * path happen in the order asked; Json must not be changed afterwards. A failure is logged.
+	 */
+	SOLARVOIDCORE_API void WriteAsync(const FString& Path, const TSharedRef<FJsonObject>& Json);
+
+	/** Waits for every background write (before a last save on shutdown, or a test that reads the file). */
+	SOLARVOIDCORE_API void WaitForWrites();
+
 	enum class EReadResult : uint8
 	{
 		Ok,

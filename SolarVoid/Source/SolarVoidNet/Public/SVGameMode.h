@@ -93,6 +93,9 @@ public:
 	FString AdminGive(const FString& Target, FName Item, int32 Count);
 	FString AdminKill(const FString& Target, bool bCollapse);
 	FString AdminTeleport(const FString& Target, const FZoneCoord& Coord);
+	/** M6.7 test: stand InsideM inside the player's zone at the middle of a border crossing on that edge (n, s, e, w), facing out. */
+	FString AdminGoToCrossing(const FString& Target, const FString& EdgeName, double InsideM);
+	FString AdminProbe(const FString& Target, double YawDeg);
 	FString AdminSetStat(const FString& Target, FName Stat, double Value);
 	/** M6.3 (tests): give an ability at a rank, set a skill, set a carried item's wear, deal damage. */
 	FString AdminGrantAbility(const FString& Target, FName Ability, int32 Rank);
@@ -237,6 +240,8 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AController>> WaitingForZone;
+	/** M6.7: the spawn spot picked for a waiting player, kept while its zone is built. */
+	TMap<TObjectPtr<AController>, FVector> PendingSpawnAt;
 
 	FSVAccountStore Store;
 	TMap<FString, FSVAccount> Accounts;

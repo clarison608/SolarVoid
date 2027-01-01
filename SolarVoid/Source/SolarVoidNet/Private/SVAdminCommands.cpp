@@ -15,6 +15,9 @@
 #include "SVLootSubsystem.h"
 #include "SVPlayerController.h"
 #include "SVPlayerState.h"
+#include "SVZoneActor.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "SVZoneManagerSubsystem.h"
 #include "SolarVoidNetLog.h"
 
@@ -213,15 +216,93 @@ FString ASVGameMode::AdminTeleport(const FString& Target, const FZoneCoord& Coor
 	{
 		return Error;
 	}
-	const USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
 	const double SizeM = FSVGameData::Get().Server.ZoneSizeMeters;
 	FVector Ground;
+	// M6.7: the zone may have no shapes yet (nobody near): build them before moving the player in.
+	if (Zones)
+	{
+		Zones->BuildZoneNow(Coord);
+	}
 	if (!Zones || !Zones->FindGroundNear(Coord, FVector2D(SizeM * 0.5 + 6.0, SizeM * 0.5), Ground))
 	{
 		return FString::Printf(TEXT("Zone %s has no world to stand in right now"), *Coord.ToString());
 	}
 	Body->TeleportTo(Ground + FVector(0.0, 0.0, FSVGameData::Get().Player.CapsuleHalfHeightCm + 20.0), Body->GetActorRotation());
 	return FString::Printf(TEXT("Moved to zone %s at %s"), *Coord.ToString(), *Body->GetActorLocation().ToCompactString());
+}
+
+FString ASVGameMode::AdminGoToCrossing(const FString& Target, const FString& EdgeName, double InsideM)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	const TCHAR E = EdgeName.IsEmpty() ? TEXT('e') : FChar::ToLower(EdgeName[0]);
+	const ESVEdge Edge = E == TEXT('n') ? ESVEdge::North : E == TEXT('s') ? ESVEdge::South : E == TEXT('w') ? ESVEdge::West : ESVEdge::East;
+	USVZoneManagerSubsystem* Zones = GetWorld()->GetSubsystem<USVZoneManagerSubsystem>();
+	const FZoneCoord Coord = Zones ? Zones->ZoneAt(Body->GetActorLocation()) : FZoneCoord();
+	const ASVZoneActor* Zone = Zones ? Zones->FindZoneActor(Coord) : nullptr;
+	const TSharedPtr<const FSVZoneLayout> Layout = Zone ? Zone->GetLayout() : nullptr;
+	if (!Layout.IsValid())
+	{
+		return TEXT("This zone has no layout");
+	}
+	const FSVCrossing* Crossing = Layout->Crossings.FindByPredicate([Edge](const FSVCrossing& C) { return C.Edge == Edge; });
+	if (!Crossing)
+	{
+		return TEXT("No crossing on that edge");
+	}
+	const double S = Layout->SizeM;
+	const double C = Crossing->CenterM;
+	const FVector2D Local = Edge == ESVEdge::South ? FVector2D(C, InsideM) : Edge == ESVEdge::North ? FVector2D(C, S - InsideM)
+		: Edge == ESVEdge::West ? FVector2D(InsideM, C) : FVector2D(S - InsideM, C);
+	const double Yaw = Edge == ESVEdge::South ? -90.0 : Edge == ESVEdge::North ? 90.0 : Edge == ESVEdge::West ? 180.0 : 0.0;
+	Zones->BuildZoneNow(Coord);
+	const FVector At = Zone->GetActorLocation() + FVector(Local.X, Local.Y, Layout->HeightAt(Local.X, Local.Y)) * 100.0;
+	Body->TeleportTo(At + FVector(0.0, 0.0, FSVGameData::Get().Player.CapsuleHalfHeightCm + 20.0), FRotator(0.0, Yaw, 0.0));
+	if (AController* Controller = Body->GetController())
+	{
+		Controller->ClientSetRotation(FRotator(0.0, Yaw, 0.0));
+	}
+	return FString::Printf(TEXT("At the crossing %.0f m along the %s edge of %s, %.0f m inside, facing yaw %.0f"), C, *EdgeName, *Coord.ToString(), InsideM, Yaw);
+}
+
+FString ASVGameMode::AdminProbe(const FString& Target, double YawDeg)
+{
+	FString Error;
+	ASVCharacter* Body = ResolveTarget(Target, Error);
+	if (!Body)
+	{
+		return Error;
+	}
+	// What the server's copy of the body stands on and would hit walking at YawDeg (diagnostics for the net checks).
+	const UCapsuleComponent* Capsule = Body->GetCapsuleComponent();
+	const UCharacterMovementComponent* Move = Body->GetCharacterMovement();
+	FString Hits;
+	if (Capsule)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(SVAdminProbe), false, Body);
+		const FVector From = Body->GetActorLocation() + FVector(0.0, 0.0, 2.0);
+		const FVector To = From + FRotator(0.0, YawDeg, 0.0).Vector() * 60.0;
+		if (GetWorld()->SweepSingleByChannel(Hit, From, To, FQuat::Identity, Capsule->GetCollisionObjectType(), Capsule->GetCollisionShape(), Q))
+		{
+			Hits = FString::Printf(TEXT("%s.%s at %.0f cm, impact %s normal %s, start penetrating %s"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("?"),
+				Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"), Hit.Distance, *Hit.ImpactPoint.ToCompactString(), *Hit.ImpactNormal.ToCompactString(),
+				Hit.bStartPenetrating ? TEXT("yes") : TEXT("no"));
+		}
+		else
+		{
+			Hits = TEXT("clear");
+		}
+	}
+	const UPrimitiveComponent* Base = Body->GetMovementBase();
+	return FString::Printf(TEXT("Probe %s: at %s, mode %s, base %s.%s, speed %.0f cm/s; sweep at yaw %.0f: %s"), *Body->GetCharacterName(), *Body->GetActorLocation().ToCompactString(),
+		Move ? *Move->GetMovementName() : TEXT("?"), Base && Base->GetOwner() ? *Base->GetOwner()->GetName() : TEXT("none"), Base ? *Base->GetName() : TEXT("none"),
+		Body->GetVelocity().Size2D(), YawDeg, *Hits);
 }
 
 FString ASVGameMode::AdminSetStat(const FString& Target, FName Stat, double Value)
@@ -516,6 +597,10 @@ namespace
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminKill(A[0], Arg(A, 1).Equals(TEXT("collapse"), ESearchCase::IgnoreCase)); });
 			Add(TEXT("sv.Admin.Teleport"), TEXT("sv.Admin.Teleport <me|player> <x> <y>: move to ground near the centre of zone (x, y)."), 3,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminTeleport(A[0], FZoneCoord(FCString::Atoi(*A[1]), FCString::Atoi(*A[2]))); });
+			Add(TEXT("sv.Admin.GoToCrossing"), TEXT("sv.Admin.GoToCrossing <me|player> <n|s|e|w> [inside_m=10]: stand just inside a border crossing of this zone, facing out (test)."), 2,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminGoToCrossing(A[0], A[1], FCString::Atod(*Arg(A, 2, TEXT("10")))); });
+			Add(TEXT("sv.Admin.Probe"), TEXT("sv.Admin.Probe <me|player> [yaw=0]: where the server has the body, what it stands on and what it would hit walking at yaw (test)."), 1,
+				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminProbe(A[0], FCString::Atod(*Arg(A, 1, TEXT("0")))); });
 			Add(TEXT("sv.Admin.SetStat"), TEXT("sv.Admin.SetStat <me|player> <health|stamina|stability|hunger|thirst> <value>"), 3,
 				[](ASVGameMode& M, const TArray<FString>& A) { return M.AdminSetStat(A[0], FName(*A[1]), FCString::Atod(*A[2])); });
 			Add(TEXT("sv.Admin.GrantAbility"), TEXT("sv.Admin.GrantAbility <me|player> <ability> [rank]: give an ability (a new slot) at a rank (test)."), 2,

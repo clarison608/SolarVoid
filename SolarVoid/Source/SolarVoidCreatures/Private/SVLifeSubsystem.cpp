@@ -1,4 +1,5 @@
 #include "SVLifeSubsystem.h"
+#include "Tasks/Task.h"
 #include "SVSaveFile.h"
 
 #include "Components/CapsuleComponent.h"
@@ -79,6 +80,26 @@ namespace
 		{
 			FVector At;
 			if (USVLifeSubsystem* L = LifeFor(World, Ar)) { Ar.Log(ParseXY(Args, 0, At) ? L->DebugTurnNearest(At) : TEXT("Usage: sv.Life.TurnNear x y")); }
+		}));
+
+	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdClearEchoes(
+		TEXT("sv.Life.ClearEchoes"), TEXT("sv.Life.ClearEchoes x y radius_m: every Echo within radius_m of world point (x, y) in metres is killed now (test: keeps a waiting test body safe)."),
+		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Ar)
+		{
+			FVector At;
+			USVLifeSubsystem* L = LifeFor(World, Ar);
+			if (!L)
+			{
+				return;
+			}
+			if (!ParseXY(Args, 0, At) || Args.Num() < 3)
+			{
+				Ar.Log(TEXT("Usage: sv.Life.ClearEchoes x y radius_m"));
+				return;
+			}
+			const int32 Killed = L->DebugClearEchoes(At, FCString::Atod(*Args[2]) * CmPerM);
+			UE_LOG(LogSolarVoidCreatures, Display, TEXT("SVLife clear: %d Echo(es) within %s m of %s killed"), Killed, *Args[2], *At.ToCompactString());
+			Ar.Logf(TEXT("%d Echo(es) killed"), Killed);
 		}));
 
 	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdBringEcho(
@@ -305,15 +326,37 @@ void USVLifeSubsystem::OnZoneBuilt(const FZoneCoord& Coord, bool bRestored)
 	{
 		return;
 	}
-	Nav.SetZone(Coord, Layout, true);
+	const double NavStart = FPlatformTime::Seconds();
+	// M6.7: the coarse graph of a 1,000 m zone takes ~25 ms, so it is rebuilt a band of rows per frame.
+	const FIntRect Range = Nav.SetZoneDeferred(Coord, Layout, true);
+	const double NavMs = (FPlatformTime::Seconds() - NavStart) * 1000.0;
+	if (Range.Max.X >= Range.Min.X && Zones.IsValid())
+	{
+		TSharedPtr<int32> Row = MakeShared<int32>(Range.Min.Y);
+		TWeakObjectPtr<USVLifeSubsystem> WeakThis(this);
+		Zones->QueueSwapWork(TEXT("nav"), [WeakThis, Coord, Layout, Range, Row]() -> bool
+		{
+			USVLifeSubsystem* Self = WeakThis.Get();
+			if (!Self || Self->Nav.GetLayout(Coord) != Layout)
+			{
+				return true; // the zone changed again: its own job does the work
+			}
+			constexpr int32 Band = 12;
+			Self->Nav.RebuildCoarseRows(Range, *Row, *Row + Band - 1);
+			*Row += Band;
+			return *Row > Range.Max.Y;
+		});
+	}
 	if (bRestored && !bLoaded)
 	{
 		RestoredZones.AddUnique(Coord);
 		return;
 	}
 	const int32 Before = Sim.Num();
+	const double PopStart = FPlatformTime::Seconds();
 	Sim.SpawnPopulation(*Layout, Nav.GetGrid().ZoneOrigin(Coord), PopulationSeed(Coord, Layout->Generation), Now());
-	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife zone %s gen %d: %d people and animals placed"), *Coord.ToString(), Layout->Generation, Sim.Num() - Before);
+	UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife zone %s gen %d: %d people and animals placed (nav %.1f ms, people %.1f ms)"), *Coord.ToString(), Layout->Generation, Sim.Num() - Before,
+		NavMs, (FPlatformTime::Seconds() - PopStart) * 1000.0);
 }
 
 void USVLifeSubsystem::OnZoneCollapsed(const FZoneCoord& Coord)
@@ -380,9 +423,15 @@ void USVLifeSubsystem::OnRecordTurned(uint64 OldId, uint64 NewId)
 		}
 		Actors.Add(NewId, Entry);
 	}
-	if (Echo)
+	// M6.7: one line each only when a player saw it (a night turns hundreds at once in 1,000 m zones); the rest are Verbose.
+	if (Echo && Echo->bHasActor)
 	{
 		UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLife %s %llu turned into Echo %llu in zone %s%s"),
+			Echo->OriginKind == ESVLifeKind::Animal ? TEXT("animal") : TEXT("person"), OldId, NewId, *Echo->Home.ToString(), TEXT(" (seen by a player)"));
+	}
+	else if (Echo)
+	{
+		UE_LOG(LogSolarVoidCreatures, Verbose, TEXT("SVLife %s %llu turned into Echo %llu in zone %s%s"),
 			Echo->OriginKind == ESVLifeKind::Animal ? TEXT("animal") : TEXT("person"), OldId, NewId, *Echo->Home.ToString(),
 			Echo->bHasActor ? TEXT(" (seen by a player)") : TEXT(""));
 	}
@@ -488,13 +537,20 @@ void USVLifeSubsystem::UpdateLevels()
 	Wants.Sort([](const FWant& A, const FWant& B) { return A.Distance < B.Distance; });
 	int32 FullCount = 0;
 	int32 PromotionsLeft = S.MaxPromotionsPerFrame;
+	int32 DemotionsLeft = S.MaxDemotionsPerFrame;
 	LevelStats.Full = 0;
 	LevelStats.Reduced = 0;
+	int32 ActorCount = 0;
 	for (FWant& W : Wants)
 	{
 		if (W.Level == 2 && ++FullCount > S.MaxFull)
 		{
 			W.Level = 1;
+		}
+		// M6.7: past max_actors the farther ones stay records only.
+		if (W.Level > 0 && ++ActorCount > S.MaxActors)
+		{
+			W.Level = 0;
 		}
 	}
 	for (const FWant& W : Wants)
@@ -506,7 +562,11 @@ void USVLifeSubsystem::UpdateLevels()
 		FSVLifeRecord& R = Sim.At(W.Index);
 		if (W.Level == 0)
 		{
-			Demote(R.Id);
+			// The farthest are last in the list; the rest go in the next passes.
+			if (DemotionsLeft-- > 0)
+			{
+				Demote(R.Id);
+			}
 			continue;
 		}
 		if (!R.bHasActor)
@@ -958,15 +1018,32 @@ void USVLifeSubsystem::Tick(float DeltaTime)
 		bLoaded = true;
 	}
 	const double T = Now();
+	// M6.7: which part of a slow tick took the time (1,000 m zones hold ~15x the people of 256 m ones).
+	double Mark = FPlatformTime::Seconds();
+	double PartMs[5] = {};
+	auto Lap = [&Mark, &PartMs](int32 Part) { const double Now2 = FPlatformTime::Seconds(); PartMs[Part] += (Now2 - Mark) * 1000.0; Mark = Now2; };
 	GatherPlayers();
 	ReportPlayerNoise();
 	Sim.Tick(T);
+	Lap(0);
 	if (T >= LevelCursor * LevelIntervalS)
 	{
 		LevelCursor = int32(T / LevelIntervalS) + 1;
 		UpdateLevels();
 	}
+	Lap(1);
 	DriveActors(DeltaTime);
+	Lap(2);
+	ON_SCOPE_EXIT
+	{
+		Lap(3);
+		const double Total = PartMs[0] + PartMs[1] + PartMs[2] + PartMs[3];
+		if (Total > 10.0)
+		{
+			UE_LOG(LogSolarVoidCreatures, Log, TEXT("SVLifeSlow tick %.1f ms: sim %.1f, levels %.1f, drive actors %.1f, audit/save/stats %.1f (%d records, %d actors)"),
+				Total, PartMs[0], PartMs[1], PartMs[2], PartMs[3], Sim.Num(), Actors.Num());
+		}
+	};
 	if (T >= NextAudit)
 	{
 		NextAudit = T + 1.0;
@@ -975,7 +1052,7 @@ void USVLifeSubsystem::Tick(float DeltaTime)
 	if (T >= NextSave)
 	{
 		NextSave = T + 30.0;
-		SaveLife();
+		SaveLife(true);
 	}
 	if (T >= NextStats)
 	{
@@ -985,6 +1062,30 @@ void USVLifeSubsystem::Tick(float DeltaTime)
 		}
 		NextStats = T + StatsIntervalS;
 	}
+}
+
+int32 USVLifeSubsystem::DebugClearEchoes(const FVector& At, double RadiusCm)
+{
+	TArray<int32> Near;
+	Sim.Near(At, RadiusCm, Near);
+	TArray<uint64> Ids;
+	for (const int32 Index : Near)
+	{
+		if (Sim.IsValidIndex(Index) && Sim.At(Index).IsEcho())
+		{
+			Ids.Add(Sim.At(Index).Id);
+		}
+	}
+	int32 Killed = 0;
+	for (const uint64 Id : Ids)
+	{
+		const int32 Index = Sim.IndexOf(Id);
+		if (Index != INDEX_NONE && Sim.DamageEcho(Index, 1.0e9, 0.0, Now(), INDEX_NONE))
+		{
+			++Killed;
+		}
+	}
+	return Killed;
 }
 
 FString USVLifeSubsystem::DebugInfo() const
@@ -1204,15 +1305,43 @@ FString USVLifeSubsystem::SavePath() const
 	return ZonePath.IsEmpty() ? FString() : FPaths::GetPath(ZonePath) / FPaths::GetBaseFilename(ZonePath) + TEXT("_life.json");
 }
 
-void USVLifeSubsystem::SaveLife() const
+void USVLifeSubsystem::SaveLife(bool bBackground) const
 {
 	const FString Path = SavePath();
 	if (Path.IsEmpty() || !bLoaded)
 	{
 		return;
 	}
+	const FString Seed = FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed);
+	if (bBackground)
+	{
+		// A copy of the sim and the zone generations it reads are taken now; the JSON is built and written on another thread.
+		const double Start = FPlatformTime::Seconds();
+		TSharedRef<const FSVLifeSim> Copy = MakeShared<const FSVLifeSim>(Sim);
+		TSharedRef<const TMap<FZoneCoord, int32>> Gens = MakeShared<const TMap<FZoneCoord, int32>>(Sim.GatherZoneGenerations());
+		const FDateTime Utc = FDateTime::UtcNow();
+		const double ServerNow = Now();
+		TArray<UE::Tasks::FTask> After;
+		if (LifeSaveTask.IsValid())
+		{
+			After.Add(LifeSaveTask);
+		}
+		LifeSaveTask = UE::Tasks::Launch(TEXT("SVLifeSave"), [Path, Seed, Copy, Gens, Utc, ServerNow]()
+		{
+			TSharedRef<FJsonObject> Root = Copy->Save(Utc, ServerNow, &*Gens);
+			Root->SetStringField(TEXT("world_seed"), Seed);
+			SolarVoid::SaveFile::WriteAsync(Path, Root);
+		}, After);
+		UE_LOG(LogSolarVoidCreatures, Verbose, TEXT("SVSave: life (%d records) copied in %.1f ms, saved in the background"), Sim.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
+		return;
+	}
 	TSharedRef<FJsonObject> Root = Sim.Save(FDateTime::UtcNow(), Now());
-	Root->SetStringField(TEXT("world_seed"), FString::Printf(TEXT("%llu"), FSVGameData::Get().Server.WorldSeed));
+	Root->SetStringField(TEXT("world_seed"), Seed);
+	if (LifeSaveTask.IsValid())
+	{
+		LifeSaveTask.Wait();
+	}
+	SolarVoid::SaveFile::WaitForWrites();
 	FString Error;
 	if (!SolarVoid::SaveFile::Write(Path, Root, Error))
 	{

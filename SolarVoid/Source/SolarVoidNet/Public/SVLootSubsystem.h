@@ -49,7 +49,8 @@ public:
 	const FSVLootStats& GetStats() const { return Stats; }
 	int32 CountContainers(FName Kind) const;
 	/** Saves the loot boxes now. */
-	void Save() const;
+	/** bPeriodic: the timer's save. It waits while zone set-up is queued (instead of forcing it into one frame) and writes in the background. */
+	void Save(bool bPeriodic = false) const;
 	/** Drops items on the ground at Feet as a loose pile (merges into a pile within a metre). */
 	ASVLootContainer* DropLooseItems(const FVector& Feet, const TArray<FSVItemStack>& Items, double SunExposedS = 0.0);
 	/** Saved contents of a built chest (zone generation must match); removes them from the save. */

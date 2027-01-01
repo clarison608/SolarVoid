@@ -70,6 +70,12 @@ struct SOLARVOIDCORE_API FSVZoneGenParams
 	bool bPerimeterFence = false;
 	/** M6.5: gas stations beside a road (pumps and their loot boxes). */
 	FSVIntRange FuelStations;
+	/** M6.7: countryside round the settlement in zones larger than the settlement square (per km2 of countryside). */
+	double FarmhousesPerKm2 = 0.0;
+	double OutskirtTreesPerKm2 = 0.0;
+	double OutskirtFieldsPerKm2 = 0.0;
+	double OutskirtLootPerKm2 = 0.0;
+	double OutskirtPropsPerKm2 = 0.0;
 };
 
 struct SOLARVOIDCORE_API FSVZoneTypeDef
@@ -153,6 +159,28 @@ struct SOLARVOIDCORE_API FSVGenerationSettings
 	double TimeBudgetS = 0.0;
 	double MemoryBudgetMB = 0.0;
 	int32 DeadZoneShapes = 0;
+
+	/** M6.7 large zones: the per-type counts are for zones of this size. */
+	double ReferenceZoneM = 256.0;
+	/** Side of the central square the settlement fills; a zone larger than this gets countryside round it. */
+	double SettlementMaxM = 480.0;
+	/** Share of a large zone's people placed inside the settlement square. */
+	double SettlementPopulationShare = 0.7;
+	/** Ground is built in square tiles of this many cells, one tile per build step. */
+	int32 GroundTileCells = 64;
+
+	/** M6.7 streaming: zones within this distance of a player have their shapes and collision built. */
+	double StreamRadiusM = 600.0;
+	/** A built zone is dropped once every player is farther than radius + this, for drop_delay_s. */
+	double StreamDropExtraM = 200.0;
+	double StreamDropDelayS = 10.0;
+	/** How long a requested area (a spawn point, a body left behind) stays built. */
+	double StreamRequestS = 30.0;
+	/**
+	 * Colliding shapes of one look are split into components of at most this many, so removing one (a step) does not make
+	 * the physics scene tear down thousands of bodies in its next tick (M6.7: 2,080 cost the server 45 ms).
+	 */
+	int32 MaxBodiesPerComponent = 400;
 };
 
 struct SOLARVOIDCORE_API FSVZoneData
@@ -272,11 +300,17 @@ struct SOLARVOIDCORE_API FSVEchoSimData
 	int32 MaxFull = 0;
 	/** Records that may become actors in one frame (spawning many characters at once is a hitch); nearest first. */
 	int32 MaxPromotionsPerFrame = 0;
+	/** M6.7: actors removed per level pass (a teleport leaves dozens behind at once). */
+	int32 MaxDemotionsPerFrame = 0;
 	double FullThinkS = 0.0;
 	double ReducedTickS = 0.0;
 	double TravelIntervalS = 0.0;
 	double TravelSpeedFactor = 0.0;
 	int32 TravelUpdatesPerFrame = 0;
+	/** M6.7: and no more than this much game-thread time a frame on them (a 1,000 m Region holds thousands of records). */
+	double TravelBudgetMs = 0.0;
+	/** M6.7: people, animals and Echoes with an actor at once (Full and Reduced), nearest first. */
+	int32 MaxActors = 0;
 	double NoiseMemoryS = 0.0;
 	double CoarseCellM = 0.0;
 	int32 PathMaxNodes = 0;

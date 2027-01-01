@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Tasks/Task.h"
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SVLifeSim.h"
@@ -120,6 +121,8 @@ public:
 
 	// Debug commands (server). Return a message for the console.
 	FString DebugInfo() const;
+	/** Test: kills every Echo within RadiusCm of At. Returns how many. */
+	int32 DebugClearEchoes(const FVector& At, double RadiusCm);
 	FString DebugAudit() const;
 	FString DebugTurnNearest(const FVector& At);
 	/**
@@ -154,7 +157,10 @@ private:
 	void AuditActors();
 	void LogStats() const;
 	FString SavePath() const;
-	void SaveLife() const;
+	/** bBackground: the file is written on another thread (the periodic save); otherwise now, after any background write. */
+	void SaveLife(bool bBackground = false) const;
+	/** The background save in flight (the next one and the shutdown save wait for it). */
+	mutable UE::Tasks::FTask LifeSaveTask;
 	void LoadLife();
 	uint64 PopulationSeed(const FZoneCoord& Coord, int32 Generation) const;
 

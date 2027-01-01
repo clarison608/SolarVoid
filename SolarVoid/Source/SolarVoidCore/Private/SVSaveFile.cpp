@@ -7,9 +7,47 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "Tasks/Task.h"
+#include "Misc/ScopeLock.h"
+#include "SVGameData.h"
 
 namespace SolarVoid::SaveFile
 {
+	namespace
+	{
+		FCriticalSection WritesLock;
+		TMap<FString, UE::Tasks::FTask> LastWrite;
+	}
+
+	void WriteAsync(const FString& Path, const TSharedRef<FJsonObject>& Json)
+	{
+		FScopeLock Lock(&WritesLock);
+		UE::Tasks::FTask* Previous = LastWrite.Find(Path);
+		TArray<UE::Tasks::FTask> After;
+		if (Previous && Previous->IsValid())
+		{
+			After.Add(*Previous);
+		}
+		LastWrite.Add(Path, UE::Tasks::Launch(TEXT("SVSaveWrite"), [Path, Json]()
+		{
+			FString Error;
+			if (!Write(Path, Json, Error))
+			{
+				UE_LOG(LogSolarVoidData, Error, TEXT("SVSave: %s not saved: %s"), *Path, *Error);
+			}
+		}, After));
+	}
+
+	void WaitForWrites()
+	{
+		TArray<UE::Tasks::FTask> Tasks;
+		{
+			FScopeLock Lock(&WritesLock);
+			LastWrite.GenerateValueArray(Tasks);
+			LastWrite.Reset();
+		}
+		UE::Tasks::Wait(Tasks);
+	}
 	bool Write(const FString& Path, const TSharedRef<FJsonObject>& Json, FString& OutError)
 	{
 		FString Text;

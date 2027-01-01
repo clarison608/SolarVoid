@@ -38,7 +38,7 @@ class SOLARVOIDWORLD_API FSVZoneGenerator
 {
 public:
 	/** Bump whenever a change alters layouts for the same seed. */
-	static constexpr int32 Version = 3; // 3: M6.5 vehicle spots and gas stations
+	static constexpr int32 Version = 3; // 3: M6.5 vehicle spots and gas stations. M6.7 changed only zones larger than settlement_max_m (none saved before it), so the version stays.
 
 	static FSVZoneLayout Generate(const FSVGameData& Data, const FSVGenRequest& Request);
 

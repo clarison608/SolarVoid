@@ -36,7 +36,8 @@ public:
 	/** The nearest gas station anywhere (world cm), or false. */
 	bool NearestStation(const FVector& At, FVector& OutLocation, double& OutLitres) const;
 	/** Saves vehicles and station fuel now. */
-	void Save() const;
+	/** bPeriodic: the timer's save. It waits while zone set-up is queued (instead of forcing it into one frame) and writes in the background. */
+	void Save(bool bPeriodic = false) const;
 	/** Test: saves, removes every vehicle, then puts them all back from the save (what a restart does). Returns how many came back. */
 	int32 ReloadFromSave();
 	int32 CountVehicles() const;

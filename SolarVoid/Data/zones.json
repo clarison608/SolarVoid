@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "notes": "Zone types and generation (GAME_SPEC 3.2, 3.3, 4). Lifetimes are in server.json. Dead-zone drain and Echo rules are [ASSUMPTION] values. Every generation value is a starting value. M6.2: an optional per-type features block gives each type its character (GAME_SPEC 3.2 notes): vehicle_share of props (default 0.4), rural crop fields (walk-over), industrial fuel tanks, a military perimeter fence open at roads and every fence_gate_every_m. Feature sizes are [ASSUMPTION]s.",
+  "notes": "Zone types and generation (GAME_SPEC 3.2, 3.3, 4). Lifetimes are in server.json. Dead-zone drain and Echo rules are [ASSUMPTION] values. Every generation value is a starting value. M6.2: an optional per-type features block gives each type its character (GAME_SPEC 3.2 notes): vehicle_share of props (default 0.4), rural crop fields (walk-over), industrial fuel tanks, a military perimeter fence open at roads and every fence_gate_every_m. Feature sizes are [ASSUMPTION]s. M6.7 (owner ruling): per-type counts are for zones of large_zones.reference_zone_m; in a larger zone the settlement fills a central square of settlement_max_m with counts scaled by its area, and the rest is countryside from each type's outskirts block (per km2 of countryside). Streaming: only zones within streaming.radius_m of a player have shapes and collision; the values are [ASSUMPTION]s.",
   "lifecycle": {
     "settled_at": 0.15,
     "overrun_at": 0.50,
@@ -65,21 +65,34 @@
     "max_attempts": 5,
     "time_budget_s": 10.0,
     "memory_budget_mb": 64.0,
-    "dead_zone_shapes": 14
+    "dead_zone_shapes": 14,
+    "large_zones": {
+      "reference_zone_m": 256.0,
+      "settlement_max_m": 480.0,
+      "settlement_population_share": 0.7,
+      "ground_tile_cells": 32
+    },
+    "streaming": {
+      "radius_m": 600.0,
+      "drop_extra_m": 200.0,
+      "drop_delay_s": 10.0,
+      "request_s": 30.0,
+      "max_bodies_per_component": 400
+    }
   },
   "types": [
     { "id": "wilderness", "loot": "low", "population_at_1000m": 60, "prototype": true,
-      "generation": { "terrain_broad_m": 7.0, "terrain_detail_m": 2.0, "water_chance": 0.6, "buildings": [1, 4], "floors": [1, 2], "footprint_cells": [2, 3], "cut_building_chance": 0.25, "materials": ["wood"], "streets": [0, 0], "loot_containers": [3, 8], "props": [0, 2], "trees": [60, 120], "animal_share": 0.8 } },
+      "generation": { "terrain_broad_m": 7.0, "terrain_detail_m": 2.0, "water_chance": 0.6, "buildings": [1, 4], "floors": [1, 2], "footprint_cells": [2, 3], "cut_building_chance": 0.25, "materials": ["wood"], "streets": [0, 0], "loot_containers": [3, 8], "props": [0, 2], "trees": [60, 120], "animal_share": 0.8, "outskirts": { "farmhouses_per_km2": 4, "trees_per_km2": 1200, "fields_per_km2": 0, "loot_per_km2": 12, "props_per_km2": 4 } } },
     { "id": "rural", "loot": "medium", "population_at_1000m": 120, "prototype": false,
-      "generation": { "terrain_broad_m": 6.0, "terrain_detail_m": 1.5, "water_chance": 0.3, "buildings": [4, 9], "floors": [1, 2], "footprint_cells": [2, 4], "cut_building_chance": 0.25, "materials": ["wood", "brick"], "streets": [1, 2], "loot_containers": [6, 12], "props": [4, 10], "trees": [20, 50], "animal_share": 0.4, "features": { "vehicle_share": 0.7, "fields": [3, 6], "fuel_stations": [0, 1] } } },
+      "generation": { "terrain_broad_m": 6.0, "terrain_detail_m": 1.5, "water_chance": 0.3, "buildings": [4, 9], "floors": [1, 2], "footprint_cells": [2, 4], "cut_building_chance": 0.25, "materials": ["wood", "brick"], "streets": [1, 2], "loot_containers": [6, 12], "props": [4, 10], "trees": [20, 50], "animal_share": 0.4, "features": { "vehicle_share": 0.7, "fields": [3, 6], "fuel_stations": [0, 1] }, "outskirts": { "farmhouses_per_km2": 10, "trees_per_km2": 250, "fields_per_km2": 8, "loot_per_km2": 14, "props_per_km2": 8 } } },
     { "id": "town", "loot": "high", "population_at_1000m": 400, "prototype": true,
-      "generation": { "terrain_broad_m": 3.5, "terrain_detail_m": 0.8, "water_chance": 0.1, "buildings": [14, 26], "floors": [1, 4], "footprint_cells": [2, 5], "cut_building_chance": 0.35, "materials": ["brick", "concrete", "wood"], "streets": [3, 6], "loot_containers": [16, 30], "props": [12, 24], "trees": [4, 14], "animal_share": 0.1, "features": { "fuel_stations": [1, 1] } } },
+      "generation": { "terrain_broad_m": 3.5, "terrain_detail_m": 0.8, "water_chance": 0.1, "buildings": [14, 26], "floors": [1, 4], "footprint_cells": [2, 5], "cut_building_chance": 0.35, "materials": ["brick", "concrete", "wood"], "streets": [3, 6], "loot_containers": [16, 30], "props": [12, 24], "trees": [4, 14], "animal_share": 0.1, "features": { "fuel_stations": [1, 1] }, "outskirts": { "farmhouses_per_km2": 6, "trees_per_km2": 200, "fields_per_km2": 4, "loot_per_km2": 10, "props_per_km2": 6 } } },
     { "id": "city", "loot": "very_high", "population_at_1000m": 1500, "prototype": false,
-      "generation": { "terrain_broad_m": 2.0, "terrain_detail_m": 0.5, "water_chance": 0.05, "buildings": [20, 34], "floors": [3, 10], "footprint_cells": [3, 6], "cut_building_chance": 0.4, "materials": ["concrete", "steel", "brick"], "streets": [5, 9], "loot_containers": [24, 40], "props": [16, 30], "trees": [0, 6], "animal_share": 0.02, "features": { "vehicle_share": 0.5, "fuel_stations": [1, 2] } } },
+      "generation": { "terrain_broad_m": 2.0, "terrain_detail_m": 0.5, "water_chance": 0.05, "buildings": [20, 34], "floors": [3, 10], "footprint_cells": [3, 6], "cut_building_chance": 0.4, "materials": ["concrete", "steel", "brick"], "streets": [5, 9], "loot_containers": [24, 40], "props": [16, 30], "trees": [0, 6], "animal_share": 0.02, "features": { "vehicle_share": 0.5, "fuel_stations": [1, 2] }, "outskirts": { "farmhouses_per_km2": 3, "trees_per_km2": 120, "fields_per_km2": 1, "loot_per_km2": 10, "props_per_km2": 8 } } },
     { "id": "industrial", "loot": "industrial", "population_at_1000m": 250, "prototype": true,
-      "generation": { "terrain_broad_m": 2.5, "terrain_detail_m": 0.6, "water_chance": 0.2, "buildings": [6, 12], "floors": [1, 3], "footprint_cells": [4, 8], "cut_building_chance": 0.35, "materials": ["steel", "concrete"], "streets": [2, 4], "loot_containers": [12, 22], "props": [14, 28], "trees": [0, 8], "animal_share": 0.1, "features": { "tanks": [2, 5], "fuel_stations": [0, 1] } } },
+      "generation": { "terrain_broad_m": 2.5, "terrain_detail_m": 0.6, "water_chance": 0.2, "buildings": [6, 12], "floors": [1, 3], "footprint_cells": [4, 8], "cut_building_chance": 0.35, "materials": ["steel", "concrete"], "streets": [2, 4], "loot_containers": [12, 22], "props": [14, 28], "trees": [0, 8], "animal_share": 0.1, "features": { "tanks": [2, 5], "fuel_stations": [0, 1] }, "outskirts": { "farmhouses_per_km2": 3, "trees_per_km2": 150, "fields_per_km2": 2, "loot_per_km2": 10, "props_per_km2": 10 } } },
     { "id": "military", "loot": "extreme", "population_at_1000m": 200, "prototype": false,
-      "generation": { "terrain_broad_m": 4.0, "terrain_detail_m": 1.0, "water_chance": 0.1, "buildings": [5, 10], "floors": [1, 2], "footprint_cells": [3, 6], "cut_building_chance": 0.3, "materials": ["concrete", "steel"], "streets": [2, 3], "loot_containers": [14, 24], "props": [10, 20], "trees": [2, 10], "animal_share": 0.05, "features": { "vehicle_share": 0.6, "perimeter_fence": true } } },
+      "generation": { "terrain_broad_m": 4.0, "terrain_detail_m": 1.0, "water_chance": 0.1, "buildings": [5, 10], "floors": [1, 2], "footprint_cells": [3, 6], "cut_building_chance": 0.3, "materials": ["concrete", "steel"], "streets": [2, 3], "loot_containers": [14, 24], "props": [10, 20], "trees": [2, 10], "animal_share": 0.05, "features": { "vehicle_share": 0.6, "perimeter_fence": true }, "outskirts": { "farmhouses_per_km2": 0, "trees_per_km2": 250, "fields_per_km2": 0, "loot_per_km2": 8, "props_per_km2": 6 } } },
     { "id": "grey",   "loot": "none", "population_at_1000m": 0, "prototype": true, "dead_zone": true, "stability_drain_multiplier": 3.0,  "echoes_can_enter": true },
     { "id": "black",  "loot": "none", "population_at_1000m": 0, "prototype": true, "dead_zone": true, "stability_drain_multiplier": 20.0, "echoes_can_enter": false },
     { "id": "anchor", "loot": "none", "population_at_1000m": 0, "prototype": true, "permanent": true, "stability_drain_multiplier": 0.0,
